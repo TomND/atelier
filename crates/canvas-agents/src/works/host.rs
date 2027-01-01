@@ -56,12 +56,13 @@ pub enum Via {
 pub const WHERE: &str = "This connection does not say which program it is, so it cannot give power or decide for you. Do it in a window on the computer where Atelier runs, or on a device that you paired (`atelier remote pair`). Nothing was changed.";
 
 /// Where a person does what a command cannot.
-const ONLY_WINDOW: &str = "only a person can do this, in a window of Atelier that no agent started: open its Factory page (Ctrl+4)";
+const ONLY_WINDOW: &str = "decide this in a window of Atelier or from a named session";
 
 /// Whether `op` may come from there: what gives power, and what a person
 /// decides, only from a window. Less work is always allowed.
 pub fn allowed(op: &Op, via: &Via) -> Result<(), String> {
     match (rights::factory(op), via) {
+        (Right::Person, Via::Agent(id)) if !id.trim().is_empty() => Ok(()),
         (Right::Person, Via::Window) | (Right::Reduce | Right::Proposal, _) => Ok(()),
         (Right::Refused, _) => Err("this version does not know that operation".into()),
         (_, Via::Network) => Err(WHERE.into()),
@@ -342,6 +343,16 @@ impl Host {
         if let Err(why) = allowed(op, via) {
             return no(why);
         }
+        // The engine accepts an owner decision, not arbitrary worker output.
+        // Attribute it here, after checking the caller and before looking up a retry.
+        let delegate;
+        let by = if let Via::Agent(id) = via {
+            if !by.is_agent() || by.session.as_ref() != Some(id) || id.trim().is_empty() {
+                return no("the session does not match this operation");
+            }
+            delegate = by.owner_decision();
+            &delegate
+        } else { by };
         match self.answers.get() {
             Ok(known) => {
                 if let Some((_, reply)) = known.iter().find(|(id, _)| id == request) {
@@ -373,7 +384,7 @@ impl Host {
         }
         let key = factory_of(op).unwrap_or_default().to_owned();
         if let Op::Tell { kind, text, .. } = op {
-            let from = if *via == Via::Window { todos::Via::Window } else { todos::Via::Command { as_me: false } };
+            let from = if matches!(via, Via::Window | Via::Agent(_)) { todos::Via::Window } else { todos::Via::Command { as_me: false } };
             return self.world(&key)?.tell(text, *kind, by, from, now_ms());
         }
         // A group without a factory has questions and rounds too. One that is
@@ -590,11 +601,22 @@ impl Host {
             return no("an account of a chat can only pause and resume; its requests come with `atelier intake add`");
         }
         match right {
+            Right::Command if verb == "inspect" => {
+                let Some((folder, _)) = self.service.group(canvas, &text("group")) else { return no("the group has no folder") };
+                return match to_approve(&folder) {
+                    Ok((_, hashes, fingerprint)) => Reply { ok: true, message: format!("{fingerprint}\n{hashes:#?}"), data: Some(json!({"fingerprint": fingerprint, "files": hashes})) },
+                    Err(why) => no(why),
+                };
+            }
             Right::Command => return self.status(data, verb == "metrics"),
-            Right::Export if !matches!(via, Via::Terminal | Via::Window) => return no("only a person can hand a factory over"),
-            Right::Export | Right::Proposal | Right::Reduce | Right::ChatControl => {}
-            _ if verb == "import" => return no("only a person can take a factory over, in a window of Atelier: open its Factory page (Ctrl+4)"),
+            Right::Export if matches!(via, Via::Network) => return no(WHERE),
+            Right::Person if !matches!(via, Via::Agent(_) | Via::Window) => return no(ONLY_WINDOW),
+            Right::Person | Right::Export | Right::Proposal | Right::Reduce | Right::ChatControl => {}
             _ => return no(format!("this version does not know works.{verb}")),
+        }
+        if verb == "connect" {
+            let op = Op::Connect { group: text("group"), fingerprint: text("fingerprint") };
+            return self.op(&text("request"), &op, via, by, canvas);
         }
         let key = match self.named(data, canvas, group) {
             Ok(key) => key,
@@ -616,6 +638,24 @@ impl Host {
         }
         let control = |act| Op::Control { factory: key.clone(), act };
         let op = match verb {
+            "approve" => Op::Approve { factory: key.clone(), fingerprint: text("fingerprint") },
+            "import" => Op::TakeOver { factory: key.clone(), handover: data["handover"].clone() },
+            "end-emergency" => control(ControlAct::EndEmergency),
+            "pin" | "unpin" => Op::PinTile { factory: key.clone(), tile: text("tile"), on: verb == "pin" },
+            "loop-up" | "loop-down" | "loop-keep" => {
+                use canvas_model::works::LoopAct;
+                let act = match verb { "loop-up" => LoopAct::Up, "loop-down" => LoopAct::Down, _ => LoopAct::Keep };
+                Op::Loop { factory: key.clone(), id: text("id"), act }
+            }
+            "decide" => {
+                let mut value = data["decision"].clone();
+                if !value.is_object() { return no("expected a Factory page operation"); }
+                value["factory"] = key.clone().into();
+                match serde_json::from_value::<Op>(value) {
+                    Ok(op) if factory_of(&op) == Some(key.as_str()) => op,
+                    _ => return no("unknown factory decision"),
+                }
+            }
             "pause" => control(ControlAct::Pause),
             "resume" => control(ControlAct::Resume),
             "stop" => control(ControlAct::StopNow),
@@ -682,7 +722,7 @@ impl Host {
     /// `atelier ask` ([`canvas_model::works::ASK_REQUEST`]): also for a group without a factory.
     pub fn ask(&mut self, data: &Value, by: &Actor, canvas: &str, group: &str) -> Reply {
         let verb = data["op"].as_str().unwrap_or_default();
-        if rights::command("ask", verb) != Right::Command {
+        if !matches!(rights::command("ask", verb), Right::Command | Right::Person) {
             return no(format!("this version does not know the ask operation {verb:?}"));
         }
         // A run of a factory is no session of the canvas: it names its factory.
@@ -693,6 +733,12 @@ impl Host {
         }
         let (key, clock) = (key(canvas, group), self.clock());
         let id = data["id"].as_str().unwrap_or_default();
+        if verb == "answer" {
+            let Some(session) = by.session.as_ref() else { return no(ONLY_WINDOW) };
+            let (Some(rev), Some(choice)) = (data["rev"].as_u64(), data["choice"].as_u64().and_then(|v| u8::try_from(v).ok())) else { return no("an answer needs a revision and choice") };
+            let op = Op::Answer { factory: key, need: id.into(), rev, choice, note: data["note"].as_str().unwrap_or_default().into() };
+            return self.op(data["request"].as_str().unwrap_or_default(), &op, &Via::Agent(session.clone()), by, canvas);
+        }
         let world = match self.factories.get(&key) {
             Some((_, One::Runs(open))) => Some(open.factory.hands()),
             Some((_, One::Watches(watching))) => Some(&watching.world),
@@ -1249,7 +1295,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_window_gives_power() {
+    fn a_window_or_named_session_can_decide() {
         let factory = String::from("f");
         let ops = [
             Op::AnswerLines { factory: factory.clone(), list: "steps".into(), lines: vec![] },
@@ -1270,7 +1316,8 @@ mod tests {
         ];
         for via in [Via::Agent("s1".into()), Via::Agent("r1".into()), Via::Terminal] {
             for op in &ops {
-                assert!(allowed(op, &via).unwrap_err().contains("person"), "{op:?} {via:?}");
+                // Owner decision 2026-12-31: delegation needs a session, not an anonymous command.
+                assert_eq!(allowed(op, &via).is_ok(), matches!(via, Via::Agent(_)), "{op:?} {via:?}");
             }
             for safer in [control("f", ControlAct::Pause), control("f", ControlAct::StopNow), Op::Queue { factory: factory.clone(), todo: "PNT-1".into(), act: QueueAct::Hold { why: "look".into(), until_ms: None } }] {
                 assert!(allowed(&safer, &via).is_ok(), "{safer:?} {via:?}");
@@ -1298,7 +1345,9 @@ mod tests {
             for act in [QueueAct::Release, QueueAct::First, QueueAct::Last, QueueAct::Aside { why: String::new() }, QueueAct::Exempt { on: true }] {
                 for op in [one(act.clone()), many(&["a"], act.clone())] {
                     // The page asks `decides` to say so before a press.
-                    assert!(allowed(&op, &via).is_err() && op.decides(), "{op:?} {via:?}");
+                    // Owner decision 2026-12-31: queue decisions are delegated too.
+                    assert!(op.decides());
+                    assert_eq!(allowed(&op, &via).is_ok(), matches!(via, Via::Agent(_)), "{op:?} {via:?}");
                 }
             }
         }
@@ -1623,7 +1672,34 @@ mod tests {
     }
 
     #[test]
-    fn ask_commands_check_limits_before_saving_and_never_answer() {
+    fn a_sessions_answer_survives_a_restart_without_a_second_event() {
+        // Owner decision 2026-12-31: the exact revision and the request id still count.
+        let desks = desks("host-session-answer");
+        let mut first = host(&desks);
+        connect(&mut first, &desks, "g1");
+        first.tick();
+        let send = |host: &mut Host, data| host.ask(&data, &Actor::agent("s1", "Writer"), "c1", "g1");
+        let ask = NewAsk { kind: canvas_model::works::AskKind::Decide, title: "Which format?".into(), reason: "Export".into(), choices: vec!["PNG".into(), "SVG".into()], ..Default::default() };
+        let made = send(&mut first, json!({"op":"new", "ask":ask}));
+        let id = made.data.unwrap()["id"].clone();
+        let show = json!({"op":"show", "id":id});
+        let rev = send(&mut first, show.clone()).data.unwrap()["rev"].as_u64().unwrap();
+        let answer = |request: &str, rev: u64| json!({"op":"answer", "request":request, "id":id, "rev":rev, "choice":1});
+        assert!(!send(&mut first, answer("old", rev ^ 1)).ok);
+        let yes = send(&mut first, answer("yes", rev));
+        assert!(yes.ok, "{yes:?}");
+        drop(first);
+        let mut again = host(&desks);
+        again.tick();
+        assert_eq!(send(&mut again, answer("yes", rev)), yes);
+        assert!(!send(&mut again, answer("second", rev)).ok);
+        let saved = send(&mut again, show).data.unwrap();
+        assert_eq!(saved["answer"]["by"], "done by Writer for the owner");
+        assert_eq!(desks.desks["g1"].events.lock().unwrap().iter().filter(|s| *s == "works.answer").count(), 1);
+    }
+
+    #[test]
+    fn ask_commands_check_limits_and_require_the_revision_to_answer() {
         use canvas_model::works::{AskKind, MAX_ASK_TITLE, MAX_ASK_REASON, MAX_ASK_CHOICES};
         let desks = desks("host-ask-limits");
         let mut host = host(&desks);
@@ -1640,6 +1716,7 @@ mod tests {
             }
             assert!(!send(json!({"op":"new", "ask":over})).ok, "{field}");
         }
+        // Owner decision 2026-12-31: no implicit yes to a changed question.
         assert!(!send(json!({"op":"answer", "id":made.data.unwrap()["id"], "choice":0})).ok);
         let open = send(json!({"op":"list"})).data.unwrap();
         assert_eq!(open.as_array().unwrap().len(), 1);
@@ -1660,7 +1737,7 @@ mod tests {
     }
 
     #[test]
-    fn a_handover_and_back_and_never_by_an_agent() {
+    fn a_session_can_hand_over_and_take_back_a_factory() {
         let desks = desks("host-hand");
         let mut host = host(&desks);
         connect(&mut host, &desks, "g1");
@@ -1668,8 +1745,10 @@ mod tests {
             host.tick();
         }
         let ask = |host: &mut Host, verb: &str, data: Value, via: &Via| host.request(verb, &data, via, &Actor::human(), "c1", "g1");
-        assert!(!ask(&mut host, "export", json!({}), &Via::Agent("s1".into())).ok);
-        let given = ask(&mut host, "export", json!({ "to": "the other one" }), &Via::Terminal);
+        // Owner decision 2026-12-31: both directions use the same engine checks.
+        assert!(!ask(&mut host, "export", json!({}), &Via::Network).ok);
+        let session = |host: &mut Host, verb, data| host.request(verb, &data, &Via::Agent("s1".into()), &Actor::agent("s1", "One"), "c1", "g1");
+        let given = session(&mut host, "export", json!({ "to": "the other one" }));
         assert!(given.ok, "{given:?}");
         assert!(ask(&mut host, "export", json!({}), &Via::Terminal).ok, "a lost answer can be asked for again");
         host.tick();
@@ -1679,7 +1758,7 @@ mod tests {
         let take = |handover: Value| Op::TakeOver { factory: factory.clone(), handover };
         assert!(!host.op("t1", &take(json!({ "format": 99 })), &Via::Window, &Actor::human(), "c1").ok);
         assert!(!host.op("t2", &take(given.data.clone().unwrap()), &Via::Terminal, &Actor::bot("a command"), "c1").ok);
-        let back = host.op("t3", &take(given.data.unwrap()), &Via::Window, &Actor::human(), "c1");
+        let back = session(&mut host, "import", json!({"request":"t3", "handover":given.data}));
         assert!(back.ok, "{back:?}");
         host.tick();
         assert!(matches!(host.views()[0].keeper.as_ref().unwrap().engine, Course::Paused { .. }));
@@ -1789,7 +1868,8 @@ mod tests {
         assert!(!desks.desks["g1"].book.lock().unwrap().todos[0].live);
         assert!(ask(&mut host, "pause", "2").ok);
         assert_eq!(host.views()[0].state, RunState::Paused);
-        assert!(ask(&mut host, "resume", "3").message.contains("only a person"));
+        // Owner decision 2026-12-31: a chat program is still not a named session.
+        assert!(ask(&mut host, "resume", "3").message.contains("named session"));
         assert_eq!(host.views()[0].state, RunState::Paused);
         assert!(host.op("3w", &control(&key, ControlAct::Resume), &Via::Window, &Actor::human(), "c1").ok);
         assert_eq!(host.views()[0].state, RunState::Idle);

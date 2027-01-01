@@ -1038,19 +1038,18 @@ pub(super) fn rev_of(ask: &NewAsk) -> u64 {
 }
 
 /// The person's answer on the factory page, to the question as they saw it (`rev`).
-fn answer_seen(hub: &Mutex<Hub>, home: &Path, world: &link::World, ask: &str, rev: u64, choice: u8) -> Result<String, String> {
+fn answer_seen(hub: &Mutex<Hub>, home: &Path, world: &link::World, ask: &str, rev: u64, choice: u8, by: &Actor) -> Result<String, String> {
     let same = lock(hub).boards.values().find_map(|h| h.board.asks.get(ask)).map(|a| rev_of(a) == rev);
     match same {
         None => Err("This is answered already.".into()),
         Some(false) => Err("The question changed. Look again.".into()),
-        // Only a window comes here: it is the person's answer.
-        Some(true) => link::answered(hub, home, world, ask, choice.into(), &Actor::human()),
+        Some(true) => link::answered(hub, home, world, ask, choice.into(), &by.owner_decision()),
     }
 }
 
 /// [`answer_seen`] for the sources of `canvas`, which is the routed one.
-pub(super) fn answer_on_page(shared: &Shared, canvas: &str, ask: &str, rev: u64, choice: u8) -> Result<String, String> {
-    let result = with_world(shared, canvas, now_ms(), |world| answer_seen(&shared.sources, &shared.instance.home, world, ask, rev, choice));
+pub(super) fn answer_on_page(shared: &Shared, canvas: &str, ask: &str, rev: u64, choice: u8, by: &Actor) -> Result<String, String> {
+    let result = with_world(shared, canvas, now_ms(), |world| answer_seen(&shared.sources, &shared.instance.home, world, ask, rev, choice, by));
     log(&shared.instance, if result.is_ok() { "sources: answer from the factory page accepted" } else { "sources: answer from the factory page refused" });
     super::passive::send_snapshot_now(shared, None);
     result
@@ -1062,7 +1061,7 @@ fn chat_of(hub: &Hub, source: &str) -> Result<SourceConfig, String> {
 }
 
 /// A window's operation: the text for that window.
-pub(super) fn window_op(shared: &Shared, op: SourceOp) -> Result<String, String> {
+pub(super) fn window_op(shared: &Shared, op: SourceOp, by: &Actor) -> Result<String, String> {
     let canvas = lock(&shared.routing).canvas.clone();
     let home = &shared.instance.home;
     with_world(shared, &canvas, now_ms(), |world| match op {
@@ -1070,8 +1069,7 @@ pub(super) fn window_op(shared: &Shared, op: SourceOp) -> Result<String, String>
         SourceOp::TakeText { source, key, words } => link::decide_text(&shared.sources, home, world, &source, &key, &words, true),
         SourceOp::KeepText { source, key, words } => link::decide_text(&shared.sources, home, world, &source, &key, &words, false),
         SourceOp::ProposeComment { source, key } => link::propose_comment(&shared.sources, home, world, &source, &key),
-        // Only a window comes here: it is the person's answer.
-        SourceOp::Answer { ask, choice } => link::answered(&shared.sources, home, world, &ask, choice.into(), &Actor::human()),
+        SourceOp::Answer { ask, choice } => link::answered(&shared.sources, home, world, &ask, choice.into(), &by.owner_decision()),
         SourceOp::TestMessage { source } => {
             let chat = chat_of(&lock(&shared.sources), &source)?;
             intake::test(&shared.sources, home, world, &chat.name)
@@ -1101,22 +1099,22 @@ pub(super) fn window_op(shared: &Shared, op: SourceOp) -> Result<String, String>
 fn allowed(op: &SourceOp, who: &super::who::Who) -> Result<(), String> {
     use canvas_model::rights::{Right, source};
     match source(op) {
-        Right::Person if who.is_person() => Ok(()),
-        Right::Window if !who.is_agent() => Ok(()),
-        _ if who.is_agent() => Err("Only a person does this, in a window of Atelier. Nothing was changed.".into()),
+        Right::Person if who.is_person() || who.is_agent() => Ok(()),
+        Right::Window => Ok(()),
         _ => Err(crate::works::host::WHERE.into()),
     }
 }
 
 #[test]
-fn a_run_cannot_answer_or_edit_the_accounts_that_count() {
+fn a_named_session_can_decide_but_an_unknown_client_cannot() {
+    // Owner decision 2026-12-31: delegate these explicit actions, never incoming chat text.
     use super::who::Who;
     let callers = [Who::Window(1), Who::Device("phone".into()), Who::Unknown, Who::Run("r1".into(), 2), Who::Session("s1".into(), 3)];
     let rights = |op| callers.each_ref().map(|who| allowed(&op, who).is_ok());
     for op in [SourceOp::Answer { ask: "a".into(), choice: 0 }, SourceOp::SetOwners { source: "chat".into(), seen: "v1".into(), owners: vec![] }, SourceOp::SetSort { source: "issues".into(), on: true }] {
-        assert_eq!(rights(op), [true, true, false, false, false]);
+        assert_eq!(rights(op), [true, true, false, true, true]);
     }
-    assert_eq!(rights(SourceOp::SetSort { source: "issues".into(), on: false }), [true, true, true, false, false]);
+    assert_eq!(rights(SourceOp::SetSort { source: "issues".into(), on: false }), [true; 5]);
 }
 
 /// A window's source action (`{"action": "sources", "request": …, "op": …}`;
@@ -1128,7 +1126,7 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     }
     let who = super::who::of(shared, client);
     let result = match serde_json::from_value::<SourceOp>(value["op"].clone()) {
-        Ok(op) => allowed(&op, &who).and_then(|()| window_op(shared, op)),
+        Ok(op) => allowed(&op, &who).and_then(|()| window_op(shared, op, &who.sender().1)),
         Err(_) => Err("the service does not know this: restart it after updating Atelier".into()),
     };
     let (ok, message) = match result {

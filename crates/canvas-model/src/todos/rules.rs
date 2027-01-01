@@ -91,13 +91,18 @@ pub(super) fn unnamed(actor: &Actor, ctx: &Ctx) -> bool {
     actor.is_person() && ctx.via == Via::Command { as_me: false }
 }
 
-/// A person who can be sure to be meant: a window, or a command with `--as-me`.
+/// Only an explicit session command can delegate. Source ingestion uses Service.
+pub(super) fn delegated(actor: &Actor, ctx: &Ctx) -> bool {
+    actor.is_agent() && actor.session.as_deref().is_some_and(|s| !s.trim().is_empty()) && !ctx.nameless && matches!(ctx.via, Via::Command { .. })
+}
+
 pub(super) fn owner(actor: &Actor, ctx: &Ctx) -> bool {
-    actor.is_person() && !unnamed(actor, ctx)
+    delegated(actor, ctx) || actor.is_person() && !unnamed(actor, ctx)
 }
 
 /// Refuses everyone who is not surely the person.
 pub(super) fn only_owner(actor: &Actor, ctx: &Ctx, what: &str) -> Result<(), String> {
+    if delegated(actor, ctx) { return Ok(()); }
     only_people(actor, what)?;
     if unnamed(actor, ctx) { Err(as_me(what)) } else { Ok(()) }
 }
@@ -118,6 +123,7 @@ fn as_me(what: &str) -> String {
 /// Whether `actor` may do `ask` to `todo` (a claim by another session is
 /// checked apart).
 pub fn may(todo: &Todo, actor: &Actor, ctx: &Ctx, ask: Ask) -> Result<(), String> {
+    if delegated(actor, ctx) { return Ok(()); }
     let (id, proposal) = (todo.id.as_str(), todo.status == Status::Proposed);
     let listed = todo.level.peoples();
     // Whoever proposed something may still word it, until it is accepted.
@@ -169,10 +175,16 @@ pub fn entry(new: &NewTodo, level: Level, parent: Option<&Todo>, actor: &Actor, 
     if new.origin.is_some() && ctx.via != Via::Service {
         return Err("only a connected source links a todo to its ticket".into());
     }
-    if owner(actor, ctx) || (actor.is_person() && !level.peoples()) {
+    if actor.is_person() && (!unnamed(actor, ctx) || !level.peoples()) {
         return Ok(Entry::Direct);
     }
     if level.peoples() {
+        if delegated(actor, ctx) {
+            if new.requested_by.as_ref().is_some_and(|q| q.person.trim().is_empty() || q.words.trim().is_empty()) {
+                return Err("a recorded request needs --requested-by and --words".into());
+            }
+            return Ok(Entry::Direct);
+        }
         // A proposal that quotes somebody is still a proposal.
         let Some(asked) = new.requested_by.as_ref().filter(|_| !new.propose && new.status != Some(Status::Proposed)) else {
             let who = if actor.is_person() { "a command without a name" } else if actor.is_agent() { "an agent" } else { "an automation" };

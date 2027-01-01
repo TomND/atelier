@@ -872,8 +872,8 @@ pub(super) fn serve_held(hub: &mut Hub, home: &Path, routing: &Routing, event: &
     }
     let said = &event.data["via"];
     let as_me = said["as_me"].as_bool().unwrap_or(false);
-    let (answer, events) = if as_me && (!source.is_empty() || event.data["bot"].as_str().is_some_and(|b| !b.trim().is_empty())) {
-        let why = "--as-me is the owner's word: a session or an automation cannot give it".to_owned();
+    let (answer, events) = if as_me && event.data["bot"].as_str().is_some_and(|b| !b.trim().is_empty()) {
+        let why = "--as-me needs a session or the owner, not an automation name".to_owned();
         (Answer { ok: false, message: why, state: "refused".into(), data: None }, Vec::new())
     } else if !source.is_empty() && !routing.names.contains_key(source) && routing.passive_by_session(source).is_none() {
         let why = "this session is not on the canvas Atelier has open (open its canvas first)".to_owned();
@@ -884,7 +884,10 @@ pub(super) fn serve_held(hub: &mut Hub, home: &Path, routing: &Routing, event: &
                 let bot = event.data["bot"].as_str();
                 let mut op = resolve_groups(routing, op);
                 let mut actor = actor_of(routing, source, bot);
-                if !actor.is_person()
+                if actor.is_agent() && delegated_action(&hub.book, &op) {
+                    actor = actor.for_owner();
+                }
+                if !actor.is_person() && !actor.is_agent()
                     && let Err(why) = guard::links(factories, &op)
                 {
                     let result = Err(why);
@@ -911,6 +914,19 @@ pub(super) fn serve_held(hub: &mut Hub, home: &Path, routing: &Routing, event: &
         }
     };
     (answer, events)
+}
+
+/// Keep ordinary work (especially claims) in the session's own name.
+fn delegated_action(book: &TodoBook, op: &TodoOp) -> bool {
+    match op {
+        TodoOp::Add(new) => new.level.is_some_and(|l| l.peoples()) && !new.propose,
+        TodoOp::Claim { .. } | TodoOp::Release { .. } | TodoOp::Note { .. } | TodoOp::Submit { .. } => false,
+        TodoOp::Update(update) => update.lane.is_some() || book.todo(&update.id).is_some_and(|t| t.level.peoples()),
+        TodoOp::Done { .. } | TodoOp::Cancel { .. } | TodoOp::Move { .. } => op.todo_id().and_then(|id| book.todo(id)).is_some_and(|t| t.level.peoples()),
+        TodoOp::Accept { .. } | TodoOp::Decline { .. } | TodoOp::Verdict { .. } | TodoOp::GoodMany { .. } | TodoOp::DecideMany { .. }
+        | TodoOp::SetLevel { .. } | TodoOp::Reopen { .. } | TodoOp::Delete { .. } | TodoOp::Merge { .. } | TodoOp::NotNow { .. } | TodoOp::LinkBoard { .. } => true,
+        _ => false,
+    }
 }
 
 /// Sessions of the canvas that run (here, or elsewhere): their claims are live.
@@ -950,7 +966,7 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event, now: u6
 /// [`window_answer`] with only the notice of a refusal.
 #[cfg(test)]
 fn window_op_of(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_json::Value, live: Option<BTreeSet<String>>, by: (Facts, Option<&guard::Factories>), now: u64) -> (Option<String>, Vec<Event>) {
-    let (said, events) = window_answer(hub, home, routing, value, live, by, now);
+    let (said, events) = window_answer(hub, home, routing, value, live, (by.0, by.1, Actor::human()), now);
     (said.err(), events)
 }
 
@@ -970,7 +986,7 @@ fn to_read(many: bool, message: String) -> String {
 /// the answer for that window, and the events to route.
 /// With `unproven` (the factories), nobody can say who is at the other end:
 /// on a board of a factory it is a program, as a command without a session.
-fn window_answer(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_json::Value, live: Option<BTreeSet<String>>, (facts, unproven): (Facts, Option<&guard::Factories>), now: u64) -> (Result<String, String>, Vec<Event>) {
+fn window_answer(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_json::Value, live: Option<BTreeSet<String>>, (facts, unproven, sender): (Facts, Option<&guard::Factories>, Actor), now: u64) -> (Result<String, String>, Vec<Event>) {
     // The Factory space names the canvas of its page; the Tasks space and
     // phones show the book held here, whichever canvas it is of.
     if value["canvas"].as_str().is_some_and(|c| c != routing.canvas) {
@@ -982,7 +998,7 @@ fn window_answer(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_js
     };
     let many = matches!(op, TodoOp::GoodMany { .. });
     let mut op = resolve_groups(routing, op);
-    let (mut actor, mut via) = (Actor::human(), Via::Window);
+    let (mut actor, mut via) = if sender.is_agent() { (sender.for_owner(), Via::Command { as_me: false }) } else { (Actor::human(), Via::Window) };
     if let Some(factories) = unproven
         && crate::doc::valid_canvas_id(&routing.canvas)
     {
@@ -1003,7 +1019,7 @@ fn window_answer(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_js
 
 /// As [`window_answer`], for a window that shows another canvas than the one that
 /// was opened last: its own book gets the change.
-fn window_op_elsewhere(shared: &Shared, routing: &Routing, value: &serde_json::Value, unproven: Option<&guard::Factories>, now: u64) -> (Result<String, String>, Vec<Event>) {
+fn window_op_elsewhere(shared: &Shared, routing: &Routing, value: &serde_json::Value, unproven: Option<&guard::Factories>, sender: Actor, now: u64) -> (Result<String, String>, Vec<Event>) {
     let op = match serde_json::from_value::<TodoOp>(value["op"].clone()) {
         Ok(op) => op,
         Err(error) => return (Err(format!("Todo change not understood by the service ({error}): restart the service after updating Atelier")), Vec::new()),
@@ -1016,8 +1032,8 @@ fn window_op_elsewhere(shared: &Shared, routing: &Routing, value: &serde_json::V
             Some(factories) => guard::unproven(book, &ctx.facts, factories, &op, Some(NAMELESS), false)?,
             None => None,
         };
-        let ctx = if allowed.is_some() { Ctx { via: Via::Command { as_me: false }, ..ctx } } else { ctx };
-        let (me, op) = allowed.unwrap_or_else(|| (Actor::human(), op));
+        let ctx = if allowed.is_some() || sender.is_agent() { Ctx { via: Via::Command { as_me: false }, ..ctx } } else { ctx };
+        let (me, op) = allowed.unwrap_or_else(|| (if sender.is_agent() { sender.for_owner() } else { Actor::human() }, op));
         let applied = book.apply(op, &me, &ctx)?;
         let events = applied.events.iter().map(|event| Event { canvas: routing.canvas.clone(), ..bus_event(book, routing, &me, event, 0) }).collect::<Vec<_>>();
         Ok((to_read(many, applied.message), events))
@@ -1044,28 +1060,23 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     // A page that shows a canvas can change its book, also when another one was
     // opened last. The todo panel shows the last one only, and names no request.
     let asked = value["request"].as_str().filter(|r| !r.is_empty());
-    // Any program of this user can open this connection; an agent is no
-    // person: its "Good" would be a verdict on its own work.
     let who = super::who::of(shared, client);
     let here = asked.is_none() || own.canvas == routing.canvas || value["canvas"].as_str() != Some(own.canvas.as_str()) || !crate::doc::valid_canvas_id(&own.canvas);
     let unproven = (who == super::who::Who::Unknown).then(|| guard::Factories::read(&shared.instance.home, if here { &routing.canvas } else { &own.canvas }));
     use canvas_model::rights::{Right, todo};
     let op = serde_json::from_value::<TodoOp>(value["op"].clone()).ok();
     let right = op.as_ref().map(todo);
-    let (said, events) = if who.is_agent() {
-        log(&shared.instance, &format!("todos: refused a change from a window through {}", who.words()));
-        (Err("Todo change refused: only a person does this in a window; an agent uses `atelier todo`. (If you are the person: an agent started this window, so open Atelier yourself.)".to_owned()), Vec::new())
-    } else if right == Some(Right::Person) && !who.is_person() {
-        // One press judges many: only a window that is surely the person's.
+    let sender = who.sender().1;
+    let (said, events) = if right == Some(Right::Person) && !who.is_person() && !who.is_agent() {
         (Err(format!("Todo change refused. {}", crate::works::host::WHERE)), Vec::new())
     } else if !matches!(right, None | Some(Right::Person | Right::Window | Right::Board)) {
         (Err("Todo change refused: only the service does this.".into()), Vec::new())
     } else if !here {
-        window_op_elsewhere(shared, &own, value, unproven.as_ref(), now_ms())
+        window_op_elsewhere(shared, &own, value, unproven.as_ref(), sender, now_ms())
     } else {
         let live = live_sessions(shared, &routing);
         let facts = facts_for(shared, &routing, op.as_ref(), false);
-        window_answer(&mut lock(&shared.todos), &shared.instance.home, &routing, value, Some(live), (facts, unproven.as_ref()), now_ms())
+        window_answer(&mut lock(&shared.todos), &shared.instance.home, &routing, value, Some(live), (facts, unproven.as_ref(), sender), now_ms())
     };
     let (refused, said) = match said {
         Ok(said) => (None, said),
@@ -1341,7 +1352,8 @@ mod tests {
         assert_eq!(r.subscribers(&events[0]), ["kw"]);
         // Refusals: the rules, strangers, garbage, no canvas.
         let (answer, _) = serve(&mut hub, &home, &r, &request("s1", json!({ "op": "delete", "id": "DEC-001" }), "r-4"), None, NOW);
-        assert!(!answer.ok && answer.message.contains("agents may not delete todos"), "{answer:?}");
+        // Owner decision 2026-12-31: deletion is delegated, but a live claim still protects the work.
+        assert!(!answer.ok && answer.message.contains("claimed by Todo watcher"), "{answer:?}");
         assert_eq!(answer.data.unwrap()["ok"], false);
         let (answer, _) = serve(&mut hub, &home, &r, &request("stranger", json!({ "op": "note", "id": "DEC-1", "text": "hi" }), "r-5"), None, NOW);
         assert!(answer.message.contains("not on the canvas"));
@@ -1516,7 +1528,7 @@ mod tests {
             move || {
                 let (mut hub, mut served) = (Hub::default(), 0);
                 let deadline = Instant::now() + Duration::from_secs(30);
-                while served < 3 && Instant::now() < deadline {
+                while served < 4 && Instant::now() < deadline {
                     let mut files: Vec<PathBuf> = std::fs::read_dir(crate::bus::inbox_dir(&home)).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect()).unwrap_or_default();
                     files.sort();
                     for file in files {
@@ -1537,10 +1549,17 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!((value["ok"].as_bool(), value["todo"]["id"].as_str(), value["todo"]["title"].as_str()), (Some(true), Some("DEC-001"), Some("Crash on load")));
         let agent = crate::todos_cli::Caller { session: "s1".into(), bot: String::new() };
-        let error = crate::todos_cli::execute(&home, &["delete", "DEC-1"], &[], &[], &agent, &mut std::io::empty()).unwrap_err().to_string();
-        assert!(error.starts_with("Atelier refused: agents may not delete todos"), "{error}");
+        // Owner decision 2026-12-31: a session can delete, but cannot delete the same todo twice.
+        let delete = || crate::todos_cli::execute(&home, &["delete", "DEC-001"], &[], &[], &agent, &mut std::io::empty());
+        assert!(delete().unwrap().starts_with("Deleted DEC-001"));
+        let error = delete().unwrap_err().to_string();
+        assert!(error.starts_with("Atelier refused: no todo DEC-001"), "{error}");
         server.join().unwrap();
-        assert!(crate::todos_cli::execute(&home, &["list"], &[], &[], &you, &mut std::io::empty()).unwrap().contains("DEC-001  backlog · bug  Crash on load"));
+        let lines = log_lines(&home);
+        assert_eq!(lines[2]["actor"]["session"], "s1");
+        assert_eq!(lines[2]["actor"]["name"], "done by Fix flaky test for the owner");
+        assert_eq!((lines[2]["ok"].as_bool(), lines[3]["ok"].as_bool()), (Some(true), Some(false)));
+        assert!(crate::todos_cli::load(&home, "c1").todo("DEC-001").is_none());
         let _ = std::fs::remove_dir_all(home);
     }
 
@@ -2120,9 +2139,21 @@ mod tests {
         let statuses: Vec<Status> = hub.book.todos.iter().map(|t| t.status).collect();
         assert_eq!(statuses, [Status::Proposed, Status::Proposed, Status::Backlog]);
         assert_eq!(log_lines(&home).last().unwrap()["via"]["as_me"], false);
-        let mut lie = request("s1", add("Lie"), "r99");
-        lie.data["via"] = serde_json::json!({"as_me": true});
-        assert!(!serve(&mut hub, &home, &routing, &lie, None, NOW).0.ok, "a session is never the owner");
+        // Owner decision 2026-12-31: --as-me does not erase the session.
+        let mut delegated = request("s1", add("Delegated"), "r99");
+        delegated.data["via"] = serde_json::json!({"as_me": true});
+        assert!(serve(&mut hub, &home, &routing, &delegated, None, NOW).0.ok);
+        let made = hub.book.todo("BRD-004").unwrap();
+        assert_eq!(made.created_by.session.as_deref(), Some("s1"));
+        assert_eq!(made.created_by.label(), "done by Fix flaky test for the owner");
+        assert_eq!(made.status, Status::Backlog);
+        let accept = request("s1", json!({"op":"accept", "id":"BRD-001"}), "accept-once");
+        assert!(serve(&mut hub, &home, &routing, &accept, None, NOW).0.ok);
+        let before = hub.book.clone();
+        let (again, events) = serve(&mut hub, &home, &routing, &accept, None, NOW);
+        assert_eq!(again.state, "duplicate");
+        assert!(events.is_empty());
+        assert_eq!(hub.book, before);
         let _ = std::fs::remove_dir_all(home);
     }
 
@@ -2293,10 +2324,11 @@ mod tests {
         assert!(ask(&mut hub, json!({ "op": "add_board", "name": "Free", "prefix": "FRE" }), "a", false).ok);
         assert!(ask(&mut hub, json!({ "op": "add", "board": "FRE", "title": "Send all", "level": "request" }), "b", true).ok);
         assert!(ask(&mut hub, json!({ "op": "add", "board": "FRE", "title": "A step", "level": "step", "status": "todo" }), "c", false).ok);
-        // A session of the factory's group does not bring the board over.
+        // Owner decision 2026-12-31: linking is delegated, not acceptance of the contents.
         let answer = session(&mut hub, json!({ "op": "link_board", "board": "FRE", "group": "g1" }), "d");
-        assert!(!answer.ok && answer.message.contains("decide this in a window of Atelier"), "{}", answer.message);
-        assert!(hub.book.find_board("FRE").unwrap().canvas_groups.is_empty());
+        assert!(answer.ok, "{}", answer.message);
+        assert_eq!(owners(&hub), Vec::<String>::new());
+        assert_eq!(press(&mut hub, json!({ "op": "link_board", "board": "FRE", "group": "g1", "unlink": true })), None);
         // It moves the step there: the step is not the person's.
         let answer = session(&mut hub, json!({ "op": "move", "id": "FRE-002", "board": "WRK" }), "e");
         assert!(answer.ok, "{}", answer.message);
@@ -2338,7 +2370,7 @@ mod tests {
     }
 
     #[test]
-    fn many_proposals_are_answered_only_in_a_window_that_has_a_name() {
+    fn many_proposals_need_a_known_caller() {
         let (home, mut hub, routing) = two_boards();
         for (board, n) in [("WRK", 2), ("OWN", 2)] {
             for i in 0..n {
@@ -2356,7 +2388,10 @@ mod tests {
             for as_me in [true, false] {
                 assert!(!serve(&mut hub, &home, &routing, &unnamed(op.clone(), &format!("u{n}{as_me}"), Some(as_me)), None, NOW).0.ok);
             }
-            assert!(!serve(&mut hub, &home, &routing, &request("s1", op, &format!("s{n}")), None, NOW).0.ok);
+            // Owner decision 2026-12-31: a session may accept this exact batch.
+            let mut copy = kept.clone();
+            copy.apply(serde_json::from_value(op).unwrap(), &Actor::agent("s1", "A"), &Ctx { via: Via::Command { as_me: false }, ..Default::default() }).unwrap();
+            assert!(some.iter().all(|id| copy.todo(id).unwrap().status == Status::Backlog));
         }
         assert!(*hub.book == kept);
         let (refused, events) = window_op(&mut hub, &home, &routing, &json!({ "op": { "op": "decide_many", "ids": ids, "accept": true } }), None, Facts::default(), NOW);
@@ -2366,7 +2401,7 @@ mod tests {
     }
 
     #[test]
-    fn many_verdicts_come_only_from_a_window_that_has_a_name() {
+    fn many_verdicts_need_a_known_caller() {
         let (home, mut hub, routing) = two_boards();
         for board in ["WRK", "OWN"] {
             let add = json!({ "op": "add", "board": board, "title": "Done", "level": "request", "status": "in_review" });
@@ -2381,7 +2416,10 @@ mod tests {
             for as_me in [true, false] {
                 assert!(!serve(&mut hub, &home, &routing, &unnamed(op.clone(), &format!("g{n}{as_me}"), Some(as_me)), None, NOW).0.ok);
             }
-            assert!(!serve(&mut hub, &home, &routing, &request("s1", op, &format!("h{n}")), None, NOW).0.ok);
+            // Owner decision 2026-12-31: session verdicts check the same revisions.
+            let mut copy = kept.clone();
+            copy.apply(serde_json::from_value(op).unwrap(), &Actor::agent("s1", "A"), &Ctx { via: Via::Command { as_me: false }, ..Default::default() }).unwrap();
+            assert_eq!(copy.todos.iter().filter(|t| t.status == Status::Done).count(), 1);
         }
         assert!(*hub.book == kept);
         assert_eq!(window_op(&mut hub, &home, &routing, &json!({ "op": good(&kept, "") }), None, Facts::default(), NOW).0, None);
@@ -2731,10 +2769,11 @@ mod tests {
         let (home, routing, mut hub, file) = left_the_book();
         let kept = std::fs::read(&file).unwrap();
         let ids = |book: &TodoBook| book.todos.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
-        assert!(open_again(&mut hub, &home, &routing, &Actor::agent("s1", "A"), Via::Command { as_me: false }).is_err());
+        // Owner decision 2026-12-31: sessions may reopen, anonymous bots may not.
+        assert!(open_again(&mut hub, &home, &routing, &Actor::bot("A"), Via::Command { as_me: false }).is_err());
         assert!(open_again(&mut hub, &home, &routing, &Actor::human(), Via::Command { as_me: false }).unwrap_err().contains("--as-me"));
         assert!(hub.book.todos.is_empty());
-        open_again(&mut hub, &home, &routing, &Actor::human(), Via::Window).unwrap();
+        open_again(&mut hub, &home, &routing, &Actor::agent("s1", "A"), Via::Command { as_me: false }).unwrap();
         // The service ends before the book is written: the file still has them.
         let mut hub = Hub::default();
         hub.open(&home, &routing.canvas);

@@ -226,7 +226,7 @@ impl TodoBook {
     /// refused stays as it is, and the message says why.
     fn good_many(&mut self, todos: &[Seen], actor: &Actor, ctx: &Ctx, out: &mut Applied) -> Result<(), String> {
         rules::only_owner(actor, ctx, "judge todos")?;
-        if ctx.via != Via::Window || ctx.nameless {
+        if !rules::delegated(actor, ctx) && (ctx.via != Via::Window || ctx.nameless) {
             return Err("one verdict for many todos comes only from a window, where a person sees them".into());
         }
         if todos.len() > GOOD_MANY {

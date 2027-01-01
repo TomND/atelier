@@ -852,11 +852,14 @@ fn an_answer_on_the_factory_page_settles_the_question_as_it_was_seen() {
     let seen = questions_of(&lock(&stage.hub)).unwrap().remove(0);
     let ask = seen.asks[0].clone();
     assert_eq!((seen.unknown, ask.todo.as_str()), (false, "WRK-001"));
-    let answer = |rev: u64| stage.world(|w| answer_seen(&stage.hub, &stage.home.0, w, &ask.key, rev, 1));
+    // Owner decision 2026-12-31: preserve attribution through the source revision check.
+    let by = Actor::agent("s1", "Writer");
+    let answer = |rev: u64| stage.world(|w| answer_seen(&stage.hub, &stage.home.0, w, &ask.key, rev, 1, &by));
     assert!(answer(rev_of(&ask) + 1).unwrap_err().contains("changed"));
     assert_eq!(stage.open_asks().len(), 1);
     answer(rev_of(&ask)).unwrap();
     assert_eq!((stage.todo("WRK-001").status, stage.open_asks().len()), (Status::Canceled, 0));
+    assert_eq!(stage.todo("WRK-001").log.last().unwrap().by.label(), "done by Writer for the owner");
     assert!(answer(rev_of(&ask)).unwrap_err().contains("answered already"));
     // A store that cannot be read is not one without questions.
     lock(&stage.hub).boards.get_mut(&stage.source).unwrap().locked = Some((SourceState::Newer, "newer".into()));

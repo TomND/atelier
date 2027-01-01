@@ -222,12 +222,13 @@ REPORTS (the canvas inbox, Reports in the activity bar; see the canvas-reports s
   atelier report list [--unread] [--limit N]
                                         stored, queued and refused reports
 
-ASKS (a question to you from an agent of a factory; you answer on the Factory page)
+ASKS (answer on the Factory page or from a named session)
   atelier ask TITLE --why TEXT --no-answer TEXT [--kind decide|approve|do] [--choice TEXT]…
                  [--recommend N] [--no-undo] [--goal ID] [--step ID] [--round ID]
-                                        ask one thing only a person can settle: 2 to 4 choices, why it
+                                        ask one question: 2 to 4 choices, why it
                                         matters and what happens while nobody answers
   atelier ask list [--format json] · ask show ID · ask withdraw ID
+  atelier ask answer ID REV CHOICE [NOTE]   use the revision shown and a choice starting at 1
 
 FACTORIES (a group whose agents work without you; see the canvas-factory skill)
   atelier factory check [DIR] [--format json]
@@ -284,7 +285,7 @@ TODOS (the canvas's todo boards, the Tasks space; see the canvas-todos skill)
   atelier todo verdict ID good|not-right [--comment TEXT] · level ID goal|request|step · merge ID --into ID
                  · later ID [--days N] · accept ID [--status backlog|todo|in_progress|in_review]
                  · decline ID [--reason TEXT] · reopen ID · delete ID
-                                        yours: outside the window say so with --as-me
+                                        a named session acts for the owner; --as-me is optional there
                                         (not on a board of a factory: there only a window decides)
   atelier todo board add NAME [--prefix P] [--parent B] · todo board link B [--group NAME|ID]
   atelier todo board unlink B --group NAME|ID · todo board delete B [--with-todos]
@@ -329,15 +330,18 @@ REVIEW FOLLOW-UPS (a canvas-wide agent messages the authors of PRs you reviewed;
   atelier review request --conversation ID --message-id ID --kind re-review|another-review|follow-up
                  --text TEXT [--pr URL]   an author's request: recorded once, routed to the review session
   atelier review done REQUEST    the review session finished a request without a new hand-off
+  atelier review approve REVIEW · review dismiss-message REVIEW
   atelier review list [--format json]
                                         reviews, their messages, watched conversations and requests
 
 FACTORIES (a group's work done by agents, from its .canvas/factory.yaml)
   atelier factory status         every connected factory: its state and what is wrong (--format json;
                                         `factory list` is the same)
-  atelier factory request TEXT   a new request for the factory: a person accepts it
-  atelier factory pause|stop     pause: runs finish; stop: runs end too (a person starts it
-                                        again, on the Factory page)
+  atelier factory request TEXT   a new request for the factory
+  atelier factory pause|stop|resume|end-emergency
+  atelier factory inspect GROUP · factory connect GROUP FINGERPRINT · factory approve FINGERPRINT
+  atelier factory take-over FILE · factory pin|unpin TILE · factory loop-up|loop-down|loop-keep ID
+  atelier factory decide JSON    a Factory page operation (--factory NAME selects the factory)
   atelier factory hold TODO WHY  a step waits (no window can release it yet)
   atelier factory export FILE    gives the factory to another engine (this one starts nothing more)
   atelier factory replay FILE    decides again on a record of a factory and names each difference; it
@@ -868,6 +872,8 @@ fn real_main() -> Result<()> {
         ["review", "checked"] => reviews_cli::checked(&instance.home, option("conversation"), option("mark"), option("failed")),
         ["review", "request"] => reviews_cli::request(&instance.home, option("conversation"), option("message-id"), option("kind"), option("text"), option("pr")),
         ["review", "done", request] => reviews_cli::done(&instance.home, request),
+        ["review", "approve", review] => reviews_cli::decide(&instance.home, review, true),
+        ["review", "dismiss-message", review] => reviews_cli::decide(&instance.home, review, false),
         ["review", "list"] => {
             println!("{}", reviews_cli::list(&instance.home, option("format").is_some_and(|f| f.eq_ignore_ascii_case("json")))?);
             Ok(())

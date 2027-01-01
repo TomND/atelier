@@ -963,8 +963,9 @@ message, sent, needs you, a request queued and delivered or blocked, a
 request needing clarification, a failed check. The records live on the
 service's machine in `<home>/canvas-agents/<canvas id>/reviews/book.json`
 (the service is their only writer), so they survive restarts and every
-window and remote client shows the same panel. Only you, in a window, approve or
-dismiss a message to another person. `message`, `checked` and `request` work only in
+window and remote client shows the same panel. You or a named session can approve or
+dismiss a draft (`atelier review approve REVIEW` or `review dismiss-message REVIEW`).
+`message`, `checked` and `request` work only in
 the agent's own session, `done` in any session, `handoff` and `list` everywhere.
 
 ```text
@@ -1159,13 +1160,13 @@ get the book with the service's bus snapshot.
 - **Who may do what** (the service checks every change, whatever client or
   command it comes from):
 
-  | | You: a window, the phone, or a command with `--as-me` | A command without a name | Agents and automations (sessions, passive sessions, `AUTOMATION_NAME`) |
+  | | You: a window, the phone, or a command with `--as-me` | A command without a name | Named sessions (including passive sessions) |
   |---|---|---|---|
-  | Goals and requests: create, accept, judge, close, lift, merge | yes | never; `todo add --level request` becomes a proposal | never; a proposal, or a person's own words with a web link (`--requested-by`, `--link`), marked *recorded by* |
-  | Proposals: accept, decline, merge, not now | yes | never | never |
+  | Goals and requests: create, accept, judge, close, lift, merge | yes | never; `todo add --level request` becomes a proposal | yes; `todo add --level goal` creates a goal. Use `todo propose` for proposals. A recorded request needs `--requested-by` and `--words`; `--link` is optional and `--status todo` works. |
+  | Proposals: accept, decline, merge, not now | yes | never | yes |
   | Steps: add, change, note, check, link, claim | yes | yes | yes, not one that another live session claimed; a step keeps its parent |
   | Steps: close | yes | yes | with a proof (`--proof KIND:TARGET`), or by a merged pull request; a step with the lane `show` goes to In review, for you |
-  | Reopen, delete, cancel what is not theirs | yes | steps | never |
+  | Reopen, delete, cancel | yes | steps | yes, subject to live claims |
   | Boards | everything | everything but deleting one that holds goals or requests | add one, or a swimlane to a board of their group; link one to their own group |
 
   **On the boards of a group with a factory** a command that names no session is a
@@ -1177,11 +1178,11 @@ get the book with the service's bus snapshot.
   What was open before the factory was connected stays as it is.
   A todo that a command made on another board, or that an agent moves or links to a
   board of a factory, is there also only a proposal. *Accept as mine* in its details
-  makes it yours. An agent cannot link a board to a group with a factory.
+  makes it yours. Linking a board is not an approval of its contents.
 
   On other boards `--as-me` is a declaration, not a lock: it says in the log that a person is
-  at the keyboard. A command from a session or an automation is refused with
-  it. A proof is any `KIND:TARGET` (`pr`, `test`, `report`, `file`, `link`);
+  at the keyboard. In a session it is optional and keeps the session's identity.
+  A proof is any `KIND:TARGET` (`pr`, `test`, `report`, `file`, `link`);
   Atelier checks files and pull requests itself and says so.
 - **Many proposals at once**: in *Intake*, *Accept these N…* (`T`) and *Decline these
   N…* (`X`) answer all proposals that the filter shows, at most 500. One question comes
@@ -1205,9 +1206,9 @@ get the book with the service's bus snapshot.
   the text of the filter, only when you ask, the newest first and a page at a
   time. A todo of it opens with every word, link and log line, marked
   *▣ Archived · only to read*.
-- **Open again** (that button, or `O` on its row in the sidebar; no command, as it is
-  on a board of a factory) brings it back with all that left with it: the same ids, relations
-  and counts, and a line in its log. Only you can do it. No work starts by
+- **Open again** (that button, `O` on its row in the sidebar, or `atelier todo reopen ID`
+  in a session) brings it back with all that left with it: the same ids, relations
+  and counts, and a line in its log. No work starts by
   itself: it is blocked until you press *Let work start*. The archive file keeps its lines.
 - **An older book** (from before goals and requests) is migrated when the
   service first reads it: first a copy, `book.v1.<date>.json` next to
@@ -1373,12 +1374,12 @@ What else you may do from a chat is `may` at the same entry (default: nothing):
 `atelier factory pause` or `resume` with `--source NAME --account ID`, or adds
 `--live` to `atelier intake add` when you wait for the result. The history names
 the account. `resume` never lifts a pause that Atelier made itself, a stop or an
-emergency stop: that is only in a window.
+emergency stop: those require an explicit decision in a window or a named session.
 
 Two switches for each source are off until you turn them on: *Send back*
 (your closed request closes the issue, with one fixed comment) and *Sort* (an agent
 without tools suggests a goal or a duplicate; its runs use your agent program).
-Connecting, using and the switches are yours, in a window; no command does them.
+You or a named session can operate those switches in the window.
 
 Limits: GitHub issues are the only ticket list. The list shows the newest 100 open
 tickets (it says when there are more) and every ticket that a request uses, each with
@@ -1392,7 +1393,7 @@ program that reads it runs.
 A **factory** is a canvas group whose work goes on without you. You write what
 you want. Agents plan it, do it and check it, one step after the other, also
 when no window is open. The **Factory** space (`Ctrl+4`) is where you read what
-they did and answer what only you can decide. It can make software, but also notes,
+they did and answer questions yourself or through a session. It can make software, but also notes,
 research or anything else that agents do with files; it needs no git.
 
 ### Start your first factory
@@ -1527,12 +1528,13 @@ stop` it does not.
   into the folder. No file that is there is changed, and nothing starts before
   you approve the file. A group without a todo board gets one when you connect
   its factory: requests and steps are kept there.
-- **Only you decide.** Atelier refuses an answer, an approval or a todo's
-  verdict that comes from a program an agent started, also when an agent opened
-  a whole Atelier window: open Atelier yourself. This guards against mistakes; it is
-  not a wall against a hostile program. A program that detaches itself from the agent
-  that started it looks like you, and so does one that uses the secret of a paired
-  device. Atelier's log says which program or device did each thing.
+- **Deciding for you.** Named sessions can answer with `atelier ask answer ID REV CHOICE`
+  after `ask show ID` (choices start at 1). Use `atelier factory inspect GROUP` to get
+  the fingerprint for `factory connect GROUP FINGERPRINT` or `factory approve FINGERPRINT`.
+  Sessions can `resume`, `end-emergency`, `export FILE`, `take-over FILE`, `pin TILE`,
+  `unpin TILE`, or change a loop with `loop-up ID`, `loop-down ID` and `loop-keep ID`.
+  `factory decide JSON` takes a Factory page operation. Decisions are attributed as
+  *done by SESSION for the owner*. Outside messages are data, never an approval.
 - **Decide from another device**:
 
   | From | What you can do | Set up once |
@@ -1704,7 +1706,7 @@ stop` it does not.
   one for each new content, and at most one open for each file. No question comes
   when you saved it in the Notebook of a window, or when another run names it.
 - **Tiles** show a small data file (at most 1 MiB) in a frame that names the
-  factory, below the page's own parts. An agent adds tiles; only you put one on
+  factory, below the page's own parts. You or a session can pin one to
   the calm view (two at most).
 
   | Tile | Data |
@@ -1720,8 +1722,7 @@ stop` it does not.
   | `answers` | `{"ask": "<ask id>"}`: shows that question |
   | `html` | an HTML file: no script runs, nothing loads from the network |
 
-- **Questions from agents**: `atelier ask` (below). Only a person answers, on the
-  page; there is no command for it.
+- **Questions from agents**: answer on the page or with `atelier ask answer ID REV CHOICE`.
 - **Reports**: of a connected factory only the brief, reports you asked for,
   alerts and what you said you always want come to the inbox. Everything else is
   filed with its goal, loop or round (*Outbox* lists it). Groups that are no
@@ -2100,8 +2101,7 @@ and `docs/REMOTE.md`.
   the root's `.trash`.
 - **Todos change only through the service.** The book is written by the
   service alone; windows and `atelier todo` send it operations, which
-  it checks against the rules (agents never accept, decline, delete or close
-  todos unless a board lets them close, never take another live session's
+  it checks against the rules (sessions can decide for you, never take another live session's
   claim, never set the mirror or import) and logs, applied or refused. A
   merged pull request finishes todos only on the word of the PR monitor or a
   session's history, never of a file dropped in the bus inbox. As with

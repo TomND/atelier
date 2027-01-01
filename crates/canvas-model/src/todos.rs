@@ -401,6 +401,18 @@ impl Actor {
         self.kind == ActorKind::Agent
     }
 
+    /// Keep the session id for claims, events and the audit log.
+    pub fn for_owner(&self) -> Actor {
+        let mut by = self.clone();
+        by.name = Some(format!("done by {} for the owner", self.label()));
+        by
+    }
+
+    /// After authorization, carry the session label into an owner-only engine operation.
+    pub fn owner_decision(&self) -> Actor {
+        if self.is_agent() { Actor { name: self.for_owner().name, ..Actor::human() } } else { self.clone() }
+    }
+
     /// A person. Every other actor (a session, a bot, an automation) obeys
     /// the same rules (`rules.rs`).
     pub fn is_person(&self) -> bool {

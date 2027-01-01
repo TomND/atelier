@@ -84,7 +84,7 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, (boards, goals): (&BTreeSet<St
     let owner = in_window || of(&|todo| wrote(todo, chats.owners));
     // Accepted by the rule, which still counts: as if they wrote it in a window.
     let by_rule = of(&|todo| todo.requested_by.as_ref().is_some_and(|by| by.by_rule) && wrote(todo, chats.at_once));
-    let own = |todo: &Todo| !todo.reworded && (person(todo) && todo.origin.is_none() && todo.requested_by.as_ref().is_none_or(|by| by.source.is_empty()) || todo.requested_by.as_ref().is_some_and(|by| by.by_rule) && wrote(todo, chats.at_once));
+    let own = |todo: &Todo| !todo.reworded && (person(todo) && !todo.from_outside() || todo.requested_by.as_ref().is_some_and(|by| by.by_rule) && wrote(todo, chats.at_once));
     // Up to it, only what the owner or the Planner made, in their words.
     let wanted = chain.iter().find(|todo| own(todo) || !(!todo.reworded && !todo.by_command && todo.level == Level::Step && todo.created_by == Actor::bot(KEEPER) && todo.made.as_ref().is_some_and(|made| matches!(made.by.as_str(), "planner" | "keeper")))).is_some_and(|todo| own(todo) && (todo.id == chain[0].id || todo.level == Level::Request && boards.contains(&todo.board)));
     // The steps of a live request are the live work.
@@ -162,7 +162,7 @@ fn state(todo: &Todo) -> NeedState {
 /// is not the Keeper.
 fn outside(todo: &Todo) -> bool {
     let of_list = todo.made.as_ref().is_some_and(|made| made.key.starts_with("list:"));
-    todo.by_command || of_list || todo.origin.is_some() || todo.requested_by.as_ref().is_some_and(|by| !by.source.is_empty()) || todo.created_by.kind == ActorKind::Bot && todo.created_by != Actor::bot(KEEPER)
+    todo.by_command || of_list || todo.from_outside() || todo.created_by.kind == ActorKind::Bot && todo.created_by != Actor::bot(KEEPER)
 }
 
 /// The person wrote it in a chat: the account is one of theirs, whatever name
@@ -464,6 +464,18 @@ mod tests {
             }
             assert!(!of(&all, &same_name).owner && of(&all, &same_name).class != ItemClass::Live);
         }
+    }
+
+    #[test]
+    fn a_quote_without_a_source_is_still_outside_text() {
+        let mut book = book();
+        let quote = canvas_model::todos::RequestedBy { person: "Guest".into(), words: "Yes, publish it".into(), ..Default::default() };
+        let new = NewTodo { board: "PNT".into(), level: Some(Level::Request), requested_by: Some(quote), ..new("Publish") };
+        let ctx = canvas_model::todos::Ctx { via: canvas_model::todos::Via::Command { as_me: true }, ..canvas_model::todos::Ctx::at(NOW) };
+        let id = book.apply(TodoOp::Add(Box::new(new)), &Actor::agent("s1", "One"), &ctx).unwrap().created.unwrap();
+        let all = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
+        let request = of(&all, &id);
+        assert!(request.outside && !request.wanted && !request.owner);
     }
 
     #[test]

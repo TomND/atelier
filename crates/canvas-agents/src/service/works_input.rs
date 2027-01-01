@@ -132,7 +132,7 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
             if let Err(why) = allowed(&op, &who.sender().0) {
                 Err(why)
             } else if routing.groups.iter().any(|g| canvas_model::works::key(&routing.canvas, &g.id) == factory) {
-                sources::answer_on_page(shared, &routing.canvas, &need, rev, choice)
+                sources::answer_on_page(shared, &routing.canvas, &need, rev, choice, &who.sender().1)
             } else {
                 Err("That factory is on another canvas than this window. Nothing was changed.".to_owned())
             }

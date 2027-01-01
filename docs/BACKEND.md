@@ -405,7 +405,7 @@ The same pattern (`service/reviews.rs`; records in
 |---|---|---|
 | `Doc` / `ClientMsg::Routing` | `Passive::reviews` / `PassiveSpec::reviews` (`ReviewSettings`: `channel`, `tool`, `recipients`, `approval`, `check_minutes`, `paused`); *Pause checks* sets `paused` in the document | ignores it |
 | bus inbox | requests `{"type": "canvas.review", "data": {"op": "handoff" \| "draft" \| "sent" \| "needs-you" \| "failed" \| "checked" \| "request" \| "done", "request": <uuid>, …}}` (`atelier review …`), answered in `<home>/bus/answers/` | as for `canvas.pr` |
-| `ClientMsg::Bus` | `{"action": "reviews", "op": "approve" \| "dismiss-message" \| "assign" \| "dismiss" \| "unwatch" \| "check-now", …}` (the panel's buttons, as you; only you approve or dismiss a message, and only from a window that the service knows. Without a window, only the follow-up agent's own session does the rest; `done` and `dismiss` need a session: `reviews::gate`) | ignores unknown actions |
+| `ClientMsg::Bus` | `{"action": "reviews", "op": "approve" \| "dismiss-message" \| "assign" \| "dismiss" \| "unwatch" \| "check-now", …}` (the panel's buttons; you or a named session approve or dismiss a message. Without a window, only the follow-up agent's own session does the rest; `done` and `dismiss` need a session: `reviews::gate`) | ignores unknown actions |
 | `ServiceMsg::Bus` (`bus::Snapshot`) | `reviews`: a `ReviewsView` (the agents, their settings, why checks are off, the check state, the newest 20 reviews **without private notes** and with shortened results, the conversations, the newest 30 requests) | ignores it |
 | bus events | `review.completed` (subscribers), `review.message.approved` and `review.check_due` (addressed to the agent, `to` = its key) | ordinary events |
 | mailbox | requests are `Mail` with their id (`q-…`); delivery confirms them | — |
@@ -483,7 +483,7 @@ when one is opened again.
 
 **Who decides.** `Ctx::via` says where an operation comes from: `Window`,
 `Command { as_me }` or `Service`; the service sets it, never the sender's
-word alone (`as_me` from a session or an automation is refused). The rules
+word alone (`as_me` is optional in a session and does not replace its id). The rules
 are in one place, `todos/rules.rs`, and `TodoBook::apply` runs them for
 every operation, import, merge and bulk change included; windows run the same
 code only to show the result early. `Ctx::facts` has what the service looked
@@ -499,7 +499,7 @@ person's todo that a command without a session made, or that an agent moved or l
 to another group's board: a factory takes it for a proposal (`Todo::persons_own`) until
 a person accepts it in a window. `decide_many` (at most 500 ids) accepts or declines
 proposals, `good_many` accepts finished work as it was seen (id and revision); both
-only from a window that the service knows, with one log line for each todo. An older
+from a known window or named session, with a record of the acting caller. An older
 service refuses an operation that it does not know.
 
 **Words from outside** (`todos/outside.rs`). A todo with an `origin`, or with
@@ -904,26 +904,28 @@ still subject to the named object's ownership, state and revision checks.
 | Bus `reports` (read, unread, read_all, wish, delete), `restore` (cancel) | Manage inbox or cancel restoration | Client |
 | Bus `run`, `pause`, `resume`, `stop`, `discard_mail`, `emit`, `effect_ack` | Passive sessions, mail, events and acknowledgements | Client; passive resume grants no factory rights |
 | Inbox `passive.status`, `passive.followup`, `message` | Update own status, schedule follow-up, send mail | Own passive session for the first two; command for mail |
-| Bus `todos` / inbox `canvas.todo`: AddBoard, UpdateBoard, MoveBoard, LinkBoard, DeleteBoard, SetMirror, Import | Manage boards, mirror and import | Window or command under board rules; an agent cannot link a board to a factory |
+| Bus `todos` / inbox `canvas.todo`: AddBoard, UpdateBoard, MoveBoard, LinkBoard, DeleteBoard, SetMirror, Import | Manage boards, mirror and import | Window or command under board rules; linking does not approve the contents |
 | Same: Add, Update, Move, Accept, Decline, Claim, Release, Note, Check, AddCheck, EditCheck, RemoveCheck, Link, Unlink, Relate, Unrelate, Submit, Done, Cancel, Reopen, Delete, Verdict, SetLevel, KeepSteps, Candidates, Merge, NotNow, AddProof, SetDone | Change a todo under its level, claim and actor rules | Window or command; on a factory board a nameless caller can only propose or add a note. On every board a command naming the Keeper as its bot is recorded as “a command”, even after a move. |
-| Same: GoodMany, DecideMany, SourceChanged | Batch verdict, batch proposal decision, update source facts | Person, window under board rules, service respectively |
-| Bus `sources`: Connect, SetOwners, Answer, Use, TakeText, KeepText, SetWriteBack/SetSort on | Connect, decide on words and accounts, authorize work | Person |
+| Same: GoodMany, DecideMany, SourceChanged | Batch verdict, batch proposal decision, update source facts | Person or named session for batches; service only for source facts |
+| Bus `sources`: Connect, SetOwners, Answer, Use, TakeText, KeepText, SetWriteBack/SetSort on | Connect, decide on words and accounts, authorize work | Person or named session |
 | Bus `sources`: Remove, CheckNow, ProposeComment, TestMessage, SetWriteBack/SetSort off | Remove, refresh, propose, test or disable | Window |
 | `canvas.intake` | Deliver chat text as a proposal | Command; approved account and board with `accept: at-once` and no session may accept by rule, never answer |
 | Bus `prs` / `canvas.pr`: track, check, dispatch | Hand off, poll, request follow-up | Person or command; a dispatching session must be a PR coordinator |
 | Same: untrack, dismiss, retry, reassign | Stop monitoring or change follow-ups | Person or canvas-wide session; PR owner can also untrack |
 | Bus `reviews` / `canvas.review`: handoff; done, dismiss | Hand off a review; settle a request | Person or command for handoff; person or authorized session to settle |
 | Same: draft, sent, needs-you, failed, checked, request, assign, unwatch, check-now | Maintain follow-ups | Person or review follow-up agent in its own session |
-| Same: approve, dismiss-message | Decide on an outgoing message | Person |
-| `canvas.ask`: new, list, show, withdraw | Ask, read, withdraw own question | Command; no answer operation |
+| Same: approve, dismiss-message | Decide on an outgoing message | Person or named session |
+| `canvas.ask`: new, list, show, withdraw; answer | Ask, read, withdraw own question; answer a revision | Command; named session for answers |
 | `works.status`, `works.metrics`, `works.request`, `works.standing` | Read state, propose work or a standing approval | Command; proposing never grants |
 | `works.pause`, `works.stop`, `works.hold` | Reduce work | Command, subject to step ownership |
 | `works.pause`, `works.resume` with source and account | Pause or lift a voluntary pause | Chat bridge without an agent session, exact approved account and matching `may`; never lift a stop |
-| `works.export`, `works.import` | Hand over; import command refused | Local command without a session for export; person uses TakeOver to import |
-| Bus `works`: Tell Task/Live, Control Pause/StopNow, Queue/QueueMany Hold | Request work or reduce it | Client including run; only a person can mark live, others propose |
-| Bus `works`: Answer, AnswerLines, AskBack, Reopen, Undo, Tell Rule/Question, RoundStart, RoundNote, RoundEnd | Decide, ask, change rules or manage rounds | Person, also for a source answer |
-| Bus `works`: Connect, ConnectTask, Disconnect, Approve, Example, TakeOver, PinTile, Offer, Standing, Loop, LoopFeedback | Configure factory, approvals, loops and display | Person |
-| Bus `works`: Control Resume/Budget/Named/EndLive/EndEmergency/Claim/Release, Queue/QueueMany Release/Aside/First/Last/Exempt | Resume or change controls and queue | Person |
+| `works.export`, `works.import` | Hand over or take over | Named session; local command also for export |
+| `works.inspect` | Read the current approval fingerprint | Command |
+| `works.approve`, `connect`, `resume`, `end-emergency`, `pin`, `unpin`, `loop-up`, `loop-down`, `loop-keep`, `decide` | Apply the corresponding page operation | Named session, same checks as the page |
+| Bus `works`: Tell Task/Live, Control Pause/StopNow, Queue/QueueMany Hold | Request work or reduce it | Client including run; person or named session can mark live |
+| Bus `works`: Answer, AnswerLines, AskBack, Reopen, Undo, Tell Rule/Question, RoundStart, RoundNote, RoundEnd | Decide, ask, change rules or manage rounds | Person or named session, also for a source answer |
+| Bus `works`: Connect, ConnectTask, Disconnect, Approve, Example, TakeOver, PinTile, Offer, Standing, Loop, LoopFeedback | Configure factory, approvals, loops and display | Person or named session |
+| Bus `works`: Control Resume/Budget/Named/EndLive/EndEmergency/Claim/Release, Queue/QueueMany Release/Aside/First/Last/Exempt | Resume or change controls and queue | Person or named session |
 
 Factory rights are checked before looking up a saved reply. A refusal at that
 gate cannot consume the person's id. The operation log omits free-form arguments.
@@ -932,10 +934,10 @@ Spooling and ingest check submitted reports for stored secret values and known
 token forms. A handover with such text is refused before changing engine ownership:
 rewriting its identifiers or holds would change what the next engine receives.
 
-**Who may do what with a factory** (`works/host.rs::allowed`): only a window
+**Who may do what with a factory** (`works/host.rs::allowed`): a window or named session
 connects, approves, answers, grants, releases or moves work in the queue, resumes,
 ends an emergency or takes a factory over. `Op::decides` says it to the window, which
-greys these out when `WorksPage::look_only` is set. A command or a session may
+greys these out when `WorksPage::look_only` is set. An unnamed command may
 only make things safer (pause, stop, hold) and send a request, which is a
 proposal. A command without a session is
 "a command", never the person. *Stop now* first ends the runs that are known,
@@ -945,7 +947,7 @@ Who is at the other end of a window's connection (`service/who.rs`):
 
 | Connection | Counts as |
 |---|---|
-| the local pipe, from a process of a run, of an agent's terminal, or below an agent program in a plain terminal | that agent; it also changes no todos and answers no source as a window |
+| the local pipe, from a process of a run, of an agent's terminal, or below an agent program in a plain terminal | that session, acting for the owner |
 | the local pipe, from any other process | the person |
 | TCP or WebSocket with the secret of a paired device | the person; the log has the device's name |
 | TCP with the service's token (`--remote loopback`), or a process that the system does not name | nobody that is known (`Via::Network`): it may look, use sessions and todos, pause, stop and hold, and tell, which is a proposal of nobody. It may not connect, approve, answer, grant, accept an offer, turn a loop up, release, take over, resume, end an emergency, connect a source or let one write or sort; the refusal says where to do it |

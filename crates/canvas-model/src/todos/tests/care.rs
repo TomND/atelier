@@ -274,16 +274,32 @@ fn what_left_the_book_comes_back_whole_and_once_and_starts_no_work() {
 }
 
 #[test]
-fn only_the_owner_opens_what_left_the_book() {
+fn the_owner_or_a_named_session_can_reopen_archived_work() {
     let (mut book, _, left) = with_a_family_that_left();
     let before = book.clone();
-    for (who, via) in [(agent("s1"), Via::Command { as_me: false }), (bot(), Via::Service), (you(), Via::Command { as_me: false })] {
+    // Owner decision 2026-12-31: a session's explicit command may reopen a family.
+    // A service event and an anonymous command still cannot do so.
+    for (who, via) in [(agent("s1"), Via::Service), (bot(), Via::Service), (you(), Via::Command { as_me: false })] {
         // A step too: its request would come with it.
         for id in ["DEC-002", "DEC-003"] {
             let (op, ctx) = open_again(id, &left, via);
             book.apply(op, &who, &ctx).unwrap_err();
             assert_eq!(book, before, "{who:?}");
         }
+    }
+    for id in ["DEC-002", "DEC-003"] {
+        let mut copy = before.clone();
+        let (op, ctx) = open_again(id, &left, Via::Command { as_me: false });
+        let by = agent("s1");
+        let applied = copy.apply(op.clone(), &by, &ctx).unwrap();
+        assert_eq!(applied.events.len(), 1);
+        assert_eq!(applied.events[0].data["by_session"], "s1");
+        let opened = copy.todo(id).unwrap();
+        assert_eq!((opened.status, opened.blocked.as_deref()), (Status::Todo, Some(OPENED_AGAIN)));
+        assert_eq!(opened.log.last().unwrap().by, by);
+        let once = copy.clone();
+        assert!(copy.apply(op, &by, &ctx).is_err());
+        assert_eq!(copy, once);
     }
     let (op, ctx) = open_again("DEC-003", &left, Via::Command { as_me: true });
     book.apply(op, &you(), &ctx).unwrap();

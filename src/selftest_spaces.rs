@@ -327,7 +327,7 @@ pub(super) fn todo_cli_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<(
     let (x, y) = wait_for("the PR owner's ☑ STB-001 badge", 10, || ui.find_in("☑ STB-001", CANVAS.0, CANVAS.1))?;
     ui.click(x + 2, y)?;
     ui.wait("the claimed card's details", SECS, |t| in_tasks(t) && t.contains("STB-001 · chore") && t.contains("Write the selftest") && t.contains("PR owner"))?;
-    // A person's list: only a named person writes to it, and only a person closes what is there.
+    // Owner decision 2026-12-31: a session can decide, an unnamed automation cannot.
     let run = |extra: &[&str], env: &[(&str, &str)]| -> Result<(bool, String)> {
         let home = home.display().to_string();
         let out = std::process::Command::new(std::env::current_exe()?).args(extra).args(["--home", &home]).envs(env.iter().copied()).output()?;
@@ -340,6 +340,13 @@ pub(super) fn todo_cli_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<(
     // (With a proof: without one the command itself refuses, before the rule.)
     let (ok, out) = run(&["todo", "done", "STB-003", "--proof", "test:selftest"], &[("AUTOMATION_NAME", "Night bot")])?;
     anyhow::ensure!(!ok && out.contains("only the user"), "an automation closed a request: {out}");
+    let session = [("ATELIER_SESSION", PR_OWNER_ID)];
+    for args in [["todo", "accept", "STB-002"].as_slice(), &["todo", "level", "STB-002", "goal"], &["todo", "verdict", "STB-002", "good"]] {
+        let (ok, out) = run(args, &session)?;
+        anyhow::ensure!(ok, "session decision {args:?}: {out}");
+    }
+    let (ok, out) = run(&["todo", "show", "STB-002", "--format", "json"], &session)?;
+    anyhow::ensure!(ok && out.contains("done by PR owner for the owner"), "session decision attribution: {out}");
     let (ok, out) = run(&["todo", "done", "STB-001", "--proof", "test:selftest"], &[("ATELIER_SESSION", PR_OWNER_ID)])?;
     anyhow::ensure!(ok, "done with a proof: {out}");
     ui.send(b"1")?;

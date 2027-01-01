@@ -1358,7 +1358,8 @@ pub(super) fn action(shared: &Shared, client: &Client, json: &str, incoming: &cr
         what @ ("prs" | "reviews") => {
             let who = super::who::of(shared, client);
             let kind = if what == "prs" { crate::prs_cli::REQUEST } else { crate::reviews_cli::REQUEST };
-            let event = Event { kind: kind.into(), data: value.clone(), ms: now, by_person: who.is_person(), ..Default::default() };
+            let source = who.sender().1.session.unwrap_or_default();
+            let event = Event { kind: kind.into(), source, data: value.clone(), ms: now, by_person: who.is_person(), ..Default::default() };
             let routing = lock(&shared.routing).clone();
             let allowed = if what == "prs" { super::prs::gate(&event) } else { super::reviews::gate(&routing, &event) };
             if let Err(why) = allowed {

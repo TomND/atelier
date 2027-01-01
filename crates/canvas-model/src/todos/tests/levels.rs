@@ -123,7 +123,22 @@ fn a_rule_accepts_only_a_message_of_a_known_account_and_no_person_did_it() {
 }
 
 #[test]
-fn nobody_but_a_person_adds_goals_and_requests() {
+fn session_commands_decide_but_automatic_input_does_not() {
+    // Owner decision 2026-12-31: explicit session commands can act for the owner.
+    let (mut book, by) = (book(), agent("s1"));
+    let command = Ctx { via: Via::Command { as_me: false }, ..ctx() };
+    let apply = |book: &mut TodoBook, new| book.apply(TodoOp::Add(Box::new(new)), &by, &command).unwrap().created.unwrap();
+    let id = apply(&mut book, at(Level::Goal, "Goal", None));
+    assert_eq!(status(&book, &id), Status::Backlog);
+    let quote = RequestedBy { link: String::new(), ..asked() };
+    let child = apply(&mut book, NewTodo { requested_by: Some(quote), status: Some(Status::Todo), ..at(Level::Request, "Blue", Some(&id)) });
+    assert_eq!(status(&book, &child), Status::Todo);
+    book.apply(TodoOp::SetLevel { id: child.clone(), level: Level::Step }, &by, &command).unwrap();
+    assert_eq!(book.todo(&child).unwrap().level, Level::Step);
+}
+
+#[test]
+fn automatic_input_still_needs_provenance() {
     for actor in [agent("s1"), bot()] {
         let mut book = book();
         for level in [Level::Goal, Level::Request] {
@@ -449,7 +464,8 @@ fn quiet_steps_go_to_the_archive() {
 /// Everybody who is not surely the person.
 fn others() -> Vec<(Actor, Ctx)> {
     let quiet = Ctx { via: Via::Command { as_me: false }, ..ctx() };
-    vec![(agent("s1"), ctx()), (bot(), ctx()), (you(), quiet.clone()), (agent("s1"), quiet.clone()), (bot(), Ctx { via: Via::Service, ..ctx() })]
+    // Owner decision 2026-12-31: a named command may decide; service input may not.
+    vec![(agent("s1"), ctx()), (bot(), ctx()), (you(), quiet.clone()), (agent("s1"), Ctx { nameless: true, ..quiet }), (bot(), Ctx { via: Via::Service, ..ctx() })]
 }
 
 /// A goal (1), a request under it (2), a step under that (3), a proposed
