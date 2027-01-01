@@ -63,7 +63,12 @@ pub fn asks(home: &Path, key: &str) -> Result<Vec<canvas_model::works::Ask>, Str
 
 /// What the person said to a loop, for its next run.
 pub fn told(home: &Path, key: &str, id: &str) -> Vec<String> {
-    read(home, key).map(|person| person.told.into_iter().filter(|one| one.to == id).map(|one| one.text).collect()).unwrap_or_default()
+    let mut notes = read(home, key).unwrap_or_default().told;
+    notes.retain(|one| one.to == id);
+    notes.extend(super::feedback::memory(home, key, id));
+    notes.sort_by_key(|one| one.at_ms);
+    let skip = notes.len().saturating_sub(MAX_TOLD);
+    notes.into_iter().skip(skip).map(|one| one.text.chars().take(MAX_WORDS).collect()).collect()
 }
 
 /// Whether the factory closed it, and no person.
