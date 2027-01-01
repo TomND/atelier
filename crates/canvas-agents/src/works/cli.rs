@@ -25,8 +25,9 @@ pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String
             let asks: Vec<Ask> = crate::asks_cli::read(reply.data)?;
             if let ["answer", id, choice] = words {
                 let ask = asks.iter().find(|a| a.id == *id).context("no such open need: run atelier factory needs")?;
-                let mut data = answer_data(&factory, ask, choice)?;
+                let mut data = answer_data(&reply.message, ask, choice)?;
                 data["connected"] = true.into();
+                if matches!(ask.new.about.as_str(), "IDEA" | "REVIEW") && ask.id == ask.new.todo { data["board_need"] = true.into(); }
                 return say(prs_cli::ask(home, ASK_REQUEST, data)?);
             }
             let rows: Vec<_> = asks.iter().map(|a| json!({

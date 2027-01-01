@@ -614,7 +614,7 @@ impl Host {
     }
 
     /// The factory that a request names by key or name, or that of its group.
-    fn named(&self, data: &Value, canvas: &str, group: &str) -> Result<String, String> {
+    pub(crate) fn named(&self, data: &Value, canvas: &str, group: &str) -> Result<String, String> {
         let wanted = data["factory"].as_str().unwrap_or_default().trim();
         if self.factories.contains_key(wanted) {
             return Ok(wanted.to_owned());

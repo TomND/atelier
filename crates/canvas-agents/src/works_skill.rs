@@ -167,7 +167,9 @@ Use `factory resume`, `end-emergency`, `export FILE`, `take-over FILE`, `pin TIL
 `unpin TILE`, `loop-up ID`, `loop-down ID` or `loop-keep ID`. For other page
 operations use `factory decide JSON` with the page operation and `--factory NAME`.
 Read `atelier ask show ID` before `ask answer ID REV CHOICE` (choices start at 1).
-`atelier factory needs --factory NAME --format json` lists open questions and revisions.
+`atelier factory needs --factory NAME --format json` lists open questions, source
+decisions, board proposals and reviews with their revisions. Use the individual
+IDs even when the dashboard groups them. A standing approval needs the page's limits.
 `atelier factory answer NEED CHOICE --factory NAME` answers the current revision once.
 If the answer depends on the exact revision you read, use `ask answer` instead.
 Only put actionable work in the `steps` array of a report. Keep section headings,

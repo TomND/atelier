@@ -248,7 +248,7 @@ fn inputs(shared: &Shared, routing: &Routing, now: u64) -> Vec<PageInput> {
 /// its request: on one page. The source keeps the question, so a copy of it
 /// among the Keeper's asks (its answer would reach nobody) does not show.
 /// `None`: the sources cannot be read.
-fn source_needs(inputs: &mut [PageInput], sources: Option<&[Questions]>) {
+pub(super) fn source_needs(inputs: &mut [PageInput], sources: Option<&[Questions]>) {
     let Some(sources) = sources else {
         for input in inputs {
             input.needs_unknown = true;
@@ -578,6 +578,14 @@ fn cut<T: Clone>(all: &[T], max: usize) -> (Vec<T>, u32) {
 
 /// A factory's page without its files (tiles and rules: [`Files::fill`]).
 pub fn project(input: &PageInput, now: u64) -> FactoryPage {
+    project_limit(input, now, MAX_LONG)
+}
+
+pub(super) fn project_all_needs(input: &PageInput, now: u64) -> FactoryPage {
+    project_limit(input, now, usize::MAX)
+}
+
+fn project_limit(input: &PageInput, now: u64, max_needs: usize) -> FactoryPage {
     let by_id: HashMap<&str, &Todo> = input.todos.iter().map(|t| (t.id.as_str(), t)).collect();
     let up = |todo: &Todo, level: Level| -> Option<String> {
         let mut at = todo;
@@ -832,7 +840,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         .max()
         .unwrap_or(0);
 
-    let (needs, needs_total) = cut(&needs, MAX_LONG);
+    let (needs, needs_total) = cut(&needs, max_needs);
     let (ready, ready_total) = cut(&ready, MAX_LONG);
     let (quiet, quiet_total) = cut(&quiet, MAX_LONG);
     let (wrong, wrong_total) = cut(&wrong, MAX_WRONG);

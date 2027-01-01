@@ -167,6 +167,7 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, canvas: &Path, words: &[String
     let (x, y) = ui.locate("Needs you", SIDEBAR)?;
     ui.click(x + 1, y)?;
     ui.wait("the finished request", WORK, |t| t.contains("READY FOR YOU") && t.contains("List the birthdays"))?;
+    ensure!(ui.text().contains("Imported 0") && ui.text().contains("Owner "), "the Factory page lacks its work source filters\n{}", ui.text());
     press(&mut ui, "List the birthdays", CANVAS, "the verdict", |t| t.contains("Good]") && t.contains("Not right]") && t.contains("Proof: file: results/") && t.contains("Open]"))?;
     press(&mut ui, "Good]", CANVAS, "the end of the review", |t| !t.contains("READY FOR YOU"))?;
     let results = folder.join("results");
