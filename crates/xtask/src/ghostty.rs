@@ -14,6 +14,9 @@ use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 
 const REPO: &str = "https://github.com/ghostty-org/ghostty";
+// translate-c's transitive Codeberg dependency, from Ghostty's build.zig.zon.json.
+const ARO_ARCHIVE: &str = "vendor/arocc-d0c8c4d9.tar.gz";
+const ARO_HASH: &str = "aro-0.0.0-JSD1QtuBNwCASyBtNF3pqTl_W3oAJQGEVyFAtrBSE_Pa";
 /// Flags of the static build; recorded in BUILD-INFO.txt so a change rebuilds.
 /// `-Dcpu=baseline` keeps the library runnable on any x86-64 machine (SIMD
 /// paths are still selected at run time). The target defaults to the MSVC ABI.
@@ -152,6 +155,13 @@ pub fn build(force: bool, target: &Target) -> Result<PathBuf> {
 
     let src = fetch(&root, &pin)?;
     let zig = find_zig(&pin)?;
+    // Seed the same global package cache zig build reads, without editing the checkout.
+    let archive = sys_crate(&root).join(ARO_ARCHIVE);
+    let fetched = Command::new(&zig).arg("fetch").arg(&archive).current_dir(&src).output()
+        .with_context(|| format!("cannot run zig fetch {}", archive.display()))?;
+    ensure!(fetched.status.success(), "zig fetch {ARO_ARCHIVE}: {}", String::from_utf8_lossy(&fetched.stderr));
+    let hash = String::from_utf8(fetched.stdout)?;
+    ensure!(hash.trim() == ARO_HASH, "{ARO_ARCHIVE}: expected {ARO_HASH}, got {}", hash.trim());
     // BUILD-INFO.txt is written last, so an interrupted build is never taken as complete.
     // The Windows prefix also holds the other targets' folders: clean only its own files.
     for own in ["lib", "include", "share", "bin", "BUILD-INFO.txt"] {
@@ -375,6 +385,7 @@ pub fn vendor(checksums_only: bool) -> Result<()> {
     let mut files: Vec<(String, PathBuf)> = vec![
         ("src/bindings.rs".to_owned(), sys.join("src").join("bindings.rs")),
         ("vendor/LICENSE".to_owned(), sys.join("vendor").join("LICENSE")),
+        (ARO_ARCHIVE.to_owned(), sys.join(ARO_ARCHIVE)),
     ];
     for (relative, path) in header_files(&sys.join("vendor").join("include"))? {
         files.push((format!("vendor/include/{relative}"), path));
@@ -406,6 +417,13 @@ mod tests {
         assert!(!pin.zig.is_empty());
         let entries = read_entries(&checksums_file(&workspace_root())).unwrap();
         assert!(entries.contains_key("src/bindings.rs") && entries.contains_key("vendor/include/ghostty/vt.h"));
+    }
+
+    #[test]
+    fn codeberg_source_is_present_and_checksummed_even_on_a_library_cache_hit() {
+        let root = workspace_root();
+        let entries = read_entries(&checksums_file(&root)).unwrap();
+        assert_eq!(sha256_file(&sys_crate(&root).join(ARO_ARCHIVE)).unwrap(), entries[ARO_ARCHIVE]);
     }
 
     #[test]

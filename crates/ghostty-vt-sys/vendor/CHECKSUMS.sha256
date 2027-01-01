@@ -7,6 +7,7 @@
 # zig-version: 0.17.0
 bbe77570f0664f9828ef9db94a61d2c36d149101dfcb1ca89cdd74e1f496f06d  src/bindings.rs
 386211873e5b7a02f663ae4d7adf96285999f91608f8f9f31fecfd0f4095e6f1  vendor/LICENSE
+42f5ac4d1fb7c55ad4073dc462b02d485ace4da6d7fc29b35acfa99e28f2cb7d  vendor/arocc-d0c8c4d9.tar.gz
 014813d7dba136ae6faecb515d23e7d7dc675672094174f91e2d84ab2bb55732  vendor/include/ghostty/vt.h
 77ab59b7be308454ca31fedd203bc43c219869e2ef869a8001549958906b4fd1  vendor/include/ghostty/vt/allocator.h
 535e44c29b5fd9c8df172605f58616df735432f7786ca24e3cc58d7cb3ba8361  vendor/include/ghostty/vt/build_info.h
