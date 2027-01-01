@@ -314,6 +314,15 @@ fn token_user_sid(token: &Owned) -> io::Result<String> {
 /// Creates a new file only the current user can open (a protected DACL);
 /// fails when it exists.
 pub fn create_private(path: &Path) -> io::Result<std::fs::File> {
+    private_file(path, 0)
+}
+
+/// A new owner-only log whose writer permits simultaneous readers.
+pub fn create_private_stream(path: &Path) -> io::Result<std::fs::File> {
+    private_file(path, windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ)
+}
+
+fn private_file(path: &Path, share: u32) -> io::Result<std::fs::File> {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::FromRawHandle;
     use windows_sys::Win32::Foundation::GENERIC_WRITE;
@@ -331,7 +340,7 @@ pub fn create_private(path: &Path) -> io::Result<std::fs::File> {
     }
     let attributes = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: descriptor, bInheritHandle: 0 };
     // SAFETY: `wide` is NUL-terminated and `attributes` outlives the call.
-    let handle = unsafe { CreateFileW(wide.as_ptr(), GENERIC_WRITE, 0, &attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, std::ptr::null_mut()) };
+    let handle = unsafe { CreateFileW(wide.as_ptr(), GENERIC_WRITE, share, &attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, std::ptr::null_mut()) };
     let error = io::Error::last_os_error();
     // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
     unsafe { LocalFree(descriptor) };
@@ -430,6 +439,19 @@ pub fn set_priority_class(pid: u32, class: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_stream_allows_live_reads_but_no_second_writer() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("atelier-stream-{}", std::process::id()));
+        let mut writer = super::create_private_stream(&path).unwrap();
+        writer.write_all(b"partial").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"partial");
+        assert!(std::fs::OpenOptions::new().append(true).open(&path).is_err());
+        assert!(super::create_private_stream(&path).is_err());
+        drop(writer);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn current_process_is_alive_and_measurable() {

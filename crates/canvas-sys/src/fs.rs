@@ -3,7 +3,10 @@
 //! renames that never replace a file (Unix).
 
 #[cfg(windows)]
-pub use canvas_common::win::{create_private, write_private};
+pub use canvas_common::win::{create_private, create_private_stream, write_private};
+
+#[cfg(unix)]
+pub use unix::create_private as create_private_stream;
 
 #[cfg(unix)]
 pub use unix::*;

@@ -566,7 +566,8 @@ fn agent(run: &Run, secrets: &[Secret], redactor: &Redactor, output: &Arc<Output
     // of the pipe, is gone after the start.
     super::last::launch(dir, spec, run.own)?;
     let child = canvas_sys::spawn::spawn_tied(command).map_err(|e| failed(&spec.program, e))?;
-    let log = canvas_sys::fs::create_private(&dir.join(spawn::LOG)).ok();
+    let create = if spec.chat.is_empty() { canvas_sys::fs::create_private } else { canvas_sys::fs::create_private_stream };
+    let log = create(&dir.join(spawn::LOG)).ok();
     Ok((child, output.keep(reader, redactor.clone(), log)))
 }
 
