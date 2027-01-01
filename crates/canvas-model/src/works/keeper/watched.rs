@@ -183,6 +183,9 @@ mod tests {
     fn unknown_fields_and_states_are_kept_calm() {
         let s = read(r#"{"at":5,"state":"dancing","new":{"a":[1]},"runs":[{"id":"a","new":1},"broken",{"id":"b","state":7}],"loops":"none"}"#).unwrap();
         assert_eq!((s.runs.len(), s.more, s.loops.len()), (2, 1, 0));
+        assert_eq!(s.runs[1].state, Some(RunState::Unknown));
+        let runs = read(r#"{"at":5,"runs":[{"id":"old"},{"id":"held","state":"held"},{"id":"future","state":{"kind":42}}]}"#).unwrap().runs;
+        assert_eq!(runs.iter().map(|r| r.state).collect::<Vec<_>>(), [None, Some(RunState::Held), Some(RunState::Unknown)]);
         assert_eq!(view(Some(&s), None, 6).state, RunState::Unknown);
     }
 
