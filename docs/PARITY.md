@@ -248,6 +248,12 @@ fixed-size chips) have these checks, on a separate canvas of the sandbox
 
 ## Last run
 
+Factory live rows (V7, run `53113828764`): Windows WARP 93 rows in 385.1 s,
+Linux X11 93 in 337.1 s and macOS 96 in 396.8 s passed. The test clicked a
+review worker and verified the read-only transcript viewer. Near, middle and
+far have shared screen snapshots. The 14 macOS goldens matched exactly;
+hosted Windows captures were 1360×828 against the 1700×1012 reference set.
+
 Row 65: `a_ticket_is_used_from_its_row` checks that Use sends the row's digest
 and a refusal shows the changed body without retrying. The shared view test and
 the service regression passed on Windows and Linux in `51984024629`.
