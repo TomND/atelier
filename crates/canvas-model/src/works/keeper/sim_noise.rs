@@ -3134,6 +3134,34 @@ fn at_the_forge(s: &mut Sim, id: &str, is: PullIs) {
 }
 
 #[test]
+fn old_import_questions_are_reconciled_with_the_accepted_goal() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.item("A").outside = true;
+    s.item("A").text = "Check the brush. <!-- old task: {\"rules\":[] } -->".into();
+    s.state.items.entry("A".into()).or_default().hint.action = Some(StandingAction::Unknown);
+    s.wait(MIN);
+    assert_eq!(s.asks(), ["Start this? A"]);
+    s.unit("AIM", Level::Goal);
+    s.wait(MIN);
+    assert_eq!((s.asks().len(), s.active().len()), (0, 1));
+    s.wait(MIN);
+    assert_eq!(s.state.runs.len(), 1);
+}
+
+#[test]
+fn an_existing_publish_verdict_is_retired_without_repeating_the_work() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    let mut report = good();
+    report.hint.publishes = true;
+    s.play_report(report);
+    s.wait(MIN);
+    assert_eq!(s.asks(), ["A: is this right?"]);
+    s.unit("AIM", Level::Goal);
+    s.wait(MIN);
+    assert_eq!((s.asks().len(), s.has("A"), s.state.runs.len()), (0, false, 1));
+}
+
+#[test]
 fn imported_work_under_an_open_goal_runs_locally_but_not_past_a_limit() {
     for (goal, money) in [(true, false), (false, false), (true, true)] {
         let mut s = sim().no_planner().stage("build", 1).step("A");

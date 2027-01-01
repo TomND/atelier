@@ -876,7 +876,7 @@ impl<'a> Core<'a> {
     }
 
     /// The Keeper closes a step itself.
-    fn close(&mut self, item: &WorkItem, said: String, suffix: &str) -> String {
+    pub(super) fn close(&mut self, item: &WorkItem, said: String, suffix: &str) -> String {
         let key = format!("done:{}:{}{suffix}", item.id, self.s.seq);
         let rec = self.s.items.get(&item.id);
         let mut proof: Vec<Proof> = rec.map(|rec| rec.proofs.iter().rev().take(20).cloned().collect()).unwrap_or_default();

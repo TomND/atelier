@@ -174,6 +174,7 @@ impl<'a> Core<'a> {
         self.things();
         self.runs();
         self.answers();
+        self.retire_publish_questions();
         self.unsaid_places();
         self.lost_runs();
         self.things();
@@ -446,7 +447,8 @@ impl<'a> Core<'a> {
             // reinterpret a used yes, an interrupted action or an explicit ask.
             if rec.hint.action == Some(StandingAction::Unknown) && rec.ran.is_none() && rec.used.is_none() && rec.yes.is_none()
                 && !matches!(item.lane, Some(crate::works::Lane::Ask | crate::works::Lane::Unknown))
-                && local_goal(facts, item, rec) && !super::fast::careful(&item.title) && !super::fast::careful(&item.text)
+                && local_goal(facts, item, rec) && !super::fast::careful(&item.title) && !super::fast::careful(&crate::works::need_text(&item.text))
+                && rec.asked.as_ref().is_none_or(|key| facts.asks.keepers(key).is_some_and(super::asks::is_open))
             {
                 rec.hint.action = None;
                 if stakes(&[&rec.hint], &rec.seen, None).is_empty() {
@@ -455,6 +457,27 @@ impl<'a> Core<'a> {
                         self.take_question_back(key, "the approved stage does local work");
                     }
                 }
+            }
+        }
+    }
+
+    /// Reconcile already-open verdicts after an upgrade. Never synthesize a yes
+    /// or put the completed maker back in the start queue.
+    fn retire_publish_questions(&mut self) {
+        let pending: Vec<_> = self.s.asked.iter().filter(|(_, a)| a.why == AskWhy::Finished && a.new.stakes == [Stake::Publish]).map(|(key, a)| (key.clone(), a.of.clone(), a.yes_for.clone())).collect();
+        for (key, id, original) in pending {
+            let Some(item) = self.item(&id) else { continue };
+            let Some(rec) = self.s.items.get(&id) else { continue };
+            if rec.finished.as_ref() != Some(&key) || !local_goal(self.f, item, rec) || !rec.changed.is_empty()
+                || original != yes_for(&rec.hint, &item.text_hash) || !self.f.asks.keepers(&key).is_some_and(super::asks::is_open)
+                || rec.proofs.is_empty() || stakes(&[&rec.hint], &rec.seen, None) != [Stake::Publish]
+            { continue; }
+            let visible = rec.hint.visible == Some(true) || item.class == ItemClass::RoundNote;
+            let said = rec.said.clone();
+            self.take_question_back(key, "the publication has already finished");
+            let (effect, lane) = if visible { (self.submit(&id, said), crate::works::Lane::Show) } else { (self.close(item, said, ""), crate::works::Lane::Do) };
+            if let Some(rec) = self.s.items.get_mut(&id) {
+                (rec.asked, rec.finished, rec.finished_lane) = (None, Some(effect), Some(lane));
             }
         }
     }
@@ -1418,7 +1441,7 @@ fn away_run(ask: &str) -> String {
 pub(super) fn local_goal(facts: &Facts, item: &WorkItem, rec: &ItemRec) -> bool {
     let Some(goal) = &item.goal else { return false };
     let Some(stage) = facts.file.stage(&rec.stage) else { return false };
-    facts.approved && item.level == Level::Step && !item.outside
+    facts.approved && item.level == Level::Step
         && facts.file.base.agents.contains_key(&stage.agent)
         && rec.settings.agent.as_ref().is_none_or(|agent| facts.file.base.agents.contains_key(agent))
         && rec.settings.folder.as_ref().is_none_or(|folder| facts.file.more.folders.contains(folder))
