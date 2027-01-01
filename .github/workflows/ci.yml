@@ -526,6 +526,8 @@ jobs:
       ATELIER_SECRETS: file
     steps:
       - uses: actions/checkout@v7
+      - name: Simulate a local TUI failure
+        run: bash tools/test-linux-tui.sh
       # The Rust cache first: when it restores a partial match it cleans
       # target/, which would remove the library below.
       - uses: Swatinem/rust-cache@v2
@@ -571,8 +573,16 @@ jobs:
         if: ${{ !cancelled() }}
         run: target/release/atelier selftest vm
       - name: TUI self-test
+        id: local_tui
         if: ${{ !cancelled() }}
-        run: xvfb-run -a target/release/atelier selftest
+        run: bash tools/linux-tui.sh "$RUNNER_TEMP/local-tui.txt" xvfb-run -a target/release/atelier selftest
+      - name: Save local TUI failure before loopback
+        if: ${{ !cancelled() && steps.local_tui.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: local-tui-${{ matrix.runner }}
+          path: ${{ runner.temp }}/local-tui.txt
+          if-no-files-found: error
       - name: TUI self-test over loopback TCP
         if: ${{ !cancelled() }}
         run: xvfb-run -a target/release/atelier selftest --remote loopback
