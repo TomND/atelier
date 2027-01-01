@@ -562,7 +562,7 @@ merged PR's).
   column, `A` / `D` accept / decline a proposal, `E` edits the body, `R`
   renames, `Del` cancels (asks).
   Board title chips: `◫ group`, `✎ notes`; board menu: new todo, rename,
-  prefix, WIP, agent policy (agents' todos as proposals),
+  prefix, WIP, automatic additions (direct or proposals; named sessions add directly),
   link canvas groups, link notes folder, new swimlane, mirror, export, delete
   (empty boards only).
 - **Details** (right pane, `RightDetail::Todo`): fields with pickers (type,
