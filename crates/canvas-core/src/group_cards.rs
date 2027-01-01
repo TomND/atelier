@@ -615,16 +615,23 @@ struct GoalLane<'a> {
 
 impl Facts<'_> {
     /// The goals with runs, in the page's order, then the runs of no goal.
-    fn lanes(&self) -> Vec<GoalLane<'_>> {
+    fn lanes(&self, inline: bool) -> Vec<GoalLane<'_>> {
         let Some(page) = self.page else { return Vec::new() };
         let mut lanes: Vec<GoalLane> = page.goals.iter().map(|g| GoalLane { title: clean(&g.title), goal: Some(&g.id), count: 0, runs: Vec::new() }).collect();
         lanes.push(GoalLane { title: "Other work".into(), goal: None, count: 0, runs: Vec::new() });
         let other = lanes.len() - 1;
-        let at: HashMap<&str, usize> = page.goals.iter().enumerate().map(|(i, g)| (g.id.as_str(), i)).collect();
+        // Most factories have only a few goals. Direct string comparisons
+        // avoid hashing every worker id on every redraw. Keep indexed lookup
+        // for large goal lists so the worst case stays linear.
+        let at = (other > 8).then(|| page.goals.iter().enumerate().map(|(i, g)| (g.id.as_str(), i)).collect::<HashMap<_, _>>());
         for run in &page.runs {
-            let lane = &mut lanes[at.get(run.goal.as_str()).copied().unwrap_or(other)];
+            let index = match &at {
+                Some(at) => at.get(run.goal.as_str()).copied(),
+                None => page.goals.iter().position(|goal| goal.id == run.goal),
+            };
+            let lane = &mut lanes[index.unwrap_or(other)];
             lane.count += 1;
-            if lane.runs.len() < LANE_RUNS {
+            if inline && lane.runs.len() < LANE_RUNS {
                 lane.runs.push(run);
             }
         }
@@ -756,7 +763,7 @@ fn frame_with_runs(facts: &Facts, cols: u16, rows: u16, separate: bool) -> Vec<C
     let news = facts.news();
     let fresh = news == News::Fresh;
     let head: Vec<CardRow> = facts.head_row(&news, cols).into_iter().collect();
-    let lanes = if fresh { facts.lanes() } else { Vec::new() };
+    let lanes = if fresh { facts.lanes(!separate) } else { Vec::new() };
     let mut goals: Vec<CardRow> = lanes.iter().take(budget).map(|l| {
         if !separate { return facts.lane_row(l, wide); }
         let action = facts.open(l.goal.map_or(PageTarget::None, |id| PageTarget::Goal { id: id.into() }));
@@ -1358,18 +1365,40 @@ mod tests {
     }
 
     #[test]
+    fn large_rosters_count_even_the_last_run_and_only_collect_titles_for_inline_lanes() {
+        for goals in [0, 2, 7, 40] {
+            let mut page = paint_app();
+            page.goals = (0..goals).map(|n| GoalView { id: format!("g{n}"), ..Default::default() }).collect();
+            page.runs = (0..5_000).map(|n| RunView { goal: format!("g{}", n % (goals + 1)), id: format!("r{n}"), ..Default::default() }).collect();
+            let before = facts(&page);
+            let lanes = before.lanes(false);
+            assert_eq!(lanes.len(), goals + 1);
+            assert!(lanes.iter().all(|lane| lane.runs.is_empty()));
+            assert_eq!(lanes.iter().map(|lane| lane.count).sum::<usize>(), 5_000);
+            for (i, lane) in lanes.iter().enumerate() {
+                assert_eq!(lane.count, (4_999 - i) / (goals + 1) + 1);
+            }
+            page.runs.last_mut().unwrap().goal.clear();
+            let after = facts(&page);
+            let lanes = after.lanes(true);
+            assert_eq!(lanes.last().unwrap().count, 5_000_usize.div_ceil(goals + 1));
+            assert_eq!(lanes[0].runs.len(), LANE_RUNS);
+        }
+    }
+
+    #[test]
     fn a_run_in_no_goal_has_a_lane() {
         let page = busy();
         let all = facts(&page);
-        let lanes = all.lanes();
+        let lanes = all.lanes(true);
         assert_eq!(lanes.iter().map(|l| (l.title.as_str(), l.goal, l.count)).collect::<Vec<_>>(), [("Goal 0", Some("PA-0"), 2), ("Goal 2", Some("PA-2"), 1), ("Other work", None, 1)]);
         assert_eq!(all.lane_row(&lanes[1], 60).action, Some(Action::OpenWorks { factory: "paint".into(), target: PageTarget::Goal { id: "PA-2".into() } }));
         // Many runs: four have a name, the others are a number that counts all of them.
         let run = |i: usize| RunView { id: i.to_string(), title: format!("R{i}"), ..Default::default() };
         let page = FactoryPage { runs: (0..5_000).map(run).collect(), ..paint_app() };
         let all = facts(&page);
-        assert_eq!(all.lane_row(&all.lanes()[0], 60).text(), "Other work  ● R0  ● R1  ● R2  ● R3  +4996");
-        assert_eq!(all.lane_row(&all.lanes()[0], 26).text(), "Other work  ● R0  +4999");
+        assert_eq!(all.lane_row(&all.lanes(true)[0], 60).text(), "Other work  ● R0  ● R1  ● R2  ● R3  +4996");
+        assert_eq!(all.lane_row(&all.lanes(true)[0], 26).text(), "Other work  ● R0  +4999");
     }
 
     #[test]
