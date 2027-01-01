@@ -135,6 +135,13 @@ fn session_commands_decide_but_automatic_input_does_not() {
     assert_eq!(status(&book, &child), Status::Todo);
     book.apply(TodoOp::SetLevel { id: child.clone(), level: Level::Step }, &by, &command).unwrap();
     assert_eq!(book.todo(&child).unwrap().level, Level::Step);
+    book.boards[0].policy.agent_adds = AddPolicy::Proposed;
+    for parent in [None, Some(id.as_str())] {
+        let step = apply(&mut book, NewTodo { kind: TodoType::Feature, ..at(Level::Step, "New feature", parent) });
+        assert_eq!(status(&book, &step), Status::Backlog);
+    }
+    let draft = apply(&mut book, NewTodo { propose: true, why: Some("Worth considering".into()), ..at(Level::Step, "Maybe", None) });
+    assert_eq!(status(&book, &draft), Status::Proposed);
 }
 
 #[test]

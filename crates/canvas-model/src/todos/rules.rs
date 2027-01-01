@@ -175,7 +175,7 @@ pub fn entry(new: &NewTodo, level: Level, parent: Option<&Todo>, actor: &Actor, 
     if new.origin.is_some() && ctx.via != Via::Service {
         return Err("only a connected source links a todo to its ticket".into());
     }
-    if actor.is_person() && (!unnamed(actor, ctx) || !level.peoples()) {
+    if actor.is_person() && (!unnamed(actor, ctx) || !level.peoples()) || level == Level::Step && delegated(actor, ctx) {
         return Ok(Entry::Direct);
     }
     if level.peoples() {

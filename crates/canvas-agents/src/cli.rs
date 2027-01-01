@@ -458,7 +458,7 @@ update your memory, then report.
   `atelier report publish --message \"<one line>\" --kind queued|delivered|failed --pr <url>`
   (the canvas-reports skill has the details). A non-zero exit means it was refused: fix and retry.
 - Todos: `atelier todo prime` shows the todo boards of your group; propose work you find with
-  `atelier todo propose` and never close todos yourself (the canvas-todos skill).
+  `atelier todo propose`, add agreed work with `atelier todo add` and close steps with proof (the canvas-todos skill).
 
 A canvas-wide agent (the prompt starts with \"[Atelier · canvas-wide agent\")
 watches every group of its canvas: its triggers carry the sending session's id

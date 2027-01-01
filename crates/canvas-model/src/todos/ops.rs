@@ -1275,7 +1275,7 @@ impl TodoBook {
                 because.push_str(" To add a step to work on now, give its goal, request or step: --parent ID.");
             }
             (Status::Proposed, Some(Proposal { why: why.unwrap_or(reason), ms: now }))
-        } else if !actor.is_person() && policy.agent_adds == AddPolicy::Proposed && !(level.peoples() && rules::delegated(actor, ctx)) {
+        } else if !actor.is_person() && policy.agent_adds == AddPolicy::Proposed && !rules::delegated(actor, ctx) {
             let why = why.unwrap_or_else(|| "added by an agent (this board makes agents' todos proposals)".into());
             (Status::Proposed, Some(Proposal { why, ms: now }))
         } else {

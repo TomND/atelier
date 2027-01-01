@@ -385,10 +385,10 @@ parent, a request may have a goal, a step a goal, a request or a step.
   mirror, import, edit/remove check item (`edit_check`, `remove_check`:
   people only; appended for the phone).
 - **Policy** (`todos/rules.rs`, one set for every path): a person (a window,
-  the phone, a command with `--as-me`) may do everything. Nobody else creates,
-  accepts, judges, closes, lifts or merges goals and requests, or answers a
-  proposal. A command without a name works on steps as a person does; agents
-  and automations add steps (Proposed when the board's policy says so),
+  the phone, a command with `--as-me`) may do everything. Named session commands
+  can decide for the owner, including on proposals, goals and requests. They add
+  steps directly even without a parent. `todo propose` still makes a proposal.
+  Automatic inputs add steps (Proposed when the board's policy says so),
   propose, record a person's words as a request (with a web link, in Backlog,
   marked as recorded), change and claim steps, and close them with a proof.
   A step with `lane: show` goes to In review for the person. Agents create
@@ -484,6 +484,7 @@ todo show ID [--format json]
 todo ready [--board B] [--format json]
 todo add TITLE --type T [--board B] [--priority P] [--status backlog|todo] [--body FILE|-] [--parent ID] [--label L]… [--check TEXT]… [--stage NAME]
 todo propose TITLE --type T --why TEXT [--board B] [--discovered-from ID] [--priority P] [--body FILE|-]
+todo rename ID TITLE
 todo update ID [--title T] [--type T] [--priority P] [--blocked WHY|none] [--blocker yes|no] [--body FILE|-] [--label L|-L]…
 todo move ID --status S [--board B]
 todo claim ID [--session NAME|ID] [--force] · todo release ID
