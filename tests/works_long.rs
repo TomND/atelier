@@ -1024,9 +1024,12 @@ fn holds(room: &Room, window: &Window) -> String {
         parts.sort_by(|a, b| b.cmp(a));
         parts.iter().take(5).map(|(bytes, name)| format!("{name} ({} KB)", bytes / 1024)).collect::<Vec<_>>().join(", ")
     };
-    let mut lines = vec![match std::fs::read_to_string(room.clock().with_extension("heap")).ok().and_then(|text| text.trim().split_once(' ').and_then(|(held, kept)| Some((held.parse::<u64>().ok()?, kept.parse::<u64>().ok()?)))) {
-        Some((held, kept)) => format!("the service holds {} KB, the C library counts {} KB as free (a part can be back with the system)", held / 1024, kept / 1024),
-        None => "what the C library keeps is not known here".into(),
+    let heap = std::fs::read_to_string(room.clock().with_extension("heap")).unwrap_or_default();
+    let bytes = heap.split_whitespace().map(str::parse::<u64>).collect::<Result<Vec<_>, _>>().unwrap_or_default();
+    let mut lines = vec![match bytes.as_slice() {
+        [held, kept, private] => format!("last tick: private {} KB, default heap allocated {} KB, other commit on that heap {} KB", private / 1024, held / 1024, kept / 1024),
+        [held, kept] => format!("the service holds {} KB, the C library counts {} KB as free (a part can be back with the system)", held / 1024, kept / 1024),
+        _ => "heap sample unavailable".into(),
     }];
     // Of the service that runs now: it writes the file anew.
     if let Ok(text) = std::fs::read_to_string(room.clock().with_extension("trim")) {
