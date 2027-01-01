@@ -1391,6 +1391,31 @@ program that reads it runs.
 
 ## Factories
 
+To adapt the working view, add `page` to `.canvas/factory.yaml`. Both clients
+and `atelier factory preview DIR --working --format html` use the same order.
+Use `atelier factory check DIR` to validate files before connecting.
+
+```yaml
+page:
+  version: 1
+  working: [stages, loops, needs, runs, waits, requests, outbox, goals, summary, resources, tiles]
+  labels: {requests: Assignments}
+  panels:
+    - {id: summary, title: Weekly digest, template: panels/summary.html}
+  views:
+    - {id: editorial, title: Editorial, sections: [summary, goals, requests]}
+  theme: panels/theme.css
+```
+
+The working view appends omitted sections. A named view shows its selection
+plus **Needs you**. The calm view keeps its own order. Paths start in the group
+folder. Up to eight views and eight panels; each template or theme is at most
+4 KiB. Templates take `p`, `strong`, `em`, `small`, `code`, `ul`, `li`, `br`
+without attributes, e.g. `<p><strong>{{name}}</strong>: {{summary}}</p>`.
+Other text bindings: `{{runs_total}}`, `{{waits_total}}`, `{{requests_total}}`.
+The optional CSS theme sets a high-contrast link colour, e.g.
+`:root { --accent: #92baff; }`. Custom HTML tiles keep their own styles.
+
 A **factory** is a canvas group whose work goes on without you. You write what
 you want. Agents plan it, do it and check it, one step after the other, also
 when no window is open. The **Factory** space (`Ctrl+4`) is where you read what

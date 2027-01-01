@@ -130,6 +130,7 @@ pub struct State {
     pub(crate) quiet_open: bool,
     /// The working view instead of the calm one (this window's, off when it opens).
     pub working: bool,
+    custom_view: String,
     /// The selected line of each screen (its id).
     pub selected: HashMap<Screen, String>,
     pub scroll: HashMap<Screen, usize>,
@@ -228,6 +229,7 @@ pub enum Action {
     /// (back returns).
     Show { factory: String, screen: Screen, item: String },
     Stage(usize),
+    CustomView(String),
     /// Views a place that a line leads to.
     Link(PageTarget),
     /// The box of a run on the canvas, else what is known of it.
@@ -468,10 +470,17 @@ pub fn run(app: &mut App, action: Action) {
         Action::Connect(group) => app.modals.push(Modal::Works(Box::new(Dialog::Connect(forms::Connect { group, top: 0, read: String::new(), sel: 1 })))),
         Action::View { working } => {
             app.works.working = working;
+            app.works.custom_view.clear();
             app.works.native = false;
             if app.works.target.as_ref().is_some_and(|(s, _)| *s == Screen::Overview) {
                 app.works.target = None;
             }
+            app.works.scroll.insert(Screen::Overview, 0);
+            app.works.selected.remove(&Screen::Overview);
+            app.works.button = None;
+        }
+        Action::CustomView(id) => {
+            app.works.custom_view = id;
             app.works.scroll.insert(Screen::Overview, 0);
             app.works.selected.remove(&Screen::Overview);
             app.works.button = None;
@@ -782,6 +791,7 @@ pub fn open(app: &mut App, target: NavTarget) {
                 // Lines and scrolling of another factory mean nothing here,
                 // and what was typed for it stays with it.
                 app.works.selected.clear();
+                app.works.custom_view.clear();
                 app.works.sel_at.clear();
                 app.works.chosen.clear();
                 app.works.scroll.clear();

@@ -349,9 +349,68 @@ fn env(r: &mut Reader, block: &mut Block) -> BTreeMap<String, String> {
     found
 }
 
+#[test]
+fn page_sections_are_versioned_and_local() {
+    let file = |s: &str| parse(&format!("name: Weekly digest\npage:\n  {s}\n"));
+    let parsed = file("version: 1\n  working: [runs, summary]\n  labels: {runs: Writing}\n  panels: [{id: summary, title: Summary, template: panels/summary.html}]\n  views: [{id: edit, title: Edit, sections: [summary, requests]}]");
+    let layout = parsed.file.unwrap().base.page;
+    assert_eq!(layout.labels["runs"], "Writing");
+    assert_eq!(layout.views[0].sections, ["summary", "requests"]);
+    assert!(layout.order("").contains(&"needs"));
+    for bad in ["working: [runs, runs]", "working: [bad]", "theme: ../outside.css", "panels: [{id: needs, template: a.html}]", "labels: {needs: Clear}"] {
+        assert!(file(&format!("version: 1\n  {bad}")).file.is_none(), "{bad}");
+    }
+    let future = file("version: 2\n  working: [future]");
+    assert!(!future.findings.is_empty() && future.file.unwrap().base.page == Default::default());
+}
+
+fn layout(r: &mut Reader, node: Node) -> crate::works::layout::Layout {
+    use crate::works::layout::{Layout, Panel, SECTIONS, ViewSpec};
+    let mut block = r.block(Some(node), "page");
+    if r.count(&mut block, "version", 1, u32::MAX) != Some(1) {
+        r.findings.push(warning(block.line, "Unknown page version: using the default layout. Set page.version to 1."));
+        return Layout::default();
+    }
+    let mut page = Layout { version: 1, working: r.texts(&mut block, "working"), theme: r.path(&mut block, "theme").unwrap_or_default(), ..Default::default() };
+    let mut ids: BTreeSet<String> = SECTIONS.map(String::from).into();
+    for (key, line, value) in r.block(block.take("labels"), "page.labels").entries {
+        if !ids.contains(&key) || key == "needs" {
+            r.error(line, "Unknown or protected section label");
+        } else if let Some((_, label)) = r.scalar(value, "label") {
+            page.labels.insert(key, cut(&label, 40));
+        }
+    }
+    for node in r.list(&mut block, "panels") {
+        let mut p = r.block(Some(node), "panel");
+        let Some(id) = r.id(&mut p, &mut ids) else { continue };
+        let title = cut(&r.text(&mut p, "title").unwrap_or_else(|| id.clone()), 60);
+        let Some(template) = r.path(&mut p, "template") else { r.error(p.line, "panel needs a template"); continue };
+        page.panels.push(Panel { id, title, template, ..Default::default() });
+        r.end(p, "panel");
+    }
+    let mut views = BTreeSet::new();
+    for node in r.list(&mut block, "views") {
+        let mut v = r.block(Some(node), "view");
+        let Some(id) = r.id(&mut v, &mut views) else { continue };
+        let title = cut(&r.text(&mut v, "title").unwrap_or_else(|| id.clone()), 60);
+        page.views.push(ViewSpec { id, title, sections: r.texts(&mut v, "sections") });
+        r.end(v, "view");
+    }
+    if page.panels.len() > 8 || page.views.len() > 8 { r.error(block.line, "At most eight panels and eight views"); }
+    for sections in std::iter::once(&page.working).chain(page.views.iter().map(|v| &v.sections)) {
+        let mut seen = BTreeSet::new();
+        for key in sections {
+            if !ids.contains(key) || !seen.insert(key) { r.error(block.line, format!("Unknown or repeated section: {}", cut(key, 40))); }
+        }
+    }
+    r.end(block, "page");
+    page
+}
+
 fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
     let mut base = FactoryFile { labels: Labels { round: "Review".into(), ready: "Ready for you".into() }, ..FactoryFile::default() };
     let mut more = EngineSpec::default();
+    if let Some(node) = top.take("page") { base.page = layout(r, node); }
     match r.text(top, "name") {
         Some(name) => base.name = cut(&name, 80),
         None => r.error(top.line, "`name` is missing"),

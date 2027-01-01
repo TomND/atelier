@@ -69,6 +69,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_workflow_panel_uses_the_same_data_in_html_and_text() {
+        let dir = std::env::temp_dir().join(format!("atelier-layout-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".canvas")).unwrap();
+        std::fs::write(dir.join(".canvas/factory.yaml"), "name: Weekly digest\npage:\n  version: 1\n  theme: theme.css\n  labels: {runs: Writing}\n  working: [summary, runs]\n  panels: [{id: summary, title: Summary, template: card.html}]\n").unwrap();
+        std::fs::write(dir.join("card.html"), "<p>Title: <strong>{{name}}</strong></p>").unwrap();
+        std::fs::write(dir.join("theme.css"), ":root { --accent: #92baff; }").unwrap();
+        let load = || preview(canvas_agents::works_check::page_of(&dir, 1000).unwrap(), Screen::Overview, true);
+        let app = load();
+        let html = works::preview_html(&app);
+        assert!(html.contains("#92baff") && html.contains("<strong>Weekly digest</strong>"), "{html}");
+        let plain = text(&app, 120).join("\n");
+        for view in [&plain, &html] {
+            assert!(view.contains("NEEDS YOU") && view.find("Summary").unwrap() < view.find("Writing").unwrap());
+        }
+        std::fs::write(dir.join("card.html"), "<script>bad()</script>").unwrap();
+        let html = works::preview_html(&load());
+        assert!(!html.contains("bad()") && html.contains("NEEDS YOU") && html.contains("unsupported"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn preview_shows_a_tile() {
         let dir = std::env::temp_dir().join(format!("atelier-preview-{}", std::process::id()));
         std::fs::create_dir_all(dir.join(".canvas")).unwrap();

@@ -56,6 +56,7 @@ data! {
         pub source: PageSource,
         /// The factory's word for a round.
         pub round_label: String,
+        pub layout: super::layout::Layout,
         /// The group's folder on the service's machine.
         pub folder: String,
         pub state: RunState,

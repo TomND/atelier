@@ -84,7 +84,12 @@ fn named(dir: &Path, text: &str, file: &FactoryFile, more: &EngineSpec, found: &
             wrong(prompt, FindingLevel::Error, format!("loops.{}.prompt {prompt}: {error}", l.id));
         }
     }
-    for tile in works_page::preview(&input(file, dir, 0), 0).tiles.iter().filter(|t| !t.error.is_empty()) {
+    let page = works_page::preview(&input(file, dir, 0), 0);
+    if !page.layout.error.is_empty() { wrong(&file.page.theme, FindingLevel::Error, page.layout.error); }
+    for panel in page.layout.panels.iter().filter(|p| !p.error.is_empty()) {
+        wrong(&panel.template, FindingLevel::Error, format!("panel {}: {}", panel.id, panel.error));
+    }
+    for tile in page.tiles.iter().filter(|t| !t.error.is_empty()) {
         // A loop may still have to write it.
         wrong(&tile.source, FindingLevel::Warning, format!("tile {}: {}", tile.title, tile.error));
     }
@@ -139,6 +144,7 @@ fn input(file: &FactoryFile, dir: &Path, now: u64) -> PageInput {
         goals_limit: file.limits.goals,
         rules: file.rules.clone(),
         tiles: file.tiles.clone(),
+        layout: file.page.clone(),
         ..PageInput::default()
     };
     if let Some(name) = &file.status {

@@ -540,6 +540,10 @@ fn page(canvas: &str, inputs: &[PageInput], files: &mut Files, now: u64) -> Work
 fn fit(page: &mut WorksPage) {
     let steps: [fn(&mut FactoryPage); 5] = [
         |f| {
+            for panel in &mut f.layout.panels {
+                panel.content.clear();
+                panel.error = "Not shown: the page is too large.".into();
+            }
             for tile in f.tiles.iter_mut().filter(|t| t.body != TileBody::Page) {
                 tile.body = TileBody::None;
                 tile.error = "Not shown: the page is too large.".into();
@@ -853,6 +857,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         rules: Vec::new(),
         rules_file: String::new(),
         tiles: Vec::new(),
+        layout: input.layout.clone(),
         controls: input.controls.clone(),
         health,
         findings: input.findings.clone(),
@@ -1087,6 +1092,30 @@ impl Files {
     /// The tiles and rules of a factory.
     fn fill(&mut self, page: &mut FactoryPage, input: &PageInput) {
         let folder = Path::new(&input.folder);
+        if page.layout.version == 1 {
+            use canvas_model::works::layout::{accent, panel_body};
+            let read = |name: &str| -> Result<String, String> {
+                use std::io::Read;
+                let path = inside(folder, name)?;
+                if !path.is_file() { return Err("Expected a regular file".into()); }
+                let mut text = String::new();
+                std::fs::File::open(path).and_then(|file| file.take(4097).read_to_string(&mut text)).map_err(|e| e.kind().to_string())?;
+                if text.len() > 4096 { return Err("Layout files must fit in 4 KiB".into()); }
+                Ok(text)
+            };
+            if !page.layout.theme.is_empty() {
+                match read(&page.layout.theme).and_then(|css| accent(&css).map(str::to_owned)) {
+                    Ok(value) => page.layout.accent = value,
+                    Err(why) => page.layout.error = why,
+                }
+            }
+            for (i, spec) in input.layout.panels.iter().enumerate() {
+                match read(&spec.template).and_then(|s| panel_body(&s, page, true).map(|_| s)) {
+                    Ok(source) => page.layout.panels[i].content = source,
+                    Err(why) => page.layout.panels[i].error = why,
+                }
+            }
+        }
         for proof in page.needs.iter_mut().flat_map(|need| need.proof.iter_mut().chain(need.lines.iter_mut().flat_map(|line| &mut line.proof))).chain(page.ready.iter_mut().flat_map(|one| &mut one.proof)) {
             proof.open = openable(folder, &proof.open);
         }

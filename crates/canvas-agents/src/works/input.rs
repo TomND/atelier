@@ -79,6 +79,7 @@ pub struct PageInput {
     pub permits: Vec<String>,
     pub rules: Vec<String>,
     pub tiles: Vec<TileSpec>,
+    pub layout: canvas_model::works::layout::Layout,
     /// Tiles on the calm view (ids).
     pub pinned: Vec<String>,
     /// The todo book could not be read: `todos` says nothing.
@@ -242,6 +243,7 @@ impl PageInput {
             permits: canvas_model::works::keeper::trust::at_once_words(file),
             rules: base.rules.clone(),
             tiles: base.tiles.clone(),
+            layout: base.page.clone(),
             pinned: person.pinned,
             todos_unknown: around.book.is_none(),
             todos,
@@ -914,6 +916,7 @@ mod tests {
         let parsed = file::parse(YAML);
         let mut file = parsed.file.unwrap_or_else(|| panic!("{:?}", parsed.findings));
         file.more.at_once.insert("chat".into(), vec!["42".into()]);
+        file.base.page.version = 1;
         file
     }
 
@@ -994,6 +997,7 @@ mod tests {
             permits,
             rules,
             tiles,
+            layout,
             pinned,
             todos_unknown,
             todos,
@@ -1049,6 +1053,7 @@ mod tests {
             ("permits", !permits.is_empty()),
             ("rules", !rules.is_empty()),
             ("tiles", !tiles.is_empty()),
+            ("layout", layout.version == 1),
             ("pinned", !pinned.is_empty()),
             ("todos_unknown", *todos_unknown),
             ("todos", !todos.is_empty()),

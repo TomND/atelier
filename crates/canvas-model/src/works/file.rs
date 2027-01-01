@@ -12,6 +12,7 @@ data! {
     pub struct FactoryFile {
         pub name: String,
         pub labels: Labels,
+        pub page: super::layout::Layout,
         /// The todo board (a prefix, name or id).
         pub board: Option<String>,
         /// Files with the rules.

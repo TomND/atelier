@@ -54,6 +54,7 @@ pub mod keeper;
 mod finite;
 pub mod examples;
 pub mod loops;
+pub mod layout;
 pub mod ops;
 pub mod page;
 pub mod round;

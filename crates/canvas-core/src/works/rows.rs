@@ -222,6 +222,7 @@ pub struct Rows {
     rule_at: Vec<(u16, usize, usize)>,
     /// Full-width status strip (stages or health links) in the web view.
     pub(super) strip: Option<std::ops::Range<usize>>,
+    pub(super) panels: Vec<(std::ops::Range<usize>, usize)>,
 }
 
 impl Rows {
@@ -561,6 +562,7 @@ impl Rows {
     /// Everything of `other` below this.
     pub fn append(&mut self, other: Rows) {
         let by = self.lines.len();
+        self.panels.extend(other.panels.into_iter().map(|(r, i)| (r.start + by..r.end + by, i)));
         if let Some(range) = other.strip {
             self.strip = Some(range.start + by..range.end + by);
         }

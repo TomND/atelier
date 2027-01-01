@@ -305,6 +305,17 @@ pub(crate) fn working_head(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let known = data::off(app, page).is_none();
     let mut rows = Rows::new(width);
     tabs(&mut rows, app, &page.name);
+    if page.layout.version == 1 {
+        if !page.layout.views.is_empty() {
+            let mut views = vec![Button::new("All work", Action::CustomView(String::new()))];
+            for v in &page.layout.views {
+                let label = if v.id == app.works.custom_view { format!("▸ {}", v.title) } else { v.title.clone() };
+                views.push(Button::new(&label, Action::CustomView(v.id.clone())));
+            }
+            rows.buttons(views);
+        }
+        if !page.layout.error.is_empty() { rows.text(&format!("! Theme: {}", page.layout.error), bold(ATTENTION)); }
+    }
     rows.text(&state_line(page, known), bold(if known { ACCENT } else { ATTENTION }));
     rows.buttons(controls(app, page));
     if !known {
@@ -384,16 +395,12 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
     const LINES: usize = 6;
     let now = data::now(app);
     let mut rows = Rows::new(width);
-    if !page.stages.is_empty() {
-        stages(&mut rows, page);
-        rows.strip = Some(0..rows.len());
-    }
-    rows.part_links("LOOPS", &loop_counts(page), vec![("open", show(Screen::Loops, ""))]);
-    rows.gap();
+    let layout = &page.layout;
+    let label = |key: &str, fallback: &'static str| layout.labels.get(key).filter(|_| layout.version == 1).map_or(fallback, String::as_str);
     let running = |w: u16| {
         let mut out = Rows::new(w);
         let total = page.runs_total.max(page.runs.len() as u32);
-        out.heading("RUNNING NOW", Some(total), None);
+        out.heading(label("runs", "RUNNING NOW"), Some(total), None);
         for run in page.runs.iter().take(LINES) {
             out.item(run_line(app, run, w < 60));
         }
@@ -406,7 +413,7 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let waiting = |w: u16| {
         let mut out = Rows::new(w);
         let total = page.waits_total.max(page.waits.len() as u32);
-        out.heading("WAITING, AND WHY", Some(total), (page.source == PageSource::Engine).then(|| ("open", show(Screen::Queue, ""))));
+        out.heading(label("waits", "WAITING, AND WHY"), Some(total), (page.source == PageSource::Engine).then(|| ("open", show(Screen::Queue, ""))));
         for wait in page.waits.iter().take(LINES) {
             let why = clean(&wait.why);
             let tone = if why.is_empty() { Tone::Wrong } else { Tone::Plain };
@@ -441,7 +448,7 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let requests = |w: u16| {
         let mut out = Rows::new(w);
         let total = page.requests_total.max(page.requests.len() as u32);
-        out.heading("YOUR REQUESTS", Some(total), None);
+        out.heading(label("requests", "YOUR REQUESTS"), Some(total), None);
         for request in page.requests.iter().take(LINES) {
             out.item(request_line(request, now));
         }
@@ -458,7 +465,7 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
         let mut out = Rows::new(w);
         let threads = super::outbox::threads(app, page);
         let unread = threads.iter().filter(|t| t.unread > 0).count();
-        out.heading("OUTBOX", app.reports.inbox.as_ref().map(|_| unread as u32), Some(("open", show(Screen::Outbox, ""))));
+        out.heading(label("outbox", "OUTBOX"), app.reports.inbox.as_ref().map(|_| unread as u32), Some(("open", show(Screen::Outbox, ""))));
         if app.reports.inbox.is_none() {
             out.text("The inbox has not come yet.", fg(MUTED));
         } else if unread == 0 {
@@ -477,43 +484,75 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
         a.append(b);
         a
     };
-    if width >= WIDE {
-        let w = (width - 4) / 3;
-        let right = width - 4 - 2 * w;
-        rows.append(columns(columns(needs(w), pair(running(w), waiting(w)), 2), pair(requests(right), reports(right)), 2));
-    } else if width >= NORMAL {
-        let w = (width - 2) / 2;
-        let right = width - 2 - w;
-        rows.append(columns(pair(pair(running(w), needs(w)), reports(w)), pair(waiting(right), requests(right)), 2));
-    } else {
-        for part in [running(width), waiting(width), needs(width), requests(width), reports(width)] {
-            rows.append(part);
+    let order = layout.order(&app.works.custom_view);
+    let mut sections = order.as_slice();
+    while let Some((&key, rest)) = sections.split_first() {
+        sections = rest;
+        match key {
+            "stages" if !page.stages.is_empty() => {
+                let top = rows.len();
+                stages(&mut rows, page);
+                rows.strip = Some(top..rows.len());
+            }
+            "loops" => {
+                rows.part_links(label("loops", "LOOPS"), &loop_counts(page), vec![("open", show(Screen::Loops, ""))]);
+                rows.gap();
+            }
+            "needs" if rest.starts_with(&["runs", "waits", "requests", "outbox"]) => {
+                sections = &rest[4..];
+                if width >= WIDE {
+                    let w = (width - 4) / 3;
+                    let right = width - 4 - 2 * w;
+                    rows.append(columns(columns(needs(w), pair(running(w), waiting(w)), 2), pair(requests(right), reports(right)), 2));
+                } else if width >= NORMAL {
+                    let w = (width - 2) / 2;
+                    let right = width - 2 - w;
+                    rows.append(columns(pair(pair(running(w), needs(w)), reports(w)), pair(waiting(right), requests(right)), 2));
+                } else {
+                    for part in [running(width), waiting(width), needs(width), requests(width), reports(width)] {
+                        rows.append(part);
+                    }
+                }
+            }
+            "needs" => rows.append(needs(width)),
+            "runs" => rows.append(running(width)),
+            "waits" => rows.append(waiting(width)),
+            "requests" => rows.append(requests(width)),
+            "outbox" => rows.append(reports(width)),
+            "goals" if !page.goals.is_empty() || page.todos_unknown => {
+                rows.gap();
+                rows.heading(label("goals", "GOALS"), None, Some(("open", show(Screen::Goals, ""))));
+                if page.todos_unknown { rows.text("? not known", bold(ATTENTION)); }
+                for g in &page.goals {
+                    let proof: String = g.done_when.iter().map(|line| calm::done_glyph(line.state)).collect();
+                    let counts = format!("{} in work · {} blocked", g.steps_in_work, g.steps_blocked);
+                    rows.item(Item { id: format!("goal:{}", g.id), glyph: if g.rests { "○" } else { "▶" }, text: g.title.clone(), right: super::goals::state(g),
+                        detail: format!("{proof}  {counts}"), open: Some(show(Screen::Goals, &g.id)), ..Item::default() });
+                }
+            }
+            "resources" if !page.resources.is_empty() => {
+                rows.gap();
+                rows.heading(label("resources", "SHARED: ONE AT A TIME"), None, None);
+                for r in &page.resources { rows.item(super::health::resource(r, now)); }
+            }
+            "tiles" if !page.tiles.is_empty() => {
+                rows.gap();
+                rows.heading(label("tiles", "TILES OF THIS FACTORY"), None, None);
+                rows.append(tiles::all(app, page, width));
+            }
+            _ => {
+                let Some((i, p)) = layout.panels.iter().enumerate().find(|(_, p)| p.id == key) else { continue };
+                rows.gap();
+                let top = rows.len();
+                rows.heading(&format!("FROM THIS FACTORY · {}", clean(&p.title)), None, None);
+                if !p.error.is_empty() {
+                    rows.text(&format!("! {}", p.error), bold(ATTENTION));
+                } else if let Ok(body) = canvas_model::works::layout::panel_body(&p.content, page, false) {
+                    rows.quote(&body, fg(TEXT));
+                }
+                rows.panels.push((top..rows.len(), i));
+            }
         }
-    }
-    if !page.goals.is_empty() || page.todos_unknown {
-        rows.gap();
-        rows.heading("GOALS", None, Some(("open", show(Screen::Goals, ""))));
-        if page.todos_unknown {
-            rows.text("? not known", bold(ATTENTION));
-        }
-        for g in &page.goals {
-            let proof: String = g.done_when.iter().map(|line| calm::done_glyph(line.state)).collect();
-            let counts = format!("{} in work · {} blocked", g.steps_in_work, g.steps_blocked);
-            rows.item(Item { id: format!("goal:{}", g.id), glyph: if g.rests { "○" } else { "▶" }, text: g.title.clone(), right: super::goals::state(g),
-                detail: format!("{proof}  {counts}"), open: Some(show(Screen::Goals, &g.id)), ..Item::default() });
-        }
-    }
-    if !page.resources.is_empty() {
-        rows.gap();
-        rows.heading("SHARED: ONE AT A TIME", None, None);
-        for r in &page.resources {
-            rows.item(super::health::resource(r, now));
-        }
-    }
-    if !page.tiles.is_empty() {
-        rows.gap();
-        rows.heading("TILES OF THIS FACTORY", None, None);
-        rows.append(tiles::all(app, page, width));
     }
     rows
 }

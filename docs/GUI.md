@@ -443,6 +443,9 @@ grid. The document uses escaped spans, CSS columns, stage cards and SVG trends.
 Each clicked link indexes one rendered frame's actions. The core rechecks that
 frame and consumes it before dispatch. A media tile opens separately inside its
 own frame. The terminal and a window without a web view use the text grid.
+The versioned `page` section of `factory.yaml` selects the same working sections
+for both. Panel templates admit only structural tags and escaped text bindings;
+their theme supplies a validated colour, never a stylesheet for app controls.
 
 **Reports, notes and the HTML view (`webview.rs`, `webpane.rs`; canvas-core `reports.rs`,
 `notebook/reader.rs`, `richtext.rs`; canvas-model `report_html.rs` and

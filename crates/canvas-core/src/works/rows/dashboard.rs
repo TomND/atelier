@@ -114,11 +114,27 @@ fn render(app: &App, token: Option<&str>) -> Frame {
     let class = if calm { "brief" } else if screen == Screen::Overview { "working" } else { "detail" };
     let frame = Frame { factory: page.map(|p| p.id.clone()).unwrap_or_default(), screen, body: format!("<main class='{class}'>"), actions: Vec::new() };
     let mut w = Writer { app, page, token, frame };
+    if let Some(p) = page.filter(|p| p.layout.version == 1 && !p.layout.accent.is_empty()) {
+        let css = format!(":root {{ --accent: {}; }}", p.layout.accent);
+        if let Ok(color) = canvas_model::works::layout::accent(&css) {
+            let _ = write!(w.frame.body, "<style>main{{--blue:{color}}}</style>");
+        }
+    }
     if token.is_none() { w.frame.body.push_str("<small>Preview: no live data</small>"); }
     // Width is a typesetting budget. CSS stacks the columns on small screens.
     let rows = page_rows(app, if calm { 120 } else { 216 });
     let mut y = 0;
     while y < rows.len() {
+        if let Some((range, index)) = rows.panels.iter().find(|(r, _)| r.start == y)
+            && let Some(page) = page && let Some(panel) = page.layout.panels.get(*index)
+        {
+            let body = if panel.error.is_empty() {
+                canvas_model::works::layout::panel_body(&panel.content, page, true).unwrap_or_else(|why| escape(&why))
+            } else { format!("! {}", escape(&panel.error)) };
+            let _ = write!(w.frame.body, "<article><small>FROM THIS FACTORY</small><h3>{}</h3>{body}</article>", escape(&clean(&panel.title)));
+            y = range.end;
+            continue;
+        }
         if let Some(strip) = rows.strip.as_ref().filter(|r| r.start == y) {
             w.strip();
             y = strip.end;

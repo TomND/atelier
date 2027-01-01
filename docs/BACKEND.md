@@ -781,6 +781,11 @@ The page's JSON `RequestView.goal` names its parent goal. An older client ignore
 it; an older service omits it, so Goals shows just totals. The request counts
 for not started, in progress and ready are disjoint.
 
+`FactoryPage.layout` is optional JSON. The service reads version 1 panel files
+under the group's folder and sends bounded templates and a validated accent.
+An older window ignores the layout; an older service sends the default page.
+Unknown layout versions use the default order and produce a file warning.
+
 The contracts of factories (design:
 [superpowers/specs/2026-12-21-factory-design.md](superpowers/specs/2026-12-21-factory-design.md)).
 **Types here, behaviour in the service:** `canvas_model::works` and
