@@ -2914,6 +2914,30 @@ fn pending_merge(head: &str, check: CheckIs) {
 }
 
 #[test]
+fn a_request_waiting_for_a_forge_check_already_has_a_plan() {
+    let mut s = covered_merge();
+    s.facts.file.more.planner.agent = Some("w".into());
+    s.state.planner.last_ms = s.clock.wall_ms;
+    s.unit("R", Level::Request);
+    s.item("A").parent = Some("R".into());
+    s.facts.checks.insert("A".into(), CheckIs::Pending);
+    s.state.planner.empty = 3;
+    s.state.items.entry("R".into()).or_default().planned = Some("hash of R".into());
+    s.wait(MIN);
+    assert_eq!(s.waits("A"), "it waits for the check \"tests\"");
+    assert!(!s.state.planner.empty_queue && !s.state.planner.free_place);
+    assert!(!s.alerts().iter().any(|s| s.contains("Planner found no step")));
+    // An unrelated request without a plan must still be noticed.
+    s.unit("Other", Level::Request);
+    s.tick();
+    assert!(s.state.planner.empty_queue);
+    s.facts.items.retain(|i| i.id != "Other");
+    check_passes(&mut s);
+    s.wait(MIN);
+    assert_eq!(s.started_at("build"), ["A"]);
+}
+
+#[test]
 fn a_standing_approval_waits_for_a_late_check() {
     for is in [None, Some(CheckIs::Unknown), Some(CheckIs::Pending)] {
         for late in [0, 5 * SECOND, 59 * MIN] {

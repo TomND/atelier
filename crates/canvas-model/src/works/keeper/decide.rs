@@ -1150,7 +1150,13 @@ impl<'a> Core<'a> {
         // one more plan of the same book mostly costs money and finds the same.
         let theirs: Vec<&WorkItem> = facts.items.iter().filter(|i| matches!(wait_of.get(i.id.as_str()), Some(Waits::Verdict | Waits::Merge | Waits::Nobody | Waits::NeedsAnswer | Waits::Hold(_) | Waits::Aside(_)))).collect();
         let above = |step: &WorkItem, id: &str| std::iter::successors(step.parent.as_deref(), |at| self.item(at)?.parent.as_deref()).take(10).any(|at| at == id);
-        let planned = |unit: &WorkItem| unit.level == Level::Request && theirs.iter().any(|step| above(step, &unit.id));
+        // A forge check already has a plan. A pending check or a fresh look
+        // after a conflict is not an empty queue for its parent request.
+        let checking: Vec<_> = facts.items.iter().filter(|i| {
+            i.level == Level::Step && matches!(wait_of.get(i.id.as_str()), Some(Waits::Paused(_)))
+                && self.s.items.get(&i.id).is_some_and(|r| r.check_since.is_some() || r.look.is_some())
+        }).collect();
+        let planned = |unit: &WorkItem| unit.level == Level::Request && theirs.iter().chain(&checking).any(|step| above(step, &unit.id));
         let units: Vec<&WorkItem> = facts.items.iter().filter(|i| planner::is_unit(i) && self.plannable(i) && !planned(i)).collect();
         let plannable = !units.is_empty();
         let waits_too = |unit: &WorkItem| unit.level == Level::Goal && theirs.iter().any(|i| i.goal.as_ref() == Some(&unit.id) || above(i, &unit.id));
