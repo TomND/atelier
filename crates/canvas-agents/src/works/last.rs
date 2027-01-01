@@ -91,7 +91,7 @@ pub(super) fn permitted(dir: &Path, spec: &RunSpec) -> Result<(), String> {
         return Err("the step is no longer ready".into());
     }
     if run.spends.is_empty() {
-        if spec.last.is_some() || run.standing.is_some() || run.role == Role::Maker && (run.yes.as_deref().is_some_and(is_act) || is_act(&yes_for(&item.hint, ""))) {
+        if spec.last.is_some() || run.standing.is_some() || run.role == Role::Maker && (run.yes.is_some() || is_act(&yes_for(&item.hint, ""))) {
             return Err("the run has no recorded spend".into());
         }
         return Ok(());

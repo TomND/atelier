@@ -280,7 +280,7 @@ fn contract(ctx: &PromptCtx) -> String {
         String::new()
     };
     let outside = if role == Role::Maker {
-        "\n\nWork that acts outside (it publishes, merges, sends, pays, deletes or changes rights) runs again only when the owner says so. Only when it is `failed`, and you are certain that it changed nothing outside, add `\"nothing_outside\": true`: then it is tried again without a question."
+        "\n\nWork that acts outside (it publishes, merges, sends, pays, deletes or changes rights) runs again only when the owner says so. Only when it is `failed`, and you are certain that it changed nothing outside, add `\"nothing_outside\": true`. That reports what happened; it does not authorize a retry."
     } else {
         ""
     };

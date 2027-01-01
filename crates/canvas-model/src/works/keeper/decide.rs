@@ -568,7 +568,7 @@ impl<'a> Core<'a> {
             // What the list does not name is no proof that it did not run.
             let works: BTreeSet<&String> = before.runs.values().filter(|run| run.active()).filter_map(|run| run.item.as_ref()).collect();
             for (_, rec) in self.s.items.iter_mut().filter(|(id, _)| !works.contains(id)) {
-                rec.yes = rec.yes.take().filter(|yes| !super::lanes::is_act(yes));
+                rec.yes = None;
                 rec.logged = None;
                 rec.ran.get_or_insert_with(|| super::starts::SOME_RUN.to_owned());
             }

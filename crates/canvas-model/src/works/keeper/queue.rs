@@ -224,7 +224,7 @@ data! {
         pub yes: Option<String>,
         /// Which yes it is: the question and its revision ([`super::starts::yes_key`]).
         pub yes_id: String,
-        /// So often a run with this yes certainly did nothing outside.
+        /// Attempts with this yes that provably never launched the worker.
         pub yes_free: u32,
         /// What used it up: ([`super::starts::yes_key`], the run, its stage). The
         /// run itself can be forgotten before the next stage starts.

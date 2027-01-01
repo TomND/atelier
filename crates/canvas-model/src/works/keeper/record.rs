@@ -220,6 +220,23 @@ impl Handover {
         if state.runs.values().any(|r| r.active()) {
             return Err("a run still works: wait for its end, or stop it".into());
         }
+        let mut ids = std::collections::BTreeSet::new();
+        for item in &self.items {
+            if !ids.insert(&item.id) {
+                return Err(format!("the handover lists {} twice: export it again", item.id));
+            }
+        }
+        // A paused destination can still hold a yes or a reserved use from
+        // before the handover. Neither applies to the incoming queue.
+        state.asked.retain(|_, ask| ask.why != AskWhy::Start);
+        for rec in state.items.values_mut() {
+            rec.yes = None;
+            rec.yes_id.clear();
+            rec.yes_ends = false;
+            rec.yes_request.clear();
+            rec.logged = None;
+            rec.asked = rec.asked.take().filter(|key| state.asked.contains_key(key));
+        }
         let now = clock.wall_ms;
         let mut said = Vec::new();
         let tries = facts.file.base.limits.tries.max(1);
@@ -235,7 +252,10 @@ impl Handover {
                 said.push(format!("{}: the stage {} does not exist here", item.id, item.stage));
             }
             (rec.no_step, rec.hand_told) = (item.no_step, item.hand_told);
-            rec.ran = item.ran.then(|| super::starts::SOME_RUN.to_owned());
+            rec.verdict_ms = item.verdict_ms;
+            if item.ran || rec.used.is_some() || rec.yes_by.is_some() {
+                rec.ran.get_or_insert_with(|| super::starts::SOME_RUN.to_owned());
+            }
             (rec.tries, rec.hold, rec.not_before_ms) = (item.tries.min(tries - 1), item.hold, item.not_before_ms);
             rec.queued_ms = item.queued_ms.map(|q| q.min(now));
             (rec.hint, rec.seen, rec.thing, rec.aside) = (item.hint.unwrap_or_else(unknown_hint), item.seen, item.thing, item.aside);
@@ -372,6 +392,31 @@ mod tests {
         assert!(matches!(empty.engine, Engine::Paused { .. }), "a person starts it");
         assert_eq!((empty.items["A"].ran.as_deref(), empty.items["B"].ran.as_deref()), (Some(super::super::starts::SOME_RUN), None), "it can have acted already");
         assert_eq!(Handover { at_ms: given.at_ms, ..Handover::from_state(&empty, &s.facts).unwrap() }, given);
+    }
+
+    #[test]
+    fn taking_back_a_factory_cannot_reuse_local_start_permission_or_count_a_verdict_twice() {
+        let s = worked();
+        let mut given = Handover::from_state(&s.state, &s.facts).unwrap();
+        let a = given.items.iter_mut().find(|i| i.id == "A").unwrap();
+        a.verdict_ms = NOW - 7;
+        a.ran = false;
+        let mut state = paused();
+        let local = state.items.entry("A".into()).or_default();
+        local.yes = Some("old".into());
+        local.yes_id = "ask:start:A:old@1".into();
+        local.logged = Some(("s1".into(), "r1".into(), "r1:standing".into()));
+        local.asked = Some("old".into());
+        local.ran = Some("r9".into());
+        given.clone().into_state(&mut state, &s.facts, &s.clock).unwrap();
+        let rec = &state.items["A"];
+        assert!(rec.yes.is_none() && rec.yes_id.is_empty() && rec.logged.is_none() && rec.asked.is_none());
+        assert_eq!(rec.verdict_ms, NOW - 7);
+        assert!(rec.ran.is_some(), "the import cannot erase uncertainty about a local run");
+        given.items.push(given.items[0].clone());
+        let before = state.clone();
+        assert!(given.into_state(&mut state, &s.facts, &s.clock).unwrap_err().contains("twice"));
+        assert_eq!(state, before);
     }
 
     #[test]

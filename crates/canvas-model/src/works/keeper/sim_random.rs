@@ -211,13 +211,9 @@ struct World {
     unsure: BTreeSet<(String, String)>,
 }
 
-/// A run that certainly did nothing outside, or says so.
+/// Only the runner can establish that a worker never started.
 fn did_nothing(fact: Option<&RunFact>) -> bool {
-    match fact {
-        Some(RunFact::Void | RunFact::Result(Outcome::Failed(_), ..)) => true,
-        Some(RunFact::Result(_, Some(report), _)) => report.nothing_outside && report.result == Word::Failed,
-        _ => false,
-    }
+    matches!(fact, Some(RunFact::Void | RunFact::Result(Outcome::Failed(_), ..)))
 }
 
 /// The keys that came later, all at one time: the fast lane, the mix, the

@@ -90,9 +90,23 @@ fn a_yes_holds_over_a_failure_and_a_restart() {
 }
 
 #[test]
+fn a_local_ask_first_start_is_spent_even_after_restart() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.item("A").lane = Some(Lane::Ask);
+    s.wait(MIN);
+    s.answer(Some(0), "");
+    let first = s.active()[0].clone();
+    assert!(!s.state.runs[&first].spends.is_empty());
+    s.end(&first, Outcome::Crashed("lost worker".into()), None);
+    s.restart();
+    s.wait(2 * HOUR);
+    assert!(s.active().is_empty());
+    assert_eq!(s.asks(), ["Run this again? A"]);
+}
+
+#[test]
 fn one_yes_starts_work_that_acts_outside_one_time_whatever_it_reports() {
-    // (its report, whether it says that nothing is changed, what the question
-    // names; "": the same yes goes on)
+    // The worker can describe its failure but cannot refund a start.
     let cases = [
         (Word::Partial, false, "did only a part (\"half of it\")"),
         (Word::Partial, true, "did only a part"),
@@ -102,38 +116,26 @@ fn one_yes_starts_work_that_acts_outside_one_time_whatever_it_reports() {
         // Only `failed` can say that nothing is changed.
         (Word::Blocked, true, "was blocked (\"half of it\")"),
         (Word::Deferred, true, "put the step off (\"half of it\")"),
-        (Word::Failed, true, ""),
+        (Word::Failed, true, "failed (\"half of it\")"),
     ];
     for (result, nothing_outside, says) in cases {
         let mut s = asked_merge();
         s.answer(Some(0), "");
         s.play_report(Report { result, nothing_outside, line: "half of it".into(), ..merged() });
-        if says.is_empty() {
-            for _ in 0..180 {
-                if s.active().is_empty() {
-                    s.wait(MIN);
-                }
-            }
-        } else {
-            s.wait(2 * HOUR);
-        }
+        s.wait(2 * HOUR);
         let last = s.state.items["A"].last.clone();
         if s.asks() == ["A is blocked"] {
             // Try again: that is no yes to a second start.
             s.answer(Some(0), "");
             s.wait(MIN);
         }
-        if says.is_empty() {
-            assert_eq!((questions(&s), s.active().len()), (1, 1), "{result:?} {:?}", s.asks());
-        } else {
-            assert_eq!((s.active().len(), s.asks().len()), (0, 1), "{result:?} {nothing_outside} {:?}", s.asks());
-            let ask = s.facts.asks.list.last().unwrap().new.clone();
-            assert!(ask.title.starts_with("Run this again?") && ask.reason.contains(says), "{ask:?}");
-            assert!(format!("{last:?}").contains("look first whether"), "{last:?}");
-            s.answer(Some(0), "");
-            s.wait(MIN);
-            assert_eq!(s.active().len(), 1, "a new yes is a new start");
-        }
+        assert_eq!((s.active().len(), s.asks().len()), (0, 1), "{result:?} {nothing_outside} {:?}", s.asks());
+        let ask = s.facts.asks.list.last().unwrap().new.clone();
+        assert!(ask.title.starts_with("Run this again?") && ask.reason.contains(says), "{ask:?}");
+        assert!(format!("{last:?}").contains("look first whether"), "{last:?}");
+        s.answer(Some(0), "");
+        s.wait(MIN);
+        assert_eq!(s.active().len(), 1, "a new yes is a new start");
     }
 }
 

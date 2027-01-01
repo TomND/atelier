@@ -604,7 +604,7 @@ folder).
 - **Events**: sessions launched from the canvas get the `canvas-events`,
   `canvas-passive`, `canvas-reports`, `canvas-prs`, `canvas-review-followup`,
   `canvas-todos`, `canvas-notes` and `canvas-factory` skills (`--plugin-dir
-  ~/.atelier/plugin`, plugin 1.6.0) and the `atelier` CLI on `PATH` (the
+  ~/.atelier/plugin`, plugin 1.6.1) and the `atelier` CLI on `PATH` (the
   demo's shells get the command too). `git push`, PR creation/update/merge/comments
   (git, `gh`, `az repos`, ADO MCP tools) are also **detected from session
   history** automatically. You can send one by hand from a group's menu
@@ -1565,14 +1565,14 @@ stop` it does not.
 - **`.canvas/factory.yaml`** in the group's folder describes a factory. It can
   start programs, so nothing in it runs until you approve its programs, folders
   and controls on the page.
-- **One yes, at most one start**: a yes to a step that acts outside (merge,
-  publish, money, deletion, rights) starts it once. When the saved state was
+- **One yes, at most one start**: an explicit yes from you or a named session
+  starts one maker once, including local work in *Ask first*. When the saved state was
   damaged and the files of the run are whole, the run counts as always, with its
   report. When it was interrupted, or nobody can say what it did, Atelier asks
   "Run this again?" and names the run and what is known of it; you can say
   *It is done*. The first answer of a question never starts anything. With a standing
   approval it does not ask: the next run is another use, and it is told to look
-  first if the work is done; but when the files of that run are lost, you are asked. Steps that do not act outside simply run again.
+  first if the work is done; but when the files of that run are lost, you are asked. Automatic work that needs no yes keeps its normal retry policy.
   Known limits: after a damaged state, loops and the Planner run again without a
   question; a run whose claim cannot be read counts as alive until you look; of
   two lost runs of one step only the newest is named. While a merge waits for approval
@@ -1584,9 +1584,8 @@ stop` it does not.
   your *Resume*. Exactly: one yes, one start; again without a question only when the start is
   proven not to have happened (the program that starts the worker says so itself, or this
   Atelier knows that it did not start it; a run that Atelier marked as void later, because
-  it found nobody, proves nothing), or the worker says that it failed and changed
-  nothing outside (`"result": "failed", "nothing_outside": true`; at most the
-  usual tries). After every other end the yes is used up. A yes is for one start
+  it found nobody, proves nothing). Even `"result": "failed", "nothing_outside": true`
+  describes a worker that started. Its yes is used up. A yes is for one start
   of the step, also when several stages make something: the first stage uses it, and
   the next one asks. A later *No* cancels an earlier *Yes*. Give a kind of work its one stage with `roles`
   (`roles: { merge: release }`), and there is one question. A crash in the moment

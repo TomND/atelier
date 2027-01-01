@@ -54,7 +54,7 @@ pub const STILL_MS: u64 = 10 * super::MIN;
 
 /// What a person's yes to work that acts outside permits, word for word as in
 /// the documents.
-pub const PROMISE: &str = "One yes, one start; again without a question only when the start is proven not to have happened, or the worker says that it failed and changed nothing outside.";
+pub const PROMISE: &str = "One yes, one start; again without a question only when the start is proven not to have happened.";
 
 /// What a maker uses up of the yes that the step has now: the yes is for the
 /// step, whichever of its stages runs first.
@@ -78,7 +78,7 @@ impl Core<'_> {
     /// nothing more. Then the step has no yes, and names that run.
     fn use_up(&mut self, item: &WorkItem, rec: &ItemRec) -> Option<ItemRec> {
         let checker = self.file().stage(&rec.stage).is_some_and(|s| s.checks.is_some());
-        let yes = (!checker && rec.yes.as_deref().is_some_and(is_act)).then(|| yes_key(&item.id, rec));
+        let yes = (!checker && rec.yes.is_some()).then(|| yes_key(&item.id, rec));
         let logged = rec.logged.as_ref().map(|(_, run, _)| use_key(run));
         let run = [yes, logged].into_iter().flatten().find_map(|key| self.spent_by(&key))?;
         // The file does not say which of several stages acts outside, so the
@@ -1056,7 +1056,7 @@ impl Core<'_> {
         let yes = rec.yes.clone().filter(|_| said_yes(item, rec));
         let spends = match (&id, &yes) {
             (Some(run), _) => use_key(run),
-            (_, Some(yes)) if !checker && is_act(yes) => yes_key(&item.id, rec),
+            (_, Some(_)) if !checker => yes_key(&item.id, rec),
             _ => String::new(),
         };
         let used = yes.is_some().then(|| spends.clone()).filter(|key| !key.is_empty());

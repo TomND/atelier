@@ -465,8 +465,8 @@ it?" once.
   list: a yes is for exactly one thing.
 - One yes, one start: a later no cancels an earlier yes. When several stages make something, the first one uses the yes
   and the next one asks. Again without a question only when the start is proven not
-  to have happened, or the worker says that it failed and changed nothing
-  outside. A proof is the word of its runner that it did not begin, or the memory
+  to have happened. A worker reporting no outside change still consumed the yes
+  (owner decision, 31 December). A proof is the word of its runner that it did not begin, or the memory
   of the service that it did not start it. A claim that the service itself makes void
   during a recovery, because it finds nobody who has the run, proves nothing.
   A step does not act while nobody can read the pull request that its yes or its

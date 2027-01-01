@@ -977,8 +977,8 @@ minutes over its own limit. When a step is closed before a person judged such a
 change, one alert names the files (`Seen::rule_files`).
 
 **One yes, one start** (`works/engine.rs::Starts.spent`): each yes has an identity
-(key and revision of its question, and how often it certainly did not start, or
-failed and changed nothing outside, as its worker says; not the stage, so a second
+(key and revision of its question, and how often it certainly did not start;
+never a refund based on a worker's report; not the stage, so a second
 maker stage finds it used up and asks). It is written and synced into `starts.json`
 before the program starts, with the records of the run and its step, and stands
 in the `run.json` of the run (`spends`). Nothing starts whose identity is there.

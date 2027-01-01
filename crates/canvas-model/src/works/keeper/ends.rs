@@ -273,15 +273,11 @@ impl<'a> Core<'a> {
         if outcome != Outcome::Interrupted {
             rec.interrupted = 0;
         }
-        // One yes, or one use of an approval, starts work that acts outside one
-        // time. Only a program that never began did certainly nothing.
+        // Only evidence that the worker never began can preserve a yes.
         let began = !matches!(outcome, Outcome::Failed(_)) && (run.seen || self.f.spent.contains_key(&run.spends)) && self.f.runs.get(id) != Some(&RunFact::Void);
-        // Or one that says itself that it failed and changed nothing outside:
-        // it is tried again as often as other work. No other word counts.
-        let nothing = outcome == Outcome::Good && report.is_some_and(|r| r.nothing_outside && r.result == Word::Failed);
         let acts = run.role == Role::Maker && run.kill != Some(Why::NoYes) && !run.spends.is_empty();
         let said = |how: &str| report.map_or_else(|| how.to_owned(), |r| format!("{how} (\"{}\")", super::cut(&r.line, 150)));
-        let used_up = (acts && began && !nothing && report.is_none_or(|r| r.result != Word::Done)).then(|| match (&outcome, report.map(|r| r.result)) {
+        let used_up = (acts && began && report.is_none_or(|r| r.result != Word::Done)).then(|| match (&outcome, report.map(|r| r.result)) {
             (Outcome::Stopped, _) => "was stopped".to_owned(),
             (Outcome::NoProgress, _) if run.same.is_empty() => "gave no sign of life and was ended".into(),
             (Outcome::NoProgress, _) => "did the same again and again and was ended".into(),
@@ -295,8 +291,8 @@ impl<'a> Core<'a> {
             (Outcome::Crashed(_), _) => "crashed".into(),
             _ => "was interrupted".into(),
         });
-        if acts && (!began || nothing) {
-            rec.yes_free += 1;
+        if acts && !began {
+            rec.yes_free = rec.yes_free.saturating_add(1);
         }
         match outcome {
             Outcome::Fault(Fault::Login) => rec.last = Some(Again::Interrupted(format!("{limit_name} is not signed in"))),
@@ -372,7 +368,7 @@ impl<'a> Core<'a> {
         let limit = self.file().base.limits.tries.max(1);
         let planner = self.file().planner_agent().is_some();
         let Some(rec) = self.s.items.get_mut(item) else { return };
-        rec.tries = (rec.tries + 1).min(limit);
+        rec.tries = rec.tries.saturating_add(1).min(limit);
         (rec.partial, rec.partial_all) = (0, 0);
         self.s.failures.push(Failure { active_ms: self.now, item: item.to_owned(), text: why.words() });
         rec.last = Some(why);
@@ -406,6 +402,9 @@ impl<'a> Core<'a> {
             } else if waited >= if open { super::starts::LATE_CHECK_MS } else { LOOK_MS } {
                 rec.look = None;
                 self.try_failed(&id, Again::Failed(why));
+                if let Some(rec) = self.s.items.get_mut(&id).filter(|r| !r.ran_said.is_empty()) {
+                    look_first(rec);
+                }
             }
         }
     }
