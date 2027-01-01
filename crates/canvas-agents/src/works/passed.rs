@@ -188,7 +188,7 @@ pub fn look(group: &Path, folders: &[String], wanted: &[Wanted], ask: impl Fn(&P
             CheckIs::Unknown => 1,
             CheckIs::Pending => 2,
         });
-        if one.prs.is_empty() {
+        if one.prs.is_empty() || first.is_none() && !said.things.contains_key(&one.item) {
             said.checks.insert(one.item.clone(), CheckIs::Unknown);
         } else if let Some(is) = first {
             said.checks.insert(one.item.clone(), is.clone());
@@ -206,7 +206,7 @@ fn thing(views: &[(String, String)]) -> Option<Thing> {
     for (name, view) in views {
         let view: Value = serde_json::from_str(view.trim()).ok()?;
         let (head, base) = (view["headRefOid"].as_str()?, view["baseRefName"].as_str()?);
-        if view["state"].as_str() != Some("OPEN") {
+        if view["state"].as_str() != Some("OPEN") || head.trim().is_empty() || base.trim().is_empty() {
             return None;
         }
         thing.pulls.insert(name.clone(), head.to_owned());
@@ -465,7 +465,16 @@ mod tests {
             changes::git(&dir, &["remote", "add", "origin", url]).unwrap();
         }
         let one = [Wanted { item: "A".into(), refused_at: None, check: "build".into(), target: "main".into(), prs: vec![PrRef::parse("octo/paint#5").unwrap()] }];
-        let said = |folders: &[&str]| look(&group, &folders.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>(), &one, |_| Ok(view("OPEN", "main", BUILD)));
+        for head in [None, Some(""), Some("  ")] {
+            let missing = look(&group, &["../app".into()], &one, |_| {
+                let mut answer: Value = serde_json::from_str(&view("OPEN", "main", BUILD)).unwrap();
+                answer["headRefOid"] = head.into();
+                Ok(answer.to_string())
+            });
+            assert!(missing.passed.is_empty() && missing.things.is_empty());
+            assert_eq!(missing.checks["A"], CheckIs::Unknown);
+        }
+        let said = |folders: &[&str]| look(&group, &folders.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>(), &one, |_| Ok(view("OPEN", "main", BUILD).replacen('{', r#"{"headRefOid":"c1","#, 1)));
         let yes = [("A".to_owned(), "build".to_owned())];
         assert_eq!(said(&["../app"]).passed, yes);
         assert_eq!(said(&["../gone", "../fork", "../app"]).passed, yes, "one that is not there takes nothing from the others");
@@ -499,7 +508,7 @@ mod tests {
         state.items.insert(id.clone(), rec);
         let none = wanted(&state, &book);
         assert_eq!((none.len(), none[0].prs.len()), (1, 0));
-        let ask = |_: &PrRef| Ok(view("OPEN", "main", BUILD));
+        let ask = |_: &PrRef| Ok(view("OPEN", "main", BUILD).replacen('{', r#"{"headRefOid":"c1","#, 1));
         assert_eq!(look(&temp, &[], &none, ask), Said { checks: [(id.clone(), CheckIs::Unknown)].into(), ..Said::default() }, "no pull request");
         let one = [Wanted { prs: vec![PrRef::parse("octo/paint#5").unwrap()], ..none[0].clone() }];
         assert!(look(&temp, &[], &one, ask).passed.is_empty(), "no repository");

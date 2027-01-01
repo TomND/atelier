@@ -2860,6 +2860,30 @@ fn check_passes(s: &mut Sim) {
 }
 
 #[test]
+fn a_checked_merge_waits_for_the_new_head_even_when_a_stage_shares_the_check_name() {
+    let mut s = covered_merge().stage("tests", 1);
+    s.facts.file.more.roles.insert("merge".into(), "build".into());
+    s.item("A").kind = "merge".into();
+    check_passes(&mut s);
+    s.wait(MIN);
+    assert_eq!(s.active().len(), 1);
+    s.play_report(refused());
+    s.item("A").thing = thing("replacement");
+    s.facts.passed.clear();
+    s.facts.checks.insert("A".into(), CheckIs::Pending);
+    s.wait(MIN);
+    assert!(s.asks().is_empty() && s.active().is_empty(), "{:?}", s.asks());
+    assert_eq!(s.waits("A"), "it waits for the check \"tests\"");
+    let hash = s.item("A").text_hash.clone();
+    s.state.items.get_mut("A").unwrap().passed.insert("tests".into(), hash);
+    s.wait(MIN);
+    assert!(s.active().is_empty(), "local evidence cannot override a pending forge check");
+    check_passes(&mut s);
+    s.wait(MIN);
+    assert_eq!((s.active().len(), questions(&s), s.facts.standing[0].used.len()), (1, 0, 2));
+}
+
+#[test]
 fn a_standing_merge_cannot_retry_on_an_unchecked_commit() {
     pending_merge("c2", CheckIs::Pending);
 }

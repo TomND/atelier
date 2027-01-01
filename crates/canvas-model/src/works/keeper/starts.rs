@@ -660,7 +660,9 @@ impl Core<'_> {
     pub fn approval<'b>(&self, item: &WorkItem, rec: &ItemRec, standing: &'b [Standing], has: Option<&'b Standing>) -> Option<&'b Standing> {
         let action = rec.hint.action.as_ref()?;
         if let StandingAction::MergeAfter { check, .. } = action {
-            let passed = rec.passed.get(check) == Some(&item.text_hash) || self.f.passed.iter().any(|(i, c)| *i == item.id && c == check);
+            // A local checker proves the step's text, never the current PR head.
+            let local = !item.thing.known() && !rec.thing.known() && rec.passed.get(check) == Some(&item.text_hash);
+            let passed = local || self.f.passed.iter().any(|(i, c)| *i == item.id && c == check);
             if !passed {
                 return None;
             }
@@ -832,10 +834,10 @@ impl Core<'_> {
         if said_yes(item, rec) || self.approval(item, rec, standing, has).is_some() {
             return None;
         }
-        // No check comes before the stage that acts when there is no pull
-        // request, and none while it waits when a stage of the file is the check.
+        // Before a PR exists, a local stage can be the check. Once there is
+        // a PR its forge check may share a name with any stage (e.g. build).
         let at = self.acts_at(item);
-        if rec.stage != at && !rec.thing.known() || self.file().stage(check).is_some() {
+        if !rec.thing.known() && (rec.stage != at || self.file().stage(check).is_some()) {
             return None;
         }
         let by = has.or_else(|| covers(standing, action, &at, self.c))?;
