@@ -100,6 +100,7 @@ pub struct PageInput {
     /// Steps whose worker says that a user sees nothing of the change, and
     /// whose checker, if there is one, does not say another thing.
     pub unseen: BTreeSet<String>,
+    pub owner_messages: BTreeSet<String>,
 }
 
 /// A look of the Keeper older than this is not "now".
@@ -250,6 +251,7 @@ impl PageInput {
             pinned: person.pinned,
             todos_unknown: around.book.is_none(),
             queue: engine.map(|seen| seen.queue(&todos)).unwrap_or_default(),
+            owner_messages: todos.iter().filter(|todo| super::book::wrote(todo, &file.more.owners)).map(|t| t.id.clone()).collect(),
             todos,
             // A factory has none: its workers ask, they do not write mail.
             messages: Vec::new(),
@@ -1004,6 +1006,7 @@ mod tests {
         let parsed = file::parse(YAML);
         let mut file = parsed.file.unwrap_or_else(|| panic!("{:?}", parsed.findings));
         file.more.at_once.insert("chat".into(), vec!["42".into()]);
+        file.more.owners.insert("chat".into(), vec!["42".into()]);
         file.base.page.version = 1;
         file
     }
@@ -1096,6 +1099,7 @@ mod tests {
             queue,
             held,
             unseen,
+            owner_messages,
         } = input;
         let HealthView { links, repairs, budgets, guards, kept_places, machine } = health;
         [
@@ -1138,6 +1142,7 @@ mod tests {
             ("queue", !queue.is_empty()),
             ("held", !held.is_empty()),
             ("unseen", !unseen.is_empty()),
+            ("owner_messages", !owner_messages.is_empty()),
             ("resources", !resources.is_empty()),
             ("goals_limit", *goals_limit > 0),
             ("permits", !permits.is_empty()),
@@ -1192,6 +1197,8 @@ mod tests {
         };
         let todo = |id: &str, status| Todo { id: id.into(), board: "b".into(), title: format!("Todo {id}"), status, ..Todo::default() };
         let mut done = todo("PNT-3", Status::Done);
+        done.origin = Some(canvas_model::todos::Origin { source: "chat:chat".into(), ..Default::default() });
+        done.requested_by = Some(canvas_model::todos::RequestedBy { source: "chat".into(), account: "42".into(), ..Default::default() });
         (done.done_ms, done.proof) = (Some(NOW - HOUR), vec![Proof { kind: "commit".into(), target: "1a2b".into(), ..Proof::default() }]);
         done.log.push(LogEntry { ms: NOW - HOUR, by: Actor::bot(KEEPER), kind: LogKind::History, text: "In progress → Done".into() });
         let book = TodoBook { boards: vec![Board { id: "b".into(), canvas_groups: vec!["g1".into()], ..Board::default() }], todos: vec![todo("PNT-1", Status::InProgress), done], ..TodoBook::default() };
@@ -1206,6 +1213,18 @@ mod tests {
         let yaml = "name: Paint app\nstatus: out/status.json\ncontrols:\n  - { id: pause, name: Pause, file: out/PAUSE, does: create }\n";
         let file = file::parse(yaml).file.unwrap();
         View { state: RunState::Running, summary: "It works.".into(), keeper: None, facts: None, watched: Some(Arc::new(WatchedStatus { at_ms: NOW, ..WatchedStatus::default() })), file: Some(Arc::new(file)), ..view(KeeperState::default(), Facts::default()) }
+    }
+
+    #[test]
+    fn an_owner_message_is_classified_by_account_before_acceptance() {
+        use canvas_model::todos::{Origin, RequestedBy};
+        let (mut view, mut book, person, offer) = busy();
+        let facts = Arc::make_mut(view.facts.as_mut().unwrap());
+        facts.file.more.owners.insert("chat".into(), vec!["42".into()]);
+        book.todos[0].origin = Some(Origin { source: "chat:chat".into(), ..Default::default() });
+        book.todos[0].requested_by = Some(RequestedBy { source: "chat".into(), account: "42".into(), ..Default::default() });
+        let input = page(&view, Some(&book), person, &offer, NOW);
+        assert!(input.owner_messages.contains(&book.todos[0].id));
     }
 
     #[test]

@@ -32,7 +32,7 @@ pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String
             let rows: Vec<_> = asks.iter().map(|a| json!({
                 "id":a.id, "rev":a.rev, "kind":a.new.kind, "title":need_text(&a.new.title).replace('\n', " "),
                 "reason":need_text(&a.new.reason), "no_answer":need_text(&a.new.no_answer), "goal":a.new.goal, "todo":a.new.todo,
-                "choices":a.new.choices.iter().map(|c| need_text(c)).collect::<Vec<_>>(), "stakes":a.new.stakes,
+                "choices":choice_words(a), "stakes":a.new.stakes,
             })).collect();
             if json { println!("{}", serde_json::to_string_pretty(&rows)?); }
             else if rows.is_empty() { println!("No open questions."); }
@@ -142,11 +142,17 @@ pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String
     }
 }
 
+fn choice_words(ask: &Ask) -> Vec<String> {
+    if ask.new.kind == canvas_model::works::AskKind::Do && ask.new.choices.is_empty() { return vec!["Done".into(), "Not now".into()]; }
+    ask.new.choices.iter().map(|c| need_text(c)).collect()
+}
+
 fn answer_data(factory: &str, ask: &Ask, choice: &str) -> Result<Value> {
     anyhow::ensure!(ask.answer.is_none() && !ask.withdrawn, "this need is closed");
+    let choices = choice_words(ask);
     let index = match choice.parse::<usize>() {
-        Ok(n) => n.checked_sub(1).filter(|i| *i < ask.new.choices.len()),
-        Err(_) => ask.new.choices.iter().position(|c| c == choice),
+        Ok(n) => n.checked_sub(1).filter(|i| *i < choices.len()),
+        Err(_) => choices.iter().position(|c| c == choice).filter(|i| !choices[i + 1..].iter().any(|c| c == choice)),
     }.context("use a choice number starting at 1 or the exact choice text")?;
     Ok(json!({"op":"answer", "factory":factory, "id":ask.id, "rev":ask.rev, "choice":index}))
 }
@@ -206,6 +212,14 @@ mod tests {
     use super::*;
     use crate::works::testing::Temp;
     use crate::works::{Registration, set_connected};
+
+    #[test]
+    fn a_do_question_has_the_same_choices_as_the_dashboard() {
+        let mut ask = Ask::default();
+        ask.new.kind = canvas_model::works::AskKind::Do;
+        assert_eq!(choice_words(&ask), ["Done", "Not now"]);
+        assert_eq!(answer_data("paint", &ask, "Not now").unwrap()["choice"], 1);
+    }
 
     #[test]
     fn a_factory_answer_names_the_revision_and_one_exact_choice() {

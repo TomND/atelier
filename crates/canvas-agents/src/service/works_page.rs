@@ -594,7 +594,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         input.todos.iter().filter(|t| t.archived_ms.is_none()).map(|t| (t, up(t, Level::Request).unwrap_or_default(), up(t, Level::Goal).unwrap_or_default())).collect();
 
     let origin = |todo: &Todo| {
-        if todo.requested_by.as_ref().is_some_and(|by| by.by_rule) { "owner" }
+        if input.owner_messages.contains(&todo.id) || todo.requested_by.as_ref().is_some_and(|by| by.by_rule) { "owner" }
         else if todo.origin.is_some() || todo.by_command || todo.body.contains("<!-- old task:") { "imported" }
         else if todo.persons_own() { "owner" }
         else { "factory" }

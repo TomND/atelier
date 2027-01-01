@@ -269,12 +269,15 @@ impl Asks {
         if ask.rev != rev {
             return Err("the ask changed after you saw it: look at it again".into());
         }
-        if choice.is_some_and(|c| usize::from(c) >= ask.new.choices.len().max(1)) {
+        let implicit = ask.new.kind == crate::works::AskKind::Do && ask.new.choices.is_empty();
+        let count = if implicit { 2 } else { ask.new.choices.len().max(1) };
+        if choice.is_some_and(|c| usize::from(c) >= count) {
             return Err("that is not one of the choices".into());
         }
         if choice.is_none() && note.trim().is_empty() {
             return Err("an answer needs a choice or a text".into());
         }
+        let note = if implicit && note.is_empty() { if choice == Some(1) { "Not now" } else { "Done" } } else { note };
         let answer = AskAnswer { choice, text: super::cut(note, 2_000), by: by.label(), at_ms: now_ms, taken: false };
         ask.answer = Some(answer.clone());
         let key = if ask.by == KEEPER { ask.new.key.clone() } else { String::new() };
