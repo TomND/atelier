@@ -429,6 +429,30 @@ fn five_thousand_runs_make_the_same_model() {
 }
 
 #[test]
+fn middle_recounts_a_replacement_roster_even_at_the_same_size_and_service_time() {
+    for gpu in [false, true] {
+        // Leave all three goal lanes visible beside the live roster.
+        let mut canvas = doc();
+        canvas.nodes.clear();
+        let mut page = factory(5_000);
+        page.loops.clear();
+        page.finished_total = 0;
+        let (mut app, _) = open(canvas, gpu, Some(page));
+        at(&mut app, LEVELS[1]);
+        let counts = |app: &mut App| texts(&model(app).cards[0]).join("\n");
+        let first = counts(&mut app);
+        assert!(first.contains("Goal 0  ▶ 1667 runs"), "{first}");
+        assert_eq!(counts(&mut app), first);
+        let mut page = app.works.page.clone().unwrap();
+        page.factories[0].runs[4_998].goal = "G1".into();
+        app.works.page = Some(page);
+        app.works.arrived = Some(std::time::Instant::now());
+        let next = counts(&mut app);
+        assert!(next.contains("Goal 0  ▶ 1666 runs") && next.contains("Goal 1  ▶ 1668 runs"), "{next}");
+    }
+}
+
+#[test]
 fn five_thousand_runs_keep_the_frame_time() {
     for gpu in [false, true] {
         for level in &LEVELS[1..] {

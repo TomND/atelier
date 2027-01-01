@@ -613,34 +613,70 @@ struct GoalLane<'a> {
     runs: Vec<&'a RunView>,
 }
 
+/// Only counts and the first few positions, never copies of run text or ages.
+#[derive(Default)]
+struct LaneIndex {
+    count: usize,
+    first: Vec<usize>,
+}
+
+fn index_lanes(page: &FactoryPage) -> Vec<LaneIndex> {
+    let other = page.goals.len();
+    let mut lanes: Vec<_> = (0..=other).map(|_| LaneIndex::default()).collect();
+    let at = (other > 8).then(|| page.goals.iter().enumerate().map(|(i, g)| (g.id.as_str(), i)).collect::<HashMap<_, _>>());
+    for (i, run) in page.runs.iter().enumerate() {
+        let index = match &at {
+            Some(at) => at.get(run.goal.as_str()).copied(),
+            None => page.goals.iter().position(|goal| goal.id == run.goal),
+        };
+        let lane = &mut lanes[index.unwrap_or(other)];
+        lane.count += 1;
+        if lane.first.len() < LANE_RUNS { lane.first.push(i); }
+    }
+    lanes
+}
+
+/// The page is immutable between service messages. Hook pages also set arrived.
+#[derive(Default)]
+pub(crate) struct LaneCache {
+    arrived: Option<std::time::Instant>,
+    groups: HashMap<String, (usize, Vec<LaneIndex>)>,
+}
+
+impl LaneCache {
+    pub(crate) fn clear(&mut self) { self.groups.clear(); }
+
+    fn for_page(&mut self, page: &FactoryPage, arrived: Option<std::time::Instant>) -> &[LaneIndex] {
+        if self.arrived != arrived {
+            self.clear();
+            self.arrived = arrived;
+        }
+        let (size, lanes) = self.groups.entry(page.group.clone()).or_default();
+        if *size != page.runs.len() || lanes.len() != page.goals.len() + 1 {
+            *size = page.runs.len();
+            *lanes = index_lanes(page);
+        }
+        lanes
+    }
+}
+
 impl Facts<'_> {
     /// The goals with runs, in the page's order, then the runs of no goal.
-    fn lanes(&self, inline: bool) -> Vec<GoalLane<'_>> {
+    fn lanes(&self, inline: bool, cached: Option<&[LaneIndex]>) -> Vec<GoalLane<'_>> {
         let Some(page) = self.page else { return Vec::new() };
-        let mut lanes: Vec<GoalLane> = page.goals.iter().map(|g| GoalLane { title: clean(&g.title), goal: Some(&g.id), count: 0, runs: Vec::new() }).collect();
-        lanes.push(GoalLane { title: "Other work".into(), goal: None, count: 0, runs: Vec::new() });
-        let other = lanes.len() - 1;
-        // Most factories have only a few goals. Direct string comparisons
-        // avoid hashing every worker id on every redraw. Keep indexed lookup
-        // for large goal lists so the worst case stays linear.
-        let at = (other > 8).then(|| page.goals.iter().enumerate().map(|(i, g)| (g.id.as_str(), i)).collect::<HashMap<_, _>>());
-        for run in &page.runs {
-            let index = match &at {
-                Some(at) => at.get(run.goal.as_str()).copied(),
-                None => page.goals.iter().position(|goal| goal.id == run.goal),
-            };
-            let lane = &mut lanes[index.unwrap_or(other)];
-            lane.count += 1;
-            if inline && lane.runs.len() < LANE_RUNS {
-                lane.runs.push(run);
-            }
-        }
-        // The service cuts the list of runs; a goal knows all of its own.
-        for (lane, goal) in lanes.iter_mut().zip(&page.goals) {
-            lane.count = lane.count.max(goal.runs.len());
-        }
-        lanes.retain(|l| l.count > 0);
-        lanes
+        let local;
+        let lanes = match cached {
+            Some(lanes) => lanes,
+            None => { local = index_lanes(page); &local }
+        };
+        lanes.iter().enumerate().filter_map(|(i, lane)| {
+            let goal = page.goals.get(i);
+            let count = lane.count.max(goal.map_or(0, |g| g.runs.len()));
+            if count == 0 { return None; }
+            let title = goal.map_or_else(|| "Other work".into(), |g| clean(&g.title));
+            let runs = if inline { lane.first.iter().filter_map(|i| page.runs.get(*i)).collect() } else { Vec::new() };
+            Some(GoalLane { title, goal: goal.map(|g| g.id.as_str()), count, runs })
+        }).collect()
     }
 
     fn lane_row(&self, lane: &GoalLane, cols: usize) -> CardRow {
@@ -752,10 +788,10 @@ fn with_more(mut row: CardRow, more: usize, cols: usize) -> CardRow {
 /// loops, sessions, the shelf. Each part gets one row first; what is left
 /// goes to the goals, then to the sessions.
 pub fn frame_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
-    frame_with_runs(facts, cols, rows, false)
+    frame_with_runs(facts, cols, rows, false, None)
 }
 
-fn frame_with_runs(facts: &Facts, cols: u16, rows: u16, separate: bool) -> Vec<CardRow> {
+fn frame_with_runs(facts: &Facts, cols: u16, rows: u16, separate: bool, cached: Option<&[LaneIndex]>) -> Vec<CardRow> {
     if cols == 0 || rows == 0 {
         return Vec::new();
     }
@@ -763,7 +799,7 @@ fn frame_with_runs(facts: &Facts, cols: u16, rows: u16, separate: bool) -> Vec<C
     let news = facts.news();
     let fresh = news == News::Fresh;
     let head: Vec<CardRow> = facts.head_row(&news, cols).into_iter().collect();
-    let lanes = if fresh { facts.lanes(!separate) } else { Vec::new() };
+    let lanes = if fresh { facts.lanes(!separate, cached) } else { Vec::new() };
     let mut goals: Vec<CardRow> = lanes.iter().take(budget).map(|l| {
         if !separate { return facts.lane_row(l, wide); }
         let action = facts.open(l.goal.map_or(PageTarget::None, |id| PageTarget::Goal { id: id.into() }));
@@ -1039,7 +1075,11 @@ impl App {
                 CardKind::Outline => Vec::new(),
                 _ if gpu && !row_fits(rect.w * scale, rect.h * scale) => Vec::new(),
                 CardKind::Tile => tile_rows(&facts, cols, budget),
-                CardKind::Frame => frame_with_runs(&facts, cols, budget, reserve > 0),
+                CardKind::Frame => {
+                    let mut cache = self.levels.lanes.borrow_mut();
+                    let cached = facts.page.map(|p| cache.for_page(p, self.works.arrived));
+                    frame_with_runs(&facts, cols, budget, reserve > 0, cached)
+                }
                 CardKind::Resting => resting_rows(&facts, cols, rows),
             };
             let mut card = GroupCard { group: group.id.clone(), kind, rect: if dragged.contains(&group.id) { rect.offset(offset) } else { rect }, rows, badge: Vec::new() };
@@ -1371,7 +1411,7 @@ mod tests {
             page.goals = (0..goals).map(|n| GoalView { id: format!("g{n}"), ..Default::default() }).collect();
             page.runs = (0..5_000).map(|n| RunView { goal: format!("g{}", n % (goals + 1)), id: format!("r{n}"), ..Default::default() }).collect();
             let before = facts(&page);
-            let lanes = before.lanes(false);
+            let lanes = before.lanes(false, None);
             assert_eq!(lanes.len(), goals + 1);
             assert!(lanes.iter().all(|lane| lane.runs.is_empty()));
             assert_eq!(lanes.iter().map(|lane| lane.count).sum::<usize>(), 5_000);
@@ -1380,7 +1420,7 @@ mod tests {
             }
             page.runs.last_mut().unwrap().goal.clear();
             let after = facts(&page);
-            let lanes = after.lanes(true);
+            let lanes = after.lanes(true, None);
             assert_eq!(lanes.last().unwrap().count, 5_000_usize.div_ceil(goals + 1));
             assert_eq!(lanes[0].runs.len(), LANE_RUNS);
         }
@@ -1390,15 +1430,15 @@ mod tests {
     fn a_run_in_no_goal_has_a_lane() {
         let page = busy();
         let all = facts(&page);
-        let lanes = all.lanes(true);
+        let lanes = all.lanes(true, None);
         assert_eq!(lanes.iter().map(|l| (l.title.as_str(), l.goal, l.count)).collect::<Vec<_>>(), [("Goal 0", Some("PA-0"), 2), ("Goal 2", Some("PA-2"), 1), ("Other work", None, 1)]);
         assert_eq!(all.lane_row(&lanes[1], 60).action, Some(Action::OpenWorks { factory: "paint".into(), target: PageTarget::Goal { id: "PA-2".into() } }));
         // Many runs: four have a name, the others are a number that counts all of them.
         let run = |i: usize| RunView { id: i.to_string(), title: format!("R{i}"), ..Default::default() };
         let page = FactoryPage { runs: (0..5_000).map(run).collect(), ..paint_app() };
         let all = facts(&page);
-        assert_eq!(all.lane_row(&all.lanes(true)[0], 60).text(), "Other work  ● R0  ● R1  ● R2  ● R3  +4996");
-        assert_eq!(all.lane_row(&all.lanes(true)[0], 26).text(), "Other work  ● R0  +4999");
+        assert_eq!(all.lane_row(&all.lanes(true, None)[0], 60).text(), "Other work  ● R0  ● R1  ● R2  ● R3  +4996");
+        assert_eq!(all.lane_row(&all.lanes(true, None)[0], 26).text(), "Other work  ● R0  +4999");
     }
 
     #[test]

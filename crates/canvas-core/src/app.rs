@@ -2403,6 +2403,7 @@ impl App {
             ServiceMsg::Notification { term, title, body } => self.on_notification(&term, &title, &body),
             ServiceMsg::Reports { json } => self.on_reports(&json),
             ServiceMsg::Works { json } => {
+                self.levels.lanes.get_mut().clear();
                 crate::tasks::answered(self, &json);
                 crate::works::data::on_works(self, &json);
             }
