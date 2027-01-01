@@ -19,6 +19,8 @@ data! {
         pub rules: Vec<String>,
         /// How to start a worker, by the name stages and loops use.
         pub agents: BTreeMap<String, AgentSpec>,
+        /// The overview conversation's agent (first in declaration order by default).
+        pub chat: String,
         pub stages: Vec<StageSpec>,
         pub guards: Guards,
         pub budget: BudgetSpec,

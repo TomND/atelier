@@ -211,7 +211,7 @@ pub(crate) fn on_answer(app: &mut App, request: &str, ok: bool, message: &str) {
                     app.works.drafts.remove(&pending.factory);
                 }
             }
-            What::Works(Op::Tell { text, .. }) if app.works.tell.input.text.trim() == text => app.works.tell.input = Default::default(),
+            What::Works(Op::Tell { text, kind, .. }) if app.works.tell.input.text.trim() == text || (*kind == canvas_model::works::TellKind::Task && app.works.tell.input.text.trim().strip_prefix("/request ").map(str::trim) == Some(text.as_str())) => app.works.tell.input = Default::default(),
             What::Works(Op::Answer { need, .. }) => {
                 app.works.notes.remove(&forms::of(&pending.factory, need));
             }

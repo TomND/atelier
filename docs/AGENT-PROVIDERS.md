@@ -111,6 +111,14 @@ any other id to Copilot and Claude Code (which both got it before).
 
 ## Canvas-wide agents and their skills
 
+Factory overview chat uses the approved agent and the same headless provider
+commands as factory workers, with the group as working directory. Copilot and
+Claude use a saved UUID; OpenCode returns its session ID in JSON events.
+The runner redacts output before the page reads it. Normal provider turns use
+the read-only question settings; only `/act` enables delegated CLI work. A
+custom program receives `ATELIER_CHAT_SESSION` and the run prompt, and must
+implement conversation continuity and respect the discussion-only mode itself.
+
 A canvas-wide agent (README, *Canvas-wide passive agents and skills*) is a
 session box with one conversation that both its chat and its runs use.
 

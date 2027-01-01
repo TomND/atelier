@@ -61,6 +61,9 @@ const ONLY_WINDOW: &str = "decide this in a window of Atelier or from a named se
 /// Whether `op` may come from there: what gives power, and what a person
 /// decides, only from a window. Less work is always allowed.
 pub fn allowed(op: &Op, via: &Via) -> Result<(), String> {
+    if matches!(op, Op::Tell { kind: TellKind::Chat, .. }) && !matches!(via, Via::Window) {
+        return Err("Only the owner's window can send a chat turn.".into());
+    }
     match (rights::factory(op), via) {
         (Right::Person, Via::Agent(id)) if !id.trim().is_empty() => Ok(()),
         (Right::Person, Via::Window) | (Right::Reduce | Right::Proposal, _) => Ok(()),
@@ -333,6 +336,13 @@ impl Host {
         }
     }
 
+    /// Keep an attributed CLI outcome beside the turn that requested it.
+    pub(crate) fn receipt(&self, factory: &str, turn: &str, text: String) {
+        if let Err(why) = self.world(factory).and_then(|world| world.receipt(turn, text)) {
+            self.service.log(&format!("Factory chat receipt: {why}"));
+        }
+    }
+
     /// An operation, once for each request id.
     pub fn op(&mut self, request: &str, op: &Op, via: &Via, by: &Actor, canvas: &str) -> Reply {
         if request.is_empty() {
@@ -383,6 +393,19 @@ impl Host {
             _ => {}
         }
         let key = factory_of(op).unwrap_or_default().to_owned();
+        if let Op::Tell { kind: TellKind::Chat, text, .. } = op {
+            if self.factories.get(&key).is_none_or(|(reg, _)| reg.canvas != canvas) {
+                return Err("Choose a factory on this canvas.".into());
+            }
+            let open = self.runs(&key)?;
+            let state = open.factory.state();
+            if state.emergency || matches!(state.engine, Course::Stopped { .. } | Course::HandedOver { .. }) || open.factory.hands().stop() != Stop::No {
+                return Err("The factory is stopped.".into());
+            }
+            open.factory.hands().chat(request, text, by)?;
+            self.tick_one(&key);
+            return Ok(String::new());
+        }
         if let Op::Tell { kind, text, .. } = op {
             let from = if matches!(via, Via::Window | Via::Agent(_)) { todos::Via::Window } else { todos::Via::Command { as_me: false } };
             return self.world(&key)?.tell(text, *kind, by, from, now_ms());
@@ -1292,6 +1315,15 @@ mod tests {
         let rec = canvas_model::works::keeper::queue::ItemRec { ran: Some("r6".into()), ..Default::default() };
         let state = KeeperState { items: [("A".to_owned(), rec)].into(), ..KeeperState::default() };
         assert!(named_runs(&state, &[], &[], &[]).unwrap().contains("r6"));
+    }
+
+    #[test]
+    fn a_chat_turn_requires_a_window_even_when_an_agent_can_decide() {
+        let op = Op::Tell { factory: "weekly".into(), kind: TellKind::Chat, text: "Why wait?".into() };
+        assert!(allowed(&op, &Via::Window).is_ok());
+        for via in [Via::Network, Via::Terminal, Via::Agent("writer".into())] {
+            assert!(allowed(&op, &via).is_err());
+        }
     }
 
     #[test]

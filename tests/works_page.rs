@@ -153,6 +153,60 @@ impl Window {
 }
 
 #[test]
+fn factory_chat_streams_and_resumes_without_creating_board_work() {
+    let sandbox = Sandbox::new();
+    let program = sandbox.root.join("bin").join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(EXE, &program).unwrap();
+    let folder = sandbox.root.join("Paint app");
+    let agent = json!({"program":program,"args":["-p","overview"]});
+    let yaml = format!("name: Weekly digest\nagents:\n  writer: {agent}\nchat: writer\nrules: [guide.md]\n");
+    std::fs::write(folder.join("guide.md"), "Review before sharing.").unwrap();
+    std::fs::write(folder.join(".canvas/factory.yaml"), yaml).unwrap();
+    let starts = sandbox.root.join("starts");
+    let worker = json!({"of":{"overview":{"append":starts,"print":"First paragraph", "sleep_ms":4500, "reports":[{"result":"done","line":"Draft ready"},{"result":"done","line":"Reviewed"}]}}});
+    let mut window = sandbox.start(&worker);
+    let route = || ClientMsg::Routing { json: routing(CANVAS, "g1", "Digest", &folder) };
+    window.conn.tx.send(route()).unwrap();
+    let fingerprint = window.until("the offer", |page| page.unconnected.first().map(|u| u.fingerprint.clone()));
+    window.does(json!({"op":"connect","group":"g1","fingerprint":fingerprint}));
+    let factory = key(CANVAS, "g1");
+    let turn = |text: &str| json!({"op":"tell","factory":factory,"kind":"chat","text":text});
+    window.factory("chat available", |p| (p.chat.agent == "writer").then_some(()));
+    assert!(!starts.exists(), "reading starts nothing");
+    let send = json!({"action":"works","request":"one-turn","op":turn("What is ready?")});
+    window.send(send.clone());
+    window.send(send);
+    window.factory("live partial reply", |p| (p.chat.partial.contains("First paragraph") && p.chat.turns.len() == 1).then_some(()));
+    assert!(!window.op(turn("Overlap")).0);
+    window.factory("the first answer", |p| (p.chat.turns.first()?.answer == "Draft ready").then_some(()));
+    window.conn.tx.send(ClientMsg::Shutdown).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while conn::service_answers(&sandbox.instance) {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    drop(window);
+    let mut window = sandbox.start(&worker);
+    window.conn.tx.send(route()).unwrap();
+    window.factory("history after restart", |p| (p.chat.turns.first()?.answer == "Draft ready").then_some(()));
+    window.does(turn("Review that"));
+    window.factory("second answer", |p| (p.chat.turns.get(1)?.answer == "Reviewed" && p.requests.is_empty() && p.queue.is_empty()).then_some(()));
+    assert_eq!(std::fs::read_to_string(starts).unwrap().lines().count(), 2);
+    let runs = canvas_agents::works::dir(&sandbox.instance.home, &factory).join("runs");
+    let mut sessions = Vec::new();
+    for run in std::fs::read_dir(runs).unwrap().flatten() {
+        let dir = run.path();
+        let Ok(text) = std::fs::read_to_string(dir.join("prompt.md")) else { continue };
+        assert!(text.contains("Review before sharing.") && text.contains("What is ready?"));
+        if text.contains("Review that") { assert!(text.contains("Draft ready")); }
+        let spec: Value = serde_json::from_slice(&std::fs::read(dir.join("run.json")).unwrap()).unwrap();
+        sessions.push(spec["conversation"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0], sessions[1]);
+}
+
+#[test]
 fn from_the_approval_on_the_page_to_good() {
     let sandbox = Sandbox::new();
     let program = sandbox.root.join("bin").join(format!("claude{}", std::env::consts::EXE_SUFFIX));

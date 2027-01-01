@@ -940,6 +940,15 @@ pub(super) fn is_request(event: &Event) -> bool {
 
 /// A `atelier todo …` request from the bus inbox. Returns events to route.
 pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event, now: u64) -> Vec<Event> {
+    let mut chat_routing;
+    let routing = if event.source.starts_with("chat-")
+        && let Some((reg, _)) = crate::works::chat::delegated(&super::works::factories(shared).list, &routing.canvas, &event.source)
+    {
+        chat_routing = routing.clone();
+        chat_routing.names.insert(event.source.clone(), "factory chat".into());
+        chat_routing.members.insert(event.source.clone(), reg.group.clone());
+        &chat_routing
+    } else { routing };
     let live = live_sessions(shared, routing);
     let vm = shared.docs.placement_of(&event.source).is_some_and(|p| p.is_vm());
     let facts = facts_for(shared, routing, serde_json::from_value(event.data.clone()).ok().as_ref(), vm);
@@ -959,6 +968,7 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event, now: u6
     }
     write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &answer);
     let op = event.data["op"].as_str().unwrap_or_default();
+    super::works::chat_receipt(shared, &routing.canvas, &event.source, &format!("todo {op}"), answer.ok);
     let who = super::prs::who(routing, event);
     log(&shared.instance, &format!("todo {op} from {who}: {}{}", if answer.ok { "" } else { "refused: " }, answer.message.lines().next().unwrap_or_default()));
     events

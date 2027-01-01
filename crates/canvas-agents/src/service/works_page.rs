@@ -92,7 +92,8 @@ impl Sent {
 
     /// `look_only`: for a window that cannot approve or answer.
     fn message(&self, look_only: bool) -> ServiceMsg {
-        let page = WorksPage { sent_ms: now_ms(), look_only, ..self.page.clone() };
+        let mut page = WorksPage { sent_ms: now_ms(), look_only, ..self.page.clone() };
+        if look_only { for f in &mut page.factories { f.chat = Default::default(); } }
         ServiceMsg::Works { json: serde_json::to_string(&Msg::Page(page)).unwrap_or_default() }
     }
 }
@@ -173,7 +174,8 @@ pub(super) fn routing_for(shared: &Shared, canvas: &str) -> Option<Routing> {
 pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
     let mut told = Told::default();
     loop {
-        let _ = wake.recv_timeout(POLL);
+        let chatting = lock(&shared.works_pages).values().any(|s| s.page.factories.iter().any(|f| f.chat.turns.last().is_some_and(|t| t.answer.is_empty())));
+        let _ = wake.recv_timeout(if chatting { GAP } else { POLL });
         if shared.shutting_down.load(Ordering::Relaxed) {
             return;
         }
@@ -540,6 +542,7 @@ fn page(canvas: &str, inputs: &[PageInput], files: &mut Files, now: u64) -> Work
 fn fit(page: &mut WorksPage) {
     let steps: [fn(&mut FactoryPage); 5] = [
         |f| {
+            if f.chat.turns.len() > 1 { f.chat.turns.drain(..f.chat.turns.len() - 1); }
             for panel in &mut f.layout.panels {
                 panel.content.clear();
                 panel.error = "Not shown: the page is too large.".into();
@@ -858,6 +861,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         rules_file: String::new(),
         tiles: Vec::new(),
         layout: input.layout.clone(),
+        chat: input.chat.clone(),
         controls: input.controls.clone(),
         health,
         findings: input.findings.clone(),

@@ -49,6 +49,7 @@ pub struct PageInput {
     pub asks: Vec<Ask>,
     /// What the person asked the factory, as rows of the requests.
     pub questions: Vec<RequestView>,
+    pub chat: canvas_model::works::ChatView,
     /// Questions about tickets, which their source keeps (the service adds
     /// them; one that is in `asks` too, by its key, is not shown twice).
     pub source_asks: Vec<NeedView>,
@@ -198,6 +199,7 @@ impl PageInput {
             rounds: rounds(&person),
             asks,
             questions: view.facts.as_deref().map(|facts| questions(facts, view.keeper.as_deref(), &view.clock)).unwrap_or_default(),
+            chat: canvas_model::works::ChatView { agent: base.chat.clone(), ..Default::default() },
             // The service adds them: a source keeps its own.
             source_asks: Vec::new(),
             wrong: wrong(view, &loops),
@@ -974,6 +976,7 @@ mod tests {
             rounds,
             asks,
             questions,
+            chat,
             source_asks,
             wrong,
             gaps,
@@ -1022,6 +1025,7 @@ mod tests {
             ("rounds", !rounds.is_empty()),
             ("asks", !asks.is_empty()),
             ("questions", !questions.is_empty()),
+            ("chat", !chat.agent.is_empty()),
             ("source_asks", !source_asks.is_empty()),
             ("wrong", !wrong.is_empty()),
             ("gaps", !gaps.is_empty()),

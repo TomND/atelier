@@ -383,6 +383,16 @@ fn html_tile(sb: &Sandbox, gui: &mut Gui) -> Result<String> {
     web_state(gui, &page, "the calm dashboard replaces the tile", |s| s["visible"] == true && s["report"].as_str().is_some_and(|id| id.starts_with("dashboard/")) && s["views"][0]["loading"] == false)?;
     let calm = gui.req(json!({"cmd":"webview", "eval":"String(!!document.querySelector('main.brief') && document.body.innerText.includes('WENT WRONG') && !document.body.innerText.includes('Parity tile') && !document.scripts.length)"}))?;
     anyhow::ensure!(calm["result"] == "true", "the brief must not expose the working tile: {calm}");
+    let mut chat = page.clone();
+    chat["factories"][0]["chat"] = json!({"agent":"writer", "state":"▶ Answering", "turns":[{"id":"chat:1","text":"What is ready?"}],"partial":"The draft is ready"});
+    until(gui, &chat, "Factory chat")?;
+    gui.chord('c', &[])?;
+    until(gui, &chat, "The draft is ready")?;
+    web_state(gui, &chat, "the chat pane", |s| s["visible"] == true && s["views"][0]["loading"] == false)?;
+    let answer = gui.req(json!({"cmd":"webview", "eval":"String(document.querySelector('main.chat')?.innerText.includes('The draft is ready'))"}))?;
+    anyhow::ensure!(answer["result"] == "true", "the live reply: {answer}");
+    gui.key("Esc", &[])?;
+    gui.key("Esc", &[])?;
     match listener.accept() {
         Err(e) if e.kind() == ErrorKind::WouldBlock => {}
         Ok((_, from)) => anyhow::bail!("the tile reached the network ({from})"),

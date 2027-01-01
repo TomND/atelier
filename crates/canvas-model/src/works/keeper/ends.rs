@@ -138,6 +138,19 @@ impl<'a> Core<'a> {
             self.saw(item, id);
         }
         self.used(id, &run, &outcome, report);
+        if let [PlanWhy::Question(turn)] = run.whys.as_slice() && turn.starts_with("chat:") {
+            // Only the normal, attributed CLI may change work. Never interpret
+            // a chat reply as planner steps, a proposal or an answer to an ask.
+            self.s.planner.run = None;
+            let text = match (&outcome, report) {
+                (Outcome::Good, Some(r)) if r.result != Word::Failed && !r.line.trim().is_empty() => r.line.clone(),
+                (Outcome::Good, Some(r)) => format!("! Failed: {}", r.line),
+                (Outcome::Good, None) => "! Failed: the agent returned no reply.".into(),
+                _ => format!("! Failed: {outcome:?}"),
+            };
+            self.effect(&format!("back:{turn}"), What::AnswerBack { question: turn.clone(), text });
+            return;
+        }
         if (run.yes.is_some() || run.standing.is_some()) && matches!(run.kill, Some(Why::NoYes | Why::Closed)) {
             self.tell_what_it_did(id, &run, &outcome, report);
         }

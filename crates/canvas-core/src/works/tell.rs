@@ -26,6 +26,7 @@ pub fn kind_name(kind: TellKind) -> &'static str {
         TellKind::Task => "Task",
         TellKind::Question => "Question",
         TellKind::Rule => "Rule",
+        TellKind::Chat => "Chat",
     }
 }
 
@@ -36,6 +37,7 @@ fn meaning(kind: TellKind) -> &'static str {
         TellKind::Task => "Work that goes into the queue",
         TellKind::Question => "An agent answers it. Nothing is changed",
         TellKind::Rule => "It goes into the rules that all agents follow",
+        TellKind::Chat => "Discuss with the factory · /request queues a task · /act asks it to act",
     }
 }
 
@@ -56,6 +58,38 @@ impl Default for Tell {
 /// The subject of a text that is on its way ([`data::busy`]).
 pub(crate) const SUBJECT: &str = "tell";
 
+/// A discussion draft must never become a live work order on navigation.
+pub(super) fn chat_mode(app: &mut App, open: bool) {
+    if app.works.chat_open == open { return; }
+    let key = data::current(app).map(|p| p.id.clone()).unwrap_or_default();
+    let draft = app.works.chat_drafts.remove(&key).unwrap_or_default();
+    let before = std::mem::replace(&mut app.works.tell.input, TextInput::new(&draft));
+    if !before.text.is_empty() { app.works.chat_drafts.insert(key, before.text); }
+    app.works.chat_open = open;
+    app.works.tell.active = false;
+    app.works.tell.kind = if open { TellKind::Chat } else { TellKind::Task };
+}
+
+pub(super) fn conversation(page: &canvas_model::works::FactoryPage, width: u16) -> (super::rows::Rows, super::rows::Rows) {
+    use super::rows::Rows;
+    let mut head = Rows::new(width);
+    let mut body = Rows::new(width);
+    head.title("Factory chat", vec![Button::new("Back to overview", Action::Chat(false))]);
+    head.text(&format!("{} · {} · {}", page.name, page.chat.agent, page.chat.state), bold(ACCENT));
+    head.text(meaning(TellKind::Chat), fg(GRAY));
+    if page.chat.turns.is_empty() { body.text("Ask about a goal, a wait or the next decision. Sending starts a metered turn.", fg(TEXT)); }
+    for (i, turn) in page.chat.turns.iter().rev().enumerate() {
+        body.heading("YOU", None, None);
+        body.whole(&turn.text, fg(TEXT));
+        body.heading("FACTORY", None, None);
+        for receipt in &turn.actions { body.text(receipt, bold(ACCENT)); }
+        let answer = if i == 0 && turn.answer.is_empty() { &page.chat.partial } else { &turn.answer };
+        for line in answer.lines() { body.whole(line, fg(TEXT)); }
+        body.gap();
+    }
+    (head, body)
+}
+
 /// Two rows: a rule (with what is below the edge) and the input.
 pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
     let rule = "─".repeat(area.width as usize);
@@ -65,7 +99,9 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
         put(buf, area.x as i32 + 1, area.y as i32, &truncate(&format!(" ▼ below: {below} "), area.width.saturating_sub(2) as usize), fg(GRAY), area);
     }
     let y = area.y as i32 + 1;
-    let ready = data::current(app).is_some();
+    let current = data::current(app);
+    let ready = current.is_some();
+    let can_chat = area.width >= 36 && current.is_some_and(|f| !f.chat.agent.is_empty());
     let sending = !data::busy(app, SUBJECT).is_empty();
     let kind = format!("{} ▾", kind_name(app.works.tell.kind));
     let send = if sending { "sending…" } else { "[Send]" };
@@ -80,6 +116,11 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
     put(buf, x, y, &kind, fg(TEXT), area);
     if ready {
         hit(x, text_width(&kind), Action::TellKind(None));
+    }
+    if app.works.screen == super::Screen::Overview && !app.works.chat_open && can_chat {
+        x -= 8;
+        put(buf, x, y, "[Chat]", bold(ACCENT).bg(PANEL_HI), area);
+        hit(x, 6, Action::Chat(true));
     }
     let count = app.works.tell.input.text.chars().count();
     if count >= COUNTED {
@@ -129,6 +170,10 @@ pub fn key(app: &mut App, key: &KeyEvent) -> bool {
 }
 
 pub(crate) fn turn(app: &mut App, by: usize) {
+    if app.works.chat_open {
+        app.works.tell.kind = if app.works.tell.kind == TellKind::Chat { TellKind::Task } else { TellKind::Chat };
+        return;
+    }
     let at = KINDS.iter().position(|k| *k == app.works.tell.kind).unwrap_or(0);
     app.works.tell.kind = KINDS[(at + by) % KINDS.len()];
 }
@@ -163,8 +208,22 @@ pub fn submit(app: &mut App) {
     if text.is_empty() || !data::busy(app, SUBJECT).is_empty() {
         return;
     }
-    let Some(factory) = data::current(app).map(|f| f.id.clone()) else { return };
-    let op = Op::Tell { factory, kind: app.works.tell.kind, text };
+    let Some(page) = data::current(app) else { return };
+    let mut kind = app.works.tell.kind;
+    let factory = page.id.clone();
+    let mut text = text;
+    if kind == TellKind::Chat {
+        if !app.works.chat_open || page.chat.agent.is_empty() || data::off(app, page).is_some() || page.emergency {
+            return app.notify("Factory chat is unavailable. Check Health.", true);
+        }
+        if let Some(request) = text.strip_prefix("/request ") {
+            kind = TellKind::Task;
+            text = request.trim().to_owned();
+        } else if page.chat.turns.last().is_some_and(|turn| turn.answer.is_empty()) {
+            return app.notify("The factory is still answering.", false);
+        }
+    }
+    let op = Op::Tell { factory, kind, text };
     if super::looks_only(app) && op.decides() {
         return app.notify(super::NOT_HERE, true);
     }

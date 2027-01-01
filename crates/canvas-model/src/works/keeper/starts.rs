@@ -338,7 +338,9 @@ impl Core<'_> {
     /// may never plan too.
     fn start_answers(&mut self) {
         let off = self.s.emergency || matches!(self.f.stop, Stop::Now | Stop::Emergency) || matches!(self.s.engine, Engine::Stopped { .. } | Engine::HandedOver { .. });
-        let mut whys: Vec<PlanWhy> = if self.told_may() { self.told_due().into_iter().map(PlanWhy::Question).collect() } else { Vec::new() };
+        let chat = self.f.asks.chat.last().filter(|t| t.answer.is_empty() && !self.s.outbox.iter().any(|e| matches!(&e.what, What::AnswerBack { question, .. } if question == &t.id)));
+        let mut whys: Vec<PlanWhy> = if let Some(t) = chat { vec![PlanWhy::Question(t.id.clone())] }
+            else if self.told_may() { self.told_due().into_iter().map(PlanWhy::Question).collect() } else { Vec::new() };
         if whys.is_empty() {
             // One for each: an answer is about one run.
             whys.extend(self.s.places.iter().find(|(of, (_, looked))| looked.is_empty() && !self.s.asked.values().any(|a| a.why == AskWhy::Place && a.of == **of)).map(|(of, _)| PlanWhy::Place(of.clone())));
@@ -347,7 +349,8 @@ impl Core<'_> {
             return;
         }
         let file = self.file();
-        let Some((agent, spec)) = file.planner_agent().and_then(|a| Some((a, file.base.agents.get(a)?))) else { return };
+        let agent = if chat.is_some() { Some(file.base.chat.as_str()) } else { file.planner_agent() };
+        let Some((agent, spec)) = agent.and_then(|a| Some((a, file.base.agents.get(a)?))) else { return };
         if self.place(&spec.program, Who::Owner, None, true, true).is_err() {
             return;
         }

@@ -44,6 +44,7 @@ enum Job {
     /// From a command or a session, answered through a file.
     Request { event: Box<Event>, name: String, canvas: String, group: String },
     Event { canvas: String, group: String, kind: String },
+    Receipt { factory: String, turn: String, text: String },
     /// What is wrong with the watch entry.
     Watch(String),
     End(Sender<()>),
@@ -174,6 +175,7 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
                 board(shared, &canvas, data["group"].as_str().unwrap_or_default());
             }
             if by.is_agent() && !matches!(verb, "list" | "show" | "metrics" | "status") {
+                chat_receipt(shared, &canvas, &event.source, &format!("{} {verb}", event.kind), reply.ok);
                 log_action(shared, &format!("{} {verb}: {} ({})", event.kind, if reply.ok { by.for_owner().label() } else { format!("refused for {}", by.label()) }, event.source));
                 works_page::wake(shared);
             }
@@ -181,8 +183,20 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
             write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &answer);
         }
         Job::Event { canvas, group, kind } => host.event(&canvas, &group, &kind),
+        Job::Receipt { factory, turn, text } => host.receipt(&factory, &turn, text),
         Job::Watch(why) => host.watch = why,
         Job::End(_) => {}
+    }
+}
+
+pub(super) fn chat_receipt(shared: &Shared, canvas: &str, source: &str, action: &str, ok: bool) {
+    if !source.starts_with("chat-") { return; }
+    let views = factories(shared);
+    if let Some((reg, turn)) = crate::works::chat::delegated(&views.list, canvas, source) {
+        let result = if ok { "done by the factory chat for the owner" } else { "refused for the factory chat" };
+        let text = format!("{}: {result}", canvas_model::reports::clean_line(action, 120));
+        log_action(shared, &format!("{source}: {text}"));
+        let _ = shared.works.jobs.send(Job::Receipt { factory: reg.key.clone(), turn: turn.to_owned(), text });
     }
 }
 
@@ -299,14 +313,20 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event) {
         matches!(command("works", event.kind.trim_start_matches(REQUESTS)), Right::Person | Right::ChatControl | Right::Export | Right::Proposal)
     };
     if decision && !event.source.is_empty() && passive.is_none() && !routing.names.contains_key(&event.source)
+        && crate::works::chat::delegated(&factories(shared).list, &routing.canvas, &event.source).is_none()
         && !factories(shared).list.iter().any(|view| view.reg.canvas == routing.canvas && view.keeper.as_ref().is_some_and(|state| state.runs.get(&event.source).is_some_and(|run| run.active())))
     {
         let refused = Answer { ok: false, message: "the session is not on this canvas".into(), state: "refused".into(), data: None };
         write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &refused);
         return;
     }
-    let name = passive.map(|p| p.name.clone()).or_else(|| routing.names.get(&event.source).cloned()).unwrap_or_default();
-    let _ = shared.works.jobs.send(Job::Request { event: Box::new(event.clone()), name, canvas: routing.canvas.clone(), group: group_of(routing, event) });
+    let mut name = passive.map(|p| p.name.clone()).or_else(|| routing.names.get(&event.source).cloned()).unwrap_or_default();
+    let mut group = group_of(routing, event);
+    if let Some((reg, _)) = crate::works::chat::delegated(&factories(shared).list, &routing.canvas, &event.source) {
+        name = "factory chat".into();
+        group.clone_from(&reg.group);
+    }
+    let _ = shared.works.jobs.send(Job::Request { event: Box::new(event.clone()), name, canvas: routing.canvas.clone(), group });
 }
 
 fn group_of(routing: &Routing, event: &Event) -> String {
@@ -491,6 +511,12 @@ impl Outside for Desk {
     fn brief_words(&self, words: u32) -> Option<String> {
         let now = now_ms();
         self.page(now).map(|page| calm::brief_markdown(&page, now, words))
+    }
+
+    fn chat_context(&self) -> Option<String> {
+        let page = self.page(now_ms())?;
+        Some(serde_json::json!({"state":page.state,"summary":page.summary,"stages":page.stages,"runs":page.runs,
+            "waits":page.waits,"loops":page.loops,"needs":page.needs,"goals":page.goals,"requests":page.requests}).to_string())
     }
 }
 

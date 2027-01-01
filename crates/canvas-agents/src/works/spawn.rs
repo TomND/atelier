@@ -78,6 +78,9 @@ pub struct RunSpec {
     pub stdin: Option<String>,
     /// The conversation of the agent program (one that makes its own id: none).
     pub conversation: Option<String>,
+    /// Output format for an overview chat turn; absent on ordinary workers.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub chat: String,
     pub priority: Priority,
     /// Its program is an absolute path too; `{run}` is the run folder.
     pub check: Option<Program>,

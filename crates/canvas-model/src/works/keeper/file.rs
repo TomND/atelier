@@ -350,6 +350,14 @@ fn env(r: &mut Reader, block: &mut Block) -> BTreeMap<String, String> {
 }
 
 #[test]
+fn chat_uses_declaration_order_unless_named() {
+    let yaml = "name: Digest\nagents:\n  writer: {program: claude}\n  editor: {program: copilot}\n";
+    assert_eq!(parse(yaml).file.unwrap().base.chat, "writer");
+    assert_eq!(parse(&format!("{yaml}chat: editor\n")).file.unwrap().base.chat, "editor");
+    assert!(parse(&format!("{yaml}chat: unknown\n")).file.is_none());
+}
+
+#[test]
 fn page_sections_are_versioned_and_local() {
     let file = |s: &str| parse(&format!("name: Weekly digest\npage:\n  {s}\n"));
     let parsed = file("version: 1\n  working: [runs, summary]\n  labels: {runs: Writing}\n  panels: [{id: summary, title: Summary, template: panels/summary.html}]\n  views: [{id: edit, title: Edit, sections: [summary, requests]}]");
@@ -437,6 +445,12 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
     owners(r, top, &mut more);
 
     let first_agent = agents(r, top, &mut base, &mut more);
+    if let Some((line, name)) = r.text_at(top, "chat") {
+        if !base.agents.contains_key(&name) { r.error(line, "`chat` must name an agent in this factory"); }
+        base.chat = name;
+    } else {
+        base.chat = first_agent.clone().unwrap_or_default();
+    }
     planner(r, top, &base, &mut more, first_agent.as_deref());
     let loop_ids: Vec<String> = match top.entries.iter().find(|(k, ..)| k == "loops") {
         Some((_, _, Node { value: Value::List(items), .. })) => items.iter().filter_map(|n| if let Value::Map(e) = &n.value { e.iter().find(|(k, ..)| k == "id") } else { None }).filter_map(|(_, _, n)| if let Value::Scalar { text, .. } = &n.value { Some(text.clone()) } else { None }).collect(),

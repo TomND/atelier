@@ -1392,6 +1392,16 @@ program that reads it runs.
 
 ## Factories
 
+**Factory chat.** On an approved, managed factory's Overview, click **Chat**
+beside the input or press `C`. Opening it only reads. Send a message to discuss
+the current factory with its first declared agent, or select one with
+`chat: writer` in `factory.yaml`. The service resumes the conversation on
+follow-up turns, including after restart. The latest turns appear first.
+Use `/request Check the draft` to queue a board request, or `/act` followed by
+an explicit instruction to let the agent use the normal Atelier CLI for you.
+Tab switches between Chat and Task. Esc leaves the input, then the conversation.
+Turns share the Keeper's start limits, program budget and emergency stop.
+
 To adapt the working view, add `page` to `.canvas/factory.yaml`. Both clients
 and `atelier factory preview DIR --working --format html` use the same order.
 Use `atelier factory check DIR` to validate files before connecting.

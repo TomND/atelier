@@ -200,6 +200,10 @@ fn kind_of(program: &str) -> Option<AgentKind> {
 
 /// `run.json` of a run, or why it cannot start.
 pub fn build(ctx: &RunCtx) -> Result<RunSpec, String> {
+    build_for(ctx, false)
+}
+
+pub(super) fn build_for(ctx: &RunCtx, chat: bool) -> Result<RunSpec, String> {
     let id = ctx.dir.file_name().and_then(|name| name.to_str()).filter(|id| is_id(id)).ok_or("The run folder has no name.")?;
     let mut spec = RunSpec { id: id.to_owned(), item: ctx.item.map(|item| item.id.clone()), stage: ctx.stage.unwrap_or_default().to_owned(), role: ctx.role, never_stop: ctx.file.more.never_stop.clone(), ..RunSpec::default() };
     spec.env = ids(ctx, id);
@@ -219,6 +223,7 @@ pub fn build(ctx: &RunCtx) -> Result<RunSpec, String> {
     } else if ctx.program.is_none() || asked.is_some() {
         let name = asked.or(ctx.agent).ok_or("The run has no agent and no program.")?;
         let agent = ctx.file.base.agents.get(name).ok_or_else(|| format!("The agent {:?} is not in the file.", short(name)))?;
+        if chat { spec.chat = agent.program.clone(); }
         agent_run(ctx, name, agent, &mut spec)?;
         spec.limit_ms = match (ctx.loop_id, ctx.stage) {
             (Some(id), _) => ctx.file.loop_limit_ms(id),
@@ -297,6 +302,7 @@ fn agent_run(ctx: &RunCtx, name: &str, agent: &AgentSpec, spec: &mut RunSpec) ->
     let model = chosen("model", &ctx.settings.model, &more.models, Some(&agent.model).filter(|m| !m.is_empty()), [stage.and_then(|s| s.model.as_ref()), Some(&agent.model)])?;
     let effort = chosen("effort", &ctx.settings.effort, &more.efforts, more.effort.as_ref(), [stage.and_then(|s| s.effort.as_ref()), more.effort.as_ref()])?;
     let cwd = match (&ctx.settings.folder, ctx.resume) {
+        _ if !spec.chat.is_empty() => ctx.folder.to_path_buf(),
         (_, Some(resume)) => first_folder(ctx, &resume)?,
         (Some(asked), None) if ctx.file.more.folders.contains(asked) => ctx.folder.join(asked),
         (Some(asked), None) => return Err(format!("The folder {:?} is not in the list of folders.", short(asked))),
@@ -314,13 +320,17 @@ fn agent_run(ctx: &RunCtx, name: &str, agent: &AgentSpec, spec: &mut RunSpec) ->
         return Err(format!("{} is not an agent program that Atelier can start so that it only reads. Name claude, copilot or opencode as the Planner's program.", agent.program));
     } else {
         // Never a silent gap: what the program cannot be told is an error.
-        for (what, set) in [("tools can be denied", !more.denied.is_empty()), ("an effort can be chosen", effort.is_some()), ("more folders can be given", !dirs.is_empty()), ("a conversation can go on", ctx.resume.is_some())] {
+        for (what, set) in [("tools can be denied", !more.denied.is_empty()), ("an effort can be chosen", effort.is_some()), ("more folders can be given", !dirs.is_empty()), ("a conversation can go on", ctx.resume.is_some() && spec.chat.is_empty())] {
             if set {
                 return Err(format!("{} is not an agent program for which {what}.", agent.program));
             }
         }
         let words: Vec<String> = [&agent.program].into_iter().chain(&agent.args).cloned().collect();
         (spec.program, spec.args) = program_run(ctx, &words)?;
+        if !spec.chat.is_empty() {
+            spec.conversation = Some(ctx.resume.map(|r| r.conversation.to_owned()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string()));
+            spec.env.push(("ATELIER_CHAT_SESSION".into(), spec.conversation.clone().unwrap_or_default()));
+        }
     }
     if more.prompt_by == PromptBy::Stdin {
         spec.stdin = Some(spawn::PROMPT.to_owned());
@@ -357,7 +367,11 @@ fn known(ctx: &RunCtx, kind: AgentKind, agent: &AgentSpec, more: &AgentMore, mod
         group_folder: Some(run.clone()),
         // Claude Code goes with a `cd` to the folder of the run, and then takes
         // that one for its working folder, which is deleted later.
-        headless_prompt: Some(format!("Read the file {} in the folder {run} and do what it says. Your working folder is {}: only the report belongs in the other one.", spawn::PROMPT, spec.cwd)),
+        headless_prompt: Some(if spec.chat.is_empty() {
+            format!("Read the file {} in the folder {run} and do what it says. Your working folder is {}: only the report belongs in the other one.", spawn::PROMPT, spec.cwd)
+        } else {
+            format!("Read the current factory chat turn in {run}/prompt.md. Answer it directly in text, without writing a report.")
+        }),
         env,
         ..AgentLaunch::default()
     };
@@ -365,6 +379,13 @@ fn known(ctx: &RunCtx, kind: AgentKind, agent: &AgentSpec, more: &AgentMore, mod
     let integration = Integration { plugin_dir: plugin.is_dir().then_some(plugin), ..Integration::default() };
     let command = provider.command(&spec.id, &launch, &integration).map_err(|e| format!("{e:#}"))?;
     let mut words = command.args;
+    if !spec.chat.is_empty() {
+        match kind {
+            AgentKind::Claude => words.extend(["--output-format", "stream-json", "--verbose", "--include-partial-messages"].map(String::from)),
+            AgentKind::OpenCode => words.extend(["--format", "json"].map(String::from)),
+            AgentKind::Copilot => words.push("--silent".into()),
+        }
+    }
     if more.prompt_by == PromptBy::Stdin {
         // All three read a prompt from standard input: Claude Code after `-p`,
         // Copilot without `-p`, OpenCode after `run`.
@@ -576,6 +597,19 @@ mod tests {
 
     fn after<'a>(spec: &'a RunSpec, option: &str) -> Vec<&'a str> {
         spec.args.windows(2).filter(|w| w[0] == option).map(|w| w[1].as_str()).collect()
+    }
+
+    #[test]
+    fn chat_turns_resume_the_provider_in_the_group_and_discussion_denies_actions() {
+        for (program, id, flag) in [("claude", CONVERSATION, "-r"), ("copilot", CONVERSATION, "--session-id"), ("opencode", SES, "-s")] {
+            let t = paint(program);
+            let ctx = RunCtx { role: Role::Planner, item: None, stage: None, resume: Some(Resume { conversation: id, run: &t.dir }), read_only: true, ..t.ctx() };
+            let spec = build_for(&ctx, true).unwrap();
+            assert_eq!(after(&spec, flag), [id]);
+            assert_eq!(Path::new(&spec.cwd), t.folder);
+            assert!(!spec.args.iter().any(|a| FREE.contains(&a.as_str())));
+            assert_eq!(spec.conversation.as_deref(), Some(id));
+        }
     }
 
     #[test]

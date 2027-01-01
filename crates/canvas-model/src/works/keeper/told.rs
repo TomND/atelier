@@ -65,6 +65,19 @@ pub(super) fn is_told(why: &PlanWhy) -> bool {
 }
 
 impl Asks {
+    /// Chat shares the Keeper's answer lane, but never a batch or a retry.
+    pub fn chat_turn(&mut self, request: &str, text: &str, by: &Actor, now_ms: u64) -> Result<String, String> {
+        if !is_person(by) || request.is_empty() || request.len() > 128 || text.trim().is_empty() || text.chars().count() > 2_000 {
+            return Err("Chat needs a message of up to 2000 characters from the owner's window.".into());
+        }
+        if let Some(turn) = self.chat.iter().find(|t| t.request == request) { return Ok(turn.id.clone()); }
+        if self.chat.last().is_some_and(|t| t.answer.is_empty()) { return Err("The factory is still answering.".into()); }
+        self.next_told += 1;
+        let id = format!("chat:{}", self.next_told);
+        self.chat.push(crate::works::ChatTurn { id: id.clone(), request: request.into(), text: text.trim().into(), at_ms: now_ms, ..Default::default() });
+        Ok(id)
+    }
+
     /// Only the person, from a window (the caller knows the window).
     pub fn tell(&mut self, text: &str, by: &Actor, now_ms: u64) -> Result<String, String> {
         if !is_person(by) {
@@ -261,6 +274,31 @@ mod tests {
 
     fn told(s: &Sim) -> &Told {
         &s.facts.asks.told[0]
+    }
+
+    #[test]
+    fn chat_obeys_the_emergency_stop() {
+        let mut s = sim().stage("build", 1);
+        s.facts.file.base.chat = s.facts.file.planner_agent().unwrap().to_owned();
+        s.facts.asks.chat_turn("one", "/act Review", &you(), 1).unwrap();
+        s.facts.stop = Stop::Emergency;
+        s.wait(5 * MIN);
+        assert!(s.active().is_empty() && s.started().is_empty());
+    }
+
+    #[test]
+    fn chat_is_serial_and_never_plans_or_retries_an_action() {
+        let mut s = asked("An ordinary question");
+        s.facts.file.base.chat = s.facts.file.planner_agent().unwrap().to_owned();
+        let id = s.facts.asks.chat_turn("one", "Review", &you(), 1).unwrap();
+        assert_eq!(s.facts.asks.chat_turn("one", "Review", &you(), 2).unwrap(), id);
+        assert!(s.facts.asks.chat_turn("two", "More", &you(), 2).is_err());
+        let run = s.start();
+        assert_eq!(run.whys, [PlanWhy::Question(id)]);
+        s.end(&run.id, Outcome::Crashed("offline".into()), None);
+        s.wait(2 * SECOND);
+        assert!(s.facts.asks.chat[0].answer.contains("offline"));
+        assert!(s.facts.items.is_empty() && s.facts.asks.told[0].due());
     }
 
     #[test]

@@ -1020,6 +1020,25 @@ fn asks_show_once_in_the_inbox() {
 // ---------- the working view and tiles ----------
 
 #[test]
+fn chat_and_queued_requests_are_separate_explicit_sends() {
+    let mut page = demo::paint_app();
+    page.chat.agent = "writer".into();
+    let (mut app, sent) = shown(vec![page]);
+    run(&mut app, Action::Chat(true));
+    assert!(ops(&sent).is_empty() && preview_html(&app).contains("Factory chat"));
+    tell::text(&mut app, "Why wait?");
+    tell::submit(&mut app);
+    tell::submit(&mut app);
+    assert_eq!(ops(&sent).len(), 1);
+    assert!(app.works.pending.values().any(|p| matches!(p.what, send::What::Works(Op::Tell { kind: TellKind::Chat, .. }))));
+    let (mut app, _sent) = shown(vec![data::current(&app).unwrap().clone()]);
+    run(&mut app, Action::Chat(true));
+    tell::text(&mut app, "/request Check the draft");
+    tell::submit(&mut app);
+    assert!(app.works.pending.values().any(|p| matches!(&p.what, send::What::Works(Op::Tell { kind: TellKind::Task, text, .. }) if text == "Check the draft")));
+}
+
+#[test]
 fn the_dashboard_escapes_data_and_keeps_work_out_of_the_brief() {
     let mut page = demo::paint_app();
     page.name = "Weekly <script> & digest".into();

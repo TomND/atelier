@@ -111,7 +111,7 @@ fn render(app: &App, token: Option<&str>) -> Frame {
     let page = data::current(app).filter(|_| data::condition(app) != data::Condition::NoFactory);
     let screen = app.works.screen;
     let calm = screen == Screen::Overview && !app.works.working;
-    let class = if calm { "brief" } else if screen == Screen::Overview { "working" } else { "detail" };
+    let class = if app.works.chat_open { "chat" } else if calm { "brief" } else if screen == Screen::Overview { "working" } else { "detail" };
     let frame = Frame { factory: page.map(|p| p.id.clone()).unwrap_or_default(), screen, body: format!("<main class='{class}' data-screen='{}' data-frame='{}'>", screen.key(), token.unwrap_or_default()), actions: Vec::new() };
     let mut w = Writer { app, page, token, frame };
     if let Some(p) = page.filter(|p| p.layout.version == 1 && !p.layout.accent.is_empty()) {
@@ -218,7 +218,7 @@ impl Writer<'_> {
         let class = if y == 0 { "top" } else if heading { "label" }
             else if place.is_some_and(|p| Some(&p.id) == selected) { "item chosen" }
             else if place.is_some() { "item" }
-            else if y == 2 && self.frame.screen == Screen::Overview && !self.app.works.working { "headline" }
+            else if y == 2 && self.frame.screen == Screen::Overview && !self.app.works.working && !self.app.works.chat_open { "headline" }
             else { "row" };
         let tag = if heading { "h2" } else if y == 0 { "header" } else { "div" };
         let _ = write!(self.frame.body, "<{tag} class='{class}'>");

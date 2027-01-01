@@ -31,6 +31,9 @@ data! {
         /// What the person asked the factory, oldest first ([`super::told`]).
         pub told: Vec<super::told::Told>,
         pub next_told: u64,
+        pub chat: Vec<crate::works::ChatTurn>,
+        pub chat_session: String,
+        pub chat_program: String,
     }
 
     /// What the rules of the absence look at.
@@ -300,6 +303,11 @@ impl Asks {
 
     /// Writes what an agent said to one question; `false`: nobody waits for it.
     pub fn answer_back(&mut self, question: &str, text: &str, now_ms: u64) -> bool {
+        if question.starts_with("chat:") {
+            let Some(turn) = self.chat.iter_mut().find(|t| t.id == question && t.answer.is_empty()) else { return false };
+            turn.answer = super::cut(text, 16_000);
+            return true;
+        }
         if !question.contains('#') {
             return self.answer_told(question, text, now_ms);
         }

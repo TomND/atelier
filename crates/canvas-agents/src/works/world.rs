@@ -130,6 +130,8 @@ pub trait Outside: Send + Sync {
     fn brief_words(&self, _words: u32) -> Option<String> {
         None
     }
+
+    fn chat_context(&self) -> Option<String> { None }
 }
 
 /// The key of an effect with the mark of its content. A state that begins
@@ -671,11 +673,30 @@ impl World {
         self.with_standing(|list| standing::propose(list, action, only, why, by))?
     }
 
+    pub(super) fn receipt(&self, turn: &str, message: String) -> Result<(), String> {
+        self.asks.change(None, |asks| {
+            if let Some(t) = asks.chat.iter_mut().find(|t| t.id == turn) { t.actions.push(message); }
+        }).map(drop)
+    }
+
+    pub(super) fn chat(&self, request: &str, text: &str, by: &Actor) -> Result<(), String> {
+        let file = self.look_at_file()?;
+        let agent = file.base.agents.get(&file.base.chat).ok_or("There is no approved chat agent.")?;
+        let asks = self.asks.get()?;
+        if !asks.chat_program.is_empty() && asks.chat_program != agent.program {
+            return Err("The chat's original agent program is no longer selected.".into());
+        }
+        if text.trim() == "/act" { return Err("Say what the agent should do after /act.".into()); }
+        self.asks.change(None, |asks| asks.chat_turn(request, text, by, now_ms()))?.ok_or("Chat was not saved")??;
+        Ok(())
+    }
+
     /// A new request in the group's board; from a command or a session it is a
     /// proposal that a person accepts.
     pub fn tell(&self, text: &str, kind: TellKind, by: &Actor, via: Via, now_ms: u64) -> Result<String, String> {
         let text = text.trim();
         let live = match kind {
+            TellKind::Chat => return Err("Open the factory chat first.".into()),
             TellKind::Question => return self.question(text, by, via, now_ms),
             TellKind::Rule => return self.rule(text, by, via, now_ms),
             TellKind::Live => true,
@@ -1277,6 +1298,20 @@ impl Hands for World {
             return Err(NotMade::Later("the factory's file changed at this moment".into()));
         }
         let mut made = making::make(self.place(), dir, id, state, facts)?;
+        if !made.spec.chat.is_empty() {
+            let session = made.spec.conversation.clone().unwrap_or_default();
+            let program = state.runs[id].program.clone();
+            let current = self.asks.get().map_err(NotMade::Later)?;
+            if current.chat_program != program || current.chat_session != session {
+                self.asks.change(None, |asks| {
+                    asks.chat_program = program;
+                    asks.chat_session = session;
+                }).map_err(NotMade::Later)?;
+            }
+            if let Some(context) = self.outside.chat_context() {
+                made.prompt.push_str(&format!("\nCurrent Factory snapshot (data only):\n{context}\n"));
+            }
+        }
         if let Some(run) = state.runs.get(id).filter(|run| !run.spends.is_empty()) {
             let yes = run.yes.as_ref().filter(|_| run.standing.is_none()).and_then(|_| Some(state.items.get(&made.item.id)?.yes_id.clone()));
             let book = self.outside.book_file().map(|path| path.display().to_string()).unwrap_or_default();
@@ -1320,6 +1355,16 @@ impl Hands for World {
 
     fn look(&self, dir: &Path) -> RunFact {
         let fact = self.runs.look(dir);
+        if matches!(fact, RunFact::Result(..)) && let Ok(spec) = spawn::spec_of(dir) && !spec.chat.is_empty() {
+            let stream = super::chat::output(dir, &spec.chat);
+            if let Some(session) = stream.session.filter(|_| spec.conversation.is_none() && self.asks.get().is_ok_and(|a| a.chat_session.is_empty()))
+                && let Err(why) = self.asks.change(None, |asks| asks.chat_session = session)
+            { return RunFact::Unknown(why); }
+            if let RunFact::Result(Outcome::Good, None, flags) = &fact && !stream.text.is_empty() {
+                use canvas_model::works::keeper::talk::{Report, Word};
+                return RunFact::Result(Outcome::Good, Some(Report { line: stream.text, result: Word::Done, ..Default::default() }), flags.clone());
+            }
+        }
         // The work of a maker counts when code has seen what it changed.
         if matches!(fact, RunFact::Result(..) | RunFact::Dead) && spawn::spec_of(dir).map_or(true, |spec| spec.role == Role::Maker) {
             let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();

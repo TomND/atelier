@@ -777,6 +777,14 @@ shows the same read state.
 
 ## Factories on the wire
 
+`FactoryPage.chat` is optional JSON. Only when the service advertises an
+approved agent does the client offer `TellKind::Chat`. Nameless connections
+get no chat history. The factory's `asks.json` keeps turns and the provider
+conversation identity. The Keeper reserves its answer lane for one turn,
+with ordinary run claims, program limits and metering. Chat output cannot
+submit a plan. Attributed Factory and todo commands use existing service
+handlers; the service adds receipts to the originating action turn.
+
 The page's JSON `RequestView.goal` names its parent goal. An older client ignores
 it; an older service omits it, so Goals shows just totals. The request counts
 for not started, in progress and ready are disjoint.

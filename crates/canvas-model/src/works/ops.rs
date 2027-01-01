@@ -45,6 +45,7 @@ pub enum TellKind {
     Task,
     Question,
     Rule,
+    Chat,
 }
 
 /// A button of the factory's controls.
@@ -184,7 +185,7 @@ impl Op {
         match self {
             Op::Answer { .. } | Op::AnswerLines { .. } | Op::Approve { .. } | Op::Connect { .. } | Op::ConnectTask { .. } | Op::TakeOver { .. } | Op::Example { .. } => true,
             // A rule is read by each run; the rest of what the person tells is not.
-            Op::Tell { kind, .. } => *kind == TellKind::Rule,
+            Op::Tell { kind, .. } => matches!(kind, TellKind::Rule | TellKind::Chat),
             Op::Offer { accept, .. } => *accept,
             Op::Standing { act, .. } => matches!(act, StandingAct::Grant { .. }),
             Op::Loop { act, .. } => *act == LoopAct::Up,

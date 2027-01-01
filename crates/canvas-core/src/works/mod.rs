@@ -131,6 +131,8 @@ pub struct State {
     /// The working view instead of the calm one (this window's, off when it opens).
     pub working: bool,
     custom_view: String,
+    chat_open: bool,
+    chat_drafts: forms::Texts,
     /// The selected line of each screen (its id).
     pub selected: HashMap<Screen, String>,
     pub scroll: HashMap<Screen, usize>,
@@ -230,6 +232,7 @@ pub enum Action {
     Show { factory: String, screen: Screen, item: String },
     Stage(usize),
     CustomView(String),
+    Chat(bool),
     /// Views a place that a line leads to.
     Link(PageTarget),
     /// The box of a run on the canvas, else what is known of it.
@@ -469,6 +472,7 @@ pub fn run(app: &mut App, action: Action) {
         Action::Add => add(app),
         Action::Connect(group) => app.modals.push(Modal::Works(Box::new(Dialog::Connect(forms::Connect { group, top: 0, read: String::new(), sel: 1 })))),
         Action::View { working } => {
+            tell::chat_mode(app, false);
             app.works.working = working;
             app.works.custom_view.clear();
             app.works.native = false;
@@ -484,6 +488,17 @@ pub fn run(app: &mut App, action: Action) {
             app.works.scroll.insert(Screen::Overview, 0);
             app.works.selected.remove(&Screen::Overview);
             app.works.button = None;
+        }
+        Action::Chat(open) => {
+            if open && data::current(app).is_none_or(|f| f.chat.agent.is_empty()) { return; }
+            tell::chat_mode(app, open);
+            app.works.screen = Screen::Overview;
+            app.works.native = false;
+            app.works.button = None;
+            app.works.scroll.insert(Screen::Overview, 0);
+            app.works.selected.remove(&Screen::Overview);
+            app.works.tell.active = open;
+            if open { app.set_focus(Focus::Canvas); }
         }
         Action::NextNeed => needs::next(app),
         Action::TellStart(kind) => {
@@ -787,6 +802,7 @@ pub fn open(app: &mut App, target: NavTarget) {
             if !factory.is_empty() && app.works.page.is_some() && app.works.factory(&factory).is_none() {
                 return app.notify("That factory is not on this canvas any more.", false);
             }
+            tell::chat_mode(app, false);
             if !factory.is_empty() && factory != app.works.factory {
                 // Lines and scrolling of another factory mean nothing here,
                 // and what was typed for it stays with it.
@@ -867,6 +883,7 @@ fn page_rows(app: &App, width: u16) -> rows::Rows {
     let Some(page) = data::current(app).filter(|_| data::condition(app) != data::Condition::NoFactory) else { return no_page(app, width) };
     let working = app.works.working;
     let (mut head, mut body) = match app.works.screen {
+        Screen::Overview if app.works.chat_open => tell::conversation(page, width),
         Screen::Overview if working => (overview::working_head(app, page, width), overview::working(app, page, width)),
         Screen::Overview => (overview::calm_head(app, page, width), overview::calm(app, page, width)),
         Screen::Round => (round::head(app, page, width), round::rows(app, page, width)),
@@ -879,6 +896,9 @@ fn page_rows(app: &App, width: u16) -> rows::Rows {
         Screen::Health => (health::head(app, page, width), health::rows(app, page, width)),
     };
     let off = data::off(app, page);
+    if app.works.screen == Screen::Overview && !app.works.chat_open && !page.chat.agent.is_empty() {
+        head.buttons(vec![rows::Button::new("Factory chat", Action::Chat(true))]);
+    }
     if off.is_some() && app.works.screen != Screen::Overview {
         // The other screens say it too: none of them is of now.
         let (headline, _) = data::trouble(app, page).unwrap_or_else(|| (calm::calm(page, data::now(app)).headline, String::new()));
@@ -988,6 +1008,8 @@ fn page_key(app: &mut App, key: &KeyEvent) -> bool {
     let judges = matches!(screen, Screen::Round | Screen::Needs);
     match key.code {
         KeyCode::Char('h' | 'H') => app.works.native = !app.works.native,
+        KeyCode::Char('c' | 'C') if screen == Screen::Overview => run(app, Action::Chat(true)),
+        KeyCode::Esc if app.works.chat_open => run(app, Action::Chat(false)),
         KeyCode::Up => step(app, -1),
         KeyCode::Down => step(app, 1),
         KeyCode::PageUp => scroll_by(app, -page),

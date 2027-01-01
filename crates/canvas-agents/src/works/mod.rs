@@ -8,6 +8,7 @@
 pub mod args;
 pub mod book;
 mod calls;
+pub(crate) mod chat;
 pub mod changes;
 pub mod cli;
 pub mod commands;

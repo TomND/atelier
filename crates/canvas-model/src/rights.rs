@@ -84,7 +84,7 @@ pub fn factory(op: &Op) -> Right {
         },
         Op::Control { act: ControlAct::Resume | ControlAct::Budget { .. } | ControlAct::Named { .. } | ControlAct::EndLive
             | ControlAct::EndEmergency | ControlAct::Claim { .. } | ControlAct::Release { .. }, .. }
-        | Op::Tell { kind: TellKind::Rule | TellKind::Question, .. }
+        | Op::Tell { kind: TellKind::Rule | TellKind::Question | TellKind::Chat, .. }
         | Op::Answer { .. } | Op::AnswerLines { .. } | Op::AskBack { .. } | Op::Reopen { .. } | Op::RoundStart { .. }
         | Op::RoundNote { .. } | Op::RoundEnd { .. } | Op::Undo { .. } | Op::LoopFeedback { .. } | Op::PinTile { .. }
         | Op::Connect { .. } | Op::Disconnect { .. } | Op::Approve { .. } | Op::ConnectTask { .. } | Op::Offer { .. }

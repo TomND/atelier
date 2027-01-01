@@ -37,7 +37,9 @@ fn input(home: &Path, view: &View, book: Option<&TodoBook>, watch: &LinkView, no
     let folder = Path::new(&view.reg.folder);
     let offer = view.to_approve.as_ref().map(|_| offer(folder)).unwrap_or_default();
     let spec = view.facts.as_ref().map(|facts| &facts.file).or(view.file.as_deref());
-    PageInput::of_factory(view, &Around { book, person: &person::read(home, &view.reg.key), offer: &offer, there: &there(folder, spec), watch, handled_since_ms: None, now })
+    let mut input = PageInput::of_factory(view, &Around { book, person: &person::read(home, &view.reg.key), offer: &offer, there: &there(folder, spec), watch, handled_since_ms: None, now });
+    input.chat = crate::works::chat::view(home, view);
+    input
 }
 
 /// One factory of any canvas, open or not, with what was handled since the
