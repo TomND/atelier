@@ -16,9 +16,11 @@ use serde_json::json;
 fn kill(room: &Room) {
     let info: serde_json::Value = serde_json::from_slice(&std::fs::read(room.instance.home.join("reports").join("service.json")).unwrap()).unwrap();
     let pid = info["pid"].as_u64().unwrap() as u32;
-    assert!(process::kill_started(pid, process::process_start_ms(pid).unwrap()));
+    let started = process::process_start_ms(pid).unwrap();
+    assert!(process::kill_started(pid, started));
     let end = Instant::now() + Duration::from_secs(20);
-    while canvas_core::conn::service_answers(&room.instance) {
+    // A refused connection can precede release of the service's instance lock.
+    while process::process_start_ms(pid) == Some(started) || canvas_core::conn::service_answers(&room.instance) {
         assert!(Instant::now() < end, "the service still answers");
         std::thread::sleep(Duration::from_millis(20));
     }

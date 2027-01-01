@@ -163,7 +163,8 @@ fn factory_chat_streams_and_resumes_without_creating_board_work() {
     std::fs::write(folder.join("guide.md"), "Review before sharing.").unwrap();
     std::fs::write(folder.join(".canvas/factory.yaml"), yaml).unwrap();
     let starts = sandbox.root.join("starts");
-    let worker = json!({"of":{"overview":{"append":starts,"print":"First paragraph", "sleep_ms":4500, "reports":[{"result":"done","line":"Draft ready"},{"result":"done","line":"Reviewed"}]}}});
+    let release = sandbox.root.join("finish-turn");
+    let worker = json!({"of":{"overview":{"append":starts,"print":"First paragraph", "wait_for":release, "reports":[{"result":"done","line":"Draft ready"},{"result":"done","line":"Reviewed"}]}}});
     let mut window = sandbox.start(&worker);
     let route = || ClientMsg::Routing { json: routing(CANVAS, "g1", "Digest", &folder) };
     window.conn.tx.send(route()).unwrap();
@@ -177,7 +178,9 @@ fn factory_chat_streams_and_resumes_without_creating_board_work() {
     window.send(send.clone());
     window.send(send);
     window.factory("live partial reply", |p| (p.chat.partial.contains("First paragraph") && p.chat.turns.len() == 1).then_some(()));
-    assert!(!window.op(turn("Overlap")).0);
+    let (ok, why) = window.op(turn("Overlap"));
+    assert!(!ok && why.contains("still answering"), "{why}");
+    std::fs::write(release, "finish").unwrap();
     window.factory("the first answer", |p| (p.chat.turns.first()?.answer == "Draft ready").then_some(()));
     window.conn.tx.send(ClientMsg::Shutdown).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);

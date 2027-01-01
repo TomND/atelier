@@ -31,6 +31,9 @@ struct Worker {
     /// system allows it), and names it to nobody.
     apart: Option<serde_json::Value>,
     print: Option<String>,
+    /// A test can hold the turn after its first output until the client has
+    /// observed it. A failed test must not leave the stand-in running.
+    wait_for: Option<std::path::PathBuf>,
     /// Says, as claude does, that its limit ends so many seconds from now.
     limit_in_s: Option<u64>,
     /// Prints this many bytes in lines.
@@ -168,6 +171,13 @@ pub fn run(text: &str, args: &[String]) -> Result<()> {
         std::io::copy(&mut std::io::stdin(), &mut out)?;
     }
     out.flush()?;
+    if let Some(path) = &worker.wait_for {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !path.is_file() {
+            anyhow::ensure!(Instant::now() < deadline, "the client did not release the stand-in");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
     let end = Instant::now() + Duration::from_millis(worker.spin_ms);
     while Instant::now() < end {
         std::hint::black_box((0..10_000u64).fold(0, u64::wrapping_add));
