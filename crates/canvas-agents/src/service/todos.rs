@@ -924,7 +924,9 @@ fn delegated_action(book: &TodoBook, op: &TodoOp) -> bool {
         TodoOp::Update(update) => update.lane.is_some() || book.todo(&update.id).is_some_and(|t| t.level.peoples()),
         TodoOp::Done { .. } | TodoOp::Cancel { .. } | TodoOp::Move { .. } => op.todo_id().and_then(|id| book.todo(id)).is_some_and(|t| t.level.peoples()),
         TodoOp::Accept { .. } | TodoOp::Decline { .. } | TodoOp::Verdict { .. } | TodoOp::GoodMany { .. } | TodoOp::DecideMany { .. }
-        | TodoOp::SetLevel { .. } | TodoOp::Reopen { .. } | TodoOp::Delete { .. } | TodoOp::Merge { .. } | TodoOp::NotNow { .. } | TodoOp::LinkBoard { .. } => true,
+        | TodoOp::SetLevel { .. } | TodoOp::Reopen { .. } | TodoOp::Delete { .. } | TodoOp::Merge { .. } | TodoOp::NotNow { .. } | TodoOp::LinkBoard { .. }
+        | TodoOp::MoveBoard { .. } | TodoOp::UpdateBoard { .. } | TodoOp::DeleteBoard { .. } | TodoOp::SetMirror { .. }
+        | TodoOp::Import { .. } | TodoOp::RemoveCheck { .. } | TodoOp::EditCheck { .. } => true,
         _ => false,
     }
 }

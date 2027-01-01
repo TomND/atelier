@@ -391,9 +391,9 @@ parent, a request may have a goal, a step a goal, a request or a step.
   Automatic inputs add steps (Proposed when the board's policy says so),
   propose, record a person's words as a request (with a web link, in Backlog,
   marked as recorded), change and claim steps, and close them with a proof.
-  A step with `lane: show` goes to In review for the person. Agents create
-  boards (linked to their group) or link a board to their own group; they may
-  not change, move or delete boards, set the mirror or import. A claim by
+  A step with `lane: show` goes to In review for the person. Named sessions can
+  manage boards and links, edit checklists, set the mirror and import. Deleting
+  a board also checks the claims of its swimlanes. A claim by
   another live session is refused unless a person forces it; a claim of a
   session that is gone or stopped may be taken over by anyone. Claiming moves
   Backlog and Todo to In progress; releasing In progress moves it back to
@@ -485,6 +485,7 @@ todo ready [--board B] [--format json]
 todo add TITLE --type T [--board B] [--priority P] [--status backlog|todo] [--body FILE|-] [--parent ID] [--label L]… [--check TEXT]… [--stage NAME]
 todo propose TITLE --type T --why TEXT [--board B] [--discovered-from ID] [--priority P] [--body FILE|-]
 todo rename ID TITLE
+todo board rename B NAME · todo check ID N rename TEXT · todo check ID N remove
 todo update ID [--title T] [--type T] [--priority P] [--blocked WHY|none] [--blocker yes|no] [--body FILE|-] [--label L|-L]…
 todo move ID --status S [--board B]
 todo claim ID [--session NAME|ID] [--force] · todo release ID

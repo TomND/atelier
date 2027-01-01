@@ -1167,7 +1167,7 @@ get the book with the service's bus snapshot.
   | Steps: add, change, note, check, link, claim | yes | yes | yes, subject to live claims. A parent is optional; the board's automatic proposal policy does not apply to named session commands. |
   | Steps: close | yes | yes | with a proof (`--proof KIND:TARGET`), or by a merged pull request; a step with the lane `show` goes to In review, for you |
   | Reopen, delete, cancel | yes | steps | yes, subject to live claims |
-  | Boards | everything | everything but deleting one that holds goals or requests | add one, or a swimlane to a board of their group; link one to their own group |
+  | Boards | everything | everything but deleting one that holds goals or requests | manage boards, links, checklists, import and mirror settings; deleting a board respects live claims |
 
   **On the boards of a group with a factory** a command that names no session is a
   program and never you, because a worker can delete the variable that names its
@@ -1276,6 +1276,7 @@ atelier todo move ID --status S [--board B]
 atelier todo claim ID [--session NAME|ID] [--force] · todo release ID · todo note ID TEXT
                                       (--session: you assign it to a session of the canvas)
 atelier todo check ID N [--undo] · todo check ID --add TEXT
+atelier todo check ID N rename TEXT · todo check ID N remove
 atelier todo link ID (--pr URL | --note PATH | --session ID | --url URL | --file PATH)
 atelier todo relate ID (--blocked-by ID | --related ID | --duplicate-of ID)
 atelier todo submit ID [--pr URL] [--summary FILE|-]    in review: a step needs a pull request, its merge closes it
@@ -1285,7 +1286,7 @@ atelier todo verdict ID good|not-right [--comment TEXT] · level ID goal|request
                · later ID [--days N] · accept ID [--status S] · decline ID [--reason TEXT]
                · reopen ID · delete ID                         (yours: outside the window with --as-me)
 atelier todo board add NAME [--prefix P] [--parent B] · todo board link B [--group NAME|ID]
-atelier todo board unlink B --group NAME|ID · todo board delete B [--with-todos]   (you; --with-todos: its todos too)
+atelier todo board rename B NAME · todo board unlink B --group NAME|ID · todo board delete B [--with-todos]
 atelier todo import FILE [--board B] [--prefix P]       the TODOs.md format (keeps the ids)
 atelier todo mirror [--out FILE | --set FILE|off]       that format (--set: rewritten after
                                       every change) · todo export --canvas FILE [--board B] (JSON Canvas)

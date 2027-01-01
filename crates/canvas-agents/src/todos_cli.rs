@@ -48,6 +48,8 @@ the book's files or a `TODOs.md` mirror (it is generated and rewritten).
 2. Three levels: a **goal** and a **request** are the user's; a **step** is work
    you do for one of them. A named session adds steps directly. Link the parent
    when known (`--parent ID`: a goal, request or step). Rename with `todo rename ID TITLE`.
+   `todo board rename B NAME` renames a board. `todo check ID N rename TEXT` and
+   `todo check ID N remove` edit its numbered checklist items.
 3. Work on a step: `todo ready` → `todo show ID` → `todo claim ID` (never one
    another session claimed) → `todo note ID \"what you found or decided\"` and
    `todo check ID N` as you go → close it with proof:
@@ -84,13 +86,13 @@ const USAGE: &str = "usage: atelier todo prime
        atelier todo list [--board B] [--status S] [--type T] [--level L] [--mine] [--all] [--archived] [--stuck] [--find TEXT] [--format json]
        atelier todo show ID [--format json]
        atelier todo ready [--board B] [--format json]
-       atelier todo add TITLE --type T [--level goal|request|step] [--parent ID] [--stage NAME] [--board B] [--priority P] [--status backlog|todo] [--body FILE|-] [--label L]… [--check TEXT]… [--requested-by NAME --source KIND --link URL --words TEXT] [--done-when TEXT]… [--round ID] [--lane do|show|ask] [--try-it TEXT] [--discovered-from ID] [--as-me]
+       atelier todo add TITLE --type T [--level goal|request|step] [--parent ID] [--stage NAME] [--board B] [--priority P] [--status backlog|todo] [--body FILE|-] [--label L]… [--check TEXT]… [--requested-by NAME --source KIND [--link URL] --words TEXT] [--done-when TEXT]… [--round ID] [--lane do|show|ask] [--try-it TEXT] [--discovered-from ID] [--as-me]
        atelier todo propose TITLE --type T --why TEXT [--level goal|request|step] [--parent ID] [--stage NAME] [--board B] [--discovered-from ID] [--priority P] [--body FILE|-]
        atelier todo rename ID TITLE
        atelier todo update ID [--title T] [--type T] [--priority P] [--blocked WHY|none] [--blocker yes|no] [--body FILE|-] [--label L|-L]… [--parent ID|none] [--lane do|show|ask] [--stage NAME|none] [--try-it TEXT|none] [--round ID|none] [--done-when TEXT]…
        atelier todo move ID --status S [--board B]
        atelier todo claim ID [--session NAME|ID] [--force] · todo release ID
-       atelier todo note ID TEXT · todo check ID N [--undo] · todo check ID --add TEXT
+       atelier todo note ID TEXT · todo check ID N [--undo] · todo check ID --add TEXT · todo check ID N rename TEXT · todo check ID N remove
        atelier todo link ID (--pr URL | --note PATH | --session ID | --url URL | --file PATH)
        atelier todo relate ID (--blocked-by ID | --related ID | --duplicate-of ID)
        atelier todo submit ID [--pr URL] [--summary FILE|-]
@@ -100,7 +102,7 @@ const USAGE: &str = "usage: atelier todo prime
        atelier todo verdict ID good|not-right [--comment TEXT] [--as-me] · todo level ID goal|request|step [--as-me]
        atelier todo merge ID --into ID [--as-me] · todo later ID [--days N] [--as-me]
        atelier todo line ID N open|partly|proven [--proof KIND:TARGET]
-       atelier todo board add NAME [--prefix P] [--parent B] · todo board link B [--group NAME|ID]
+       atelier todo board add NAME [--prefix P] [--parent B] · todo board rename B NAME · todo board link B [--group NAME|ID]
        atelier todo board unlink B --group NAME|ID · todo board delete B [--with-todos]
        atelier todo import FILE [--board B] [--prefix P] · todo mirror [--out FILE | --set FILE|off] · todo export --canvas FILE [--board B]
        (a named session acts for the owner; --as-me is optional in a session)";
@@ -616,7 +618,7 @@ fn prime(place: &Place, caller: &Caller) -> Result<String> {
     let wanted: Vec<&Todo> = wanted.into_iter().filter(peoples).filter(|t| t.status != Status::Proposed).collect();
     if !wanted.is_empty() {
         const SHOWN: usize = 12;
-        out.push("\nWhat the user wants (goals and requests; every step has one as its parent):".into());
+        out.push("\nWhat the user wants (goals and requests; link steps with --parent when known):".into());
         out.extend(wanted.iter().take(SHOWN).map(|t| line(book, t, false)));
         if wanted.len() > SHOWN {
             out.push(format!("  … and {} more (atelier todo list --level goal, --level request)", wanted.len() - SHOWN));
@@ -1177,6 +1179,17 @@ fn write(home: &Path, words: &[&str], args: &Args, caller: &Caller, stdin: &mut 
             let id = id_of(id)?;
             (TodoOp::Note { id: id.clone(), text }, format!("The note on {id}"))
         }
+        ["check", id, n, verb @ ("rename" | "remove"), rest @ ..] => {
+            args.check(&["format"], &[], &[])?;
+            let id = id_of(id)?;
+            let index = n.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).ok_or_else(|| args.usage_error("checklist numbers start at 1"))?;
+            let what = format!("Checklist item {n} of {id}");
+            match *verb {
+                "remove" if rest.is_empty() => (TodoOp::RemoveCheck { id, index }, what),
+                "rename" if !text_of(rest).is_empty() => (TodoOp::EditCheck { id, index, text: text_of(rest) }, what),
+                _ => return Err(args.usage_error("use todo check ID N rename TEXT or todo check ID N remove")),
+            }
+        }
         ["check", id, rest @ ..] => {
             args.check(&["add", "format"], &[], &["undo"])?;
             let id = id_of(id)?;
@@ -1328,6 +1341,14 @@ fn write(home: &Path, words: &[&str], args: &Args, caller: &Caller, stdin: &mut 
             };
             let op = TodoOp::AddBoard { name: name.clone(), prefix: args.get("prefix").map(str::to_owned), parent, groups: Vec::new(), x: None, y: None };
             (op, format!("The board {name:?}"))
+        }
+        ["board", "rename", board, title @ ..] => {
+            args.check(&["format"], &[], &[])?;
+            let name = text_of(title);
+            if name.is_empty() { return Err(args.usage_error("todo board rename needs a new name")); }
+            let board = place(home, caller)?.board(board)?.id.clone();
+            let what = format!("Renaming the board {board}");
+            (TodoOp::UpdateBoard { board, name: Some(name), prefix: None, wip: None, notes: None, color: None, policy: None, statuses: None }, what)
         }
         ["board", "link", board] => {
             args.check(&["group", "format"], &[], &[])?;
@@ -1492,8 +1513,8 @@ mod tests {
         // A session in a group without a board must name one.
         assert!(run(&home, &["add", "x"], &[("type", "docs")], &[], &agent("s2")).unwrap_err().to_string().contains("no todo board is linked to your canvas group: name one with --board (Decomps)"));
         assert!(posted(&home).is_empty(), "refused commands post nothing");
-        assert_eq!(usage("check"), "usage: atelier todo note ID TEXT · todo check ID N [--undo] · todo check ID --add TEXT");
-        assert_eq!(usage("board link"), "usage: atelier todo board add NAME [--prefix P] [--parent B] · todo board link B [--group NAME|ID]");
+        assert_eq!(usage("check"), "usage: atelier todo note ID TEXT · todo check ID N [--undo] · todo check ID --add TEXT · todo check ID N rename TEXT · todo check ID N remove");
+        assert_eq!(usage("board link"), "usage: atelier todo board add NAME [--prefix P] [--parent B] · todo board rename B NAME · todo board link B [--group NAME|ID]");
         assert!(usage("accept").contains("todo accept ID [--status backlog|todo|in_progress|in_review]"), "{}", usage("accept"));
         assert_eq!(usage("board delete"), "usage: atelier todo board unlink B --group NAME|ID · todo board delete B [--with-todos]");
         assert!(usage("delete").contains("todo delete ID") && usage("done").contains("todo done ID"));
@@ -1579,6 +1600,9 @@ mod tests {
         assert_eq!(op(&["note", "DEC-1", "Found", "it"], &[], &[]), TodoOp::Note { id: "DEC-1".into(), text: "Found it".into() });
         assert_eq!(op(&["check", "DEC-1", "2"], &[], &["undo"]), TodoOp::Check { id: "DEC-1".into(), index: 1, done: false });
         assert_eq!(op(&["check", "DEC-1"], &[("add", "Write a test")], &[]), TodoOp::AddCheck { id: "DEC-1".into(), text: "Write a test".into() });
+        assert_eq!(op(&["check", "DEC-1", "2", "remove"], &[], &[]), TodoOp::RemoveCheck { id: "DEC-1".into(), index: 1 });
+        assert_eq!(op(&["check", "DEC-1", "2", "rename", "Verify", "result"], &[], &[]), TodoOp::EditCheck { id: "DEC-1".into(), index: 1, text: "Verify result".into() });
+        assert!(matches!(op(&["board", "rename", "DEC", "New", "name"], &[], &[]), TodoOp::UpdateBoard { name: Some(name), board, .. } if name == "New name" && board == "decomps"));
         let link = op(&["link", "DEC-1"], &[("note", "notes/spec.md")], &[]);
         assert!(matches!(&link, TodoOp::Link { kind: LinkKind::Note, target, .. } if Path::new(target).is_absolute() && target.ends_with("spec.md")), "{link:?}");
         assert_eq!(op(&["relate", "DEC-1"], &[("duplicate-of", "DEC-3")], &[]), TodoOp::Relate { id: "DEC-1".into(), kind: RelKind::DuplicateOf, other: "DEC-3".into() });
