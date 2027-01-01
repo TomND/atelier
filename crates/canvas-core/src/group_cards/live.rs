@@ -31,7 +31,7 @@ fn target(factory: &str, run: &RunView) -> Action {
 }
 
 fn label(run: &RunView, now: u64, cols: usize) -> String {
-    let state = if run.error.is_empty() { RunState::Running } else { RunState::Unknown };
+    let state = run.state.unwrap_or(if run.error.is_empty() { RunState::Running } else { RunState::Unknown });
     let age = if run.since_ms == 0 || run.since_ms > now { "?".into() } else { format_age(run.since_ms, now) };
     let step = if run.todo.is_empty() { &run.id } else { &run.todo };
     let fields = [clean(&run.stage), clean(step), clean(&run.agent), clean(&run.title), clean(&run.goal)];
@@ -84,7 +84,7 @@ impl App {
             let count = slots.len();
             for (i, (cx, cy, cols)) in slots.into_iter().enumerate() {
                 let (text, action, attention) = match factory.runs.get(i) {
-                    Some(run) if i + 1 < count || total == count => (label(run, now, cols), target(&factory.id, run), !run.error.is_empty()),
+                    Some(run) if i + 1 < count || total == count => (label(run, now, cols), target(&factory.id, run), !run.error.is_empty() || run.state.is_some_and(|s| s != RunState::Running)),
                     _ => (paint::truncate(&format!("▶ +{} live runs", total - i), cols), Action::FactoryRuns { factory: factory.id.clone(), offset: 0 }, false),
                 };
                 let rect = Rect::new(cx as u16, cy as u16, text_width(&text) as u16, 1);
@@ -100,11 +100,14 @@ impl App {
             Some(id) => format!("Transcript · {} · {}", clean(&factory), clean(id)),
             None => format!("Live runs · {} · {}", clean(&factory), offset.saturating_add(1)),
         };
-        self.modals.push(Modal::Viewer(Box::new(crate::viewer::Viewer::new(title.clone(), false, None, None))));
+        let mut viewer = crate::viewer::Viewer::new(title, false, None, None);
+        let token = std::sync::Arc::new(crate::viewer::FactoryRequest { factory: factory.clone(), run: run.clone(), offset });
+        viewer.factory_request = Some(token.clone());
+        self.modals.push(Modal::Viewer(Box::new(viewer)));
         let request = Request::FactoryRuns { factory: factory.clone(), run, offset };
         self.in_background(move |backend| backend.call(request), move |answer| AppEvent::Run(Box::new(move |app| {
             let Some(Modal::Viewer(viewer)) = app.modals.last_mut() else { return };
-            if viewer.path != title || viewer.lines.is_some() { return; }
+            if !viewer.factory_request.as_ref().is_some_and(|current| std::sync::Arc::ptr_eq(current, &token)) { return; }
             match answer {
                 Ok(Response::Text(text)) => {
                     viewer.set_text(&text, false);

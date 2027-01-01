@@ -1392,13 +1392,14 @@ program that reads it runs.
 ## Factories
 
 **Live runs on the canvas.** At every zoom, factory groups use free rows for
-workers, reviews and loops. Each row shows the state (`▶ Running` or `? Unknown`),
+workers, reviews and loops. Each row shows the state (`▶ Running`, `⋯ Held` or `? Unknown`),
 elapsed time, stage, step or run id, agent and title, shortened to fit. Click a
 row to view the latest output, or the existing session when it has a box. Use
 `▶ +N live runs` or the group's **Live runs** menu for the full list, including
 on small tiles. Viewing starts nothing. Rows follow status updates and never
 become saved boxes. Watched factories can supply a `transcript` path relative
-to the group folder on each run. The read-only viewer opens the last 128 KiB.
+to the group folder on each run. The read-only viewer opens the last 128 KiB;
+choose **Refresh** to fetch the latest output.
 
 A **factory** is a canvas group whose work goes on without you. You write what
 you want. Agents plan it, do it and check it, one step after the other, also
@@ -1636,7 +1637,8 @@ stop` it does not.
   passes while the question is open, the question goes and the approval counts; an answer
   that you gave before that counts first. If the approval stops covering the step before
   it starts, the next question explains why the first one went away. New commits have a
-  new check, and their own 60 minutes.
+  new check, and their own 60 minutes. When a pull request is known, only its
+  forge check counts, even if a factory stage has the same name.
 - **New features**: with `features: round` a finished new feature that you asked
   for yourself is no question at its end, also when it is large. It stands with
   the work to look at as "New, please look", where you can say *Not right*.

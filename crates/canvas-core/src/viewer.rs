@@ -14,10 +14,20 @@ const TAB: usize = 4;
 
 pub const OPEN_IN_VSCODE: &str = "Open in VS Code";
 pub const COPY_PATH: &str = "Copy path";
+pub const REFRESH: &str = "Refresh";
 pub const CLOSE: &str = "Close";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FactoryRequest {
+    pub factory: String,
+    pub run: Option<String>,
+    pub offset: u32,
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Viewer {
+    /// Request identity also distinguishes closing and reopening the same run.
+    pub factory_request: Option<std::sync::Arc<FactoryRequest>>,
     /// Absolute path on the service's machine.
     pub path: String,
     pub folder: bool,
@@ -85,6 +95,7 @@ impl Viewer {
     }
 
     pub fn buttons(&self) -> Vec<&'static str> {
+        if self.factory_request.is_some() { return vec![REFRESH, CLOSE]; }
         let mut buttons = Vec::with_capacity(3);
         if self.vscode.is_some() {
             buttons.push(OPEN_IN_VSCODE);
@@ -222,7 +233,7 @@ impl Viewer {
         }
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => return ViewerKey::Close,
-            KeyCode::Char('c') if ctrl => return ViewerKey::Button(COPY_PATH),
+            KeyCode::Char('c') if ctrl && self.factory_request.is_none() => return ViewerKey::Button(COPY_PATH),
             KeyCode::Enter => return ViewerKey::Button(buttons[self.sel.min(buttons.len() - 1)]),
             KeyCode::Tab => self.sel = (self.sel + 1) % buttons.len(),
             KeyCode::BackTab => self.sel = (self.sel + buttons.len() - 1) % buttons.len(),

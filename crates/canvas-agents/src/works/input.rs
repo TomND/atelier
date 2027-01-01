@@ -601,6 +601,13 @@ impl Seen<'_> {
         let quiet = self.state.active_ms.saturating_sub(run.beat_active_ms);
         RunView {
             id: id.to_owned(),
+            state: Some(match run.phase {
+                _ if run.unknown_since.is_some() => RunState::Unknown,
+                _ if !run.waits_for.is_empty() || run.kill.is_some() => RunState::Held,
+                Phase::Intended => RunState::Held,
+                Phase::Running => RunState::Running,
+                Phase::Ended(_) => RunState::Failed,
+            }),
             transcript: String::new(),
             title: self.title(id, run),
             stage: self.facts.file.stage(&run.stage).map_or_else(|| run.stage.clone(), |stage| named(&stage.name, &stage.id)),
@@ -1240,6 +1247,13 @@ mod tests {
         let runs = live_runs(&view);
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].todo, "PNT-1");
+        assert_eq!(runs[0].state, Some(RunState::Running));
+        let mut starting = view.clone();
+        let run = std::sync::Arc::make_mut(starting.keeper.as_mut().unwrap()).runs.get_mut("r1").unwrap();
+        run.phase = Phase::Intended;
+        std::sync::Arc::make_mut(starting.keeper.as_mut().unwrap()).items.get_mut("PNT-1").unwrap().tries = u32::MAX;
+        assert_eq!(live_runs(&starting)[0].tries, 255);
+        assert_eq!(live_runs(&starting)[0].state, Some(RunState::Held));
         let text = transcript(&temp, &view, "r1").unwrap();
         assert!(text.ends_with("latest") && text.len() < 500_000);
         for bad in ["r2", "../r1", "r1:stream", "r1\\..", ""] {

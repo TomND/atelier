@@ -303,6 +303,8 @@ fn worker_review_loop_and_session_have_independent_live_targets_at_every_level()
             }
             app.run(rows[1].action.clone());
             assert!(matches!(app.modals.last(), Some(Modal::Viewer(v)) if v.path.contains("r1")));
+            let Some(Modal::Viewer(v)) = app.modals.last() else { unreachable!() };
+            assert_eq!(v.buttons(), ["Refresh", "Close"]);
             app.modals.clear();
             let page = &mut app.works.page.as_mut().unwrap().factories[0];
             page.runs.remove(1);
@@ -313,6 +315,34 @@ fn worker_review_loop_and_session_have_independent_live_targets_at_every_level()
             assert_eq!(before, serde_json::to_string(&app.doc).unwrap());
             assert!(sent.try_recv().is_err());
         }
+    }
+}
+
+#[test]
+fn a_short_group_opens_the_roster_and_nested_workers_keep_their_own_factory() {
+    use canvas_core::dialogs::Action;
+    for gpu in [false, true] {
+        let (mut app, _) = open(doc(), gpu, Some(factory(1)));
+        app.works.page.as_mut().unwrap().factories.push(FactoryPage { id: "nested".into(), group: "g-in".into(), ..factory(1) });
+        for level in LEVELS {
+            at(&mut app, level);
+            let rows = model(&mut app).live_runs;
+            for id in ["f", "nested"] {
+                let group = if id == "f" { "g" } else { "g-in" };
+                assert!(app.group_menu(group).1.iter().any(|i| i.action == Action::FactoryRuns { factory: id.into(), offset: 0 }));
+                if level.0 != Level::Far {
+                    assert!(rows.iter().any(|r| r.action == Action::FactoryLog { factory: id.into(), run: "r0".into() }));
+                }
+            }
+            if level.0 == Level::Middle {
+                assert_eq!(rows.len(), 2);
+                assert!(!rows[0].rect.intersects(rows[1].rect));
+            }
+        }
+        let (mut app, _) = open(doc(), gpu, Some(factory(5_000)));
+        at(&mut app, LEVELS[1]);
+        let rows = model(&mut app).live_runs;
+        assert!(matches!(&rows.last().unwrap().action, Action::FactoryRuns { factory, offset: 0 } if factory == "f"));
     }
 }
 

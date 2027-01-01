@@ -362,6 +362,8 @@ data! {
 
     pub struct RunView {
         pub id: String,
+        /// Older live lists imply Running unless the status is uncertain.
+        pub state: Option<RunState>,
         /// Watched status only: relative to the group folder, read by the service.
         pub transcript: String,
         pub title: String,
