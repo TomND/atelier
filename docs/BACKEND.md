@@ -790,6 +790,7 @@ pages and answers each request of a window once.
 | `ClientMsg::Bus` | `{"action": "works", "request": <uuid>, "op": <works::Op>}` and `{"action": "sources", "request": <uuid>, "op": <works::SourceOp>}` | ignores unknown actions |
 | `Request` / `Response` | `SourceTickets { canvas, source }` and `SourceTicket { canvas, source, key }`, with answers of the same names | answers "does not support …" |
 | `Request` / `Response` | `ClosedTodos { canvas, find, before }` and `ClosedTodo { canvas, id }`, with answers of the same names | answers "does not support …": the window says that the archive cannot be read |
+| `Request` / `Response` | `FactoryRuns { factory, run, offset }`: service snapshot, 50 runs per page, or `Text` with the last 128 KiB of a named active run's log. Watched status may include `RunView.transcript` relative to the group. The service validates the resolved path and filters output. | Older services answer unsupported; older clients ignore the optional field. |
 | `bus::Snapshot` | `rounds` (`RoundSummary`), `sources` (`SourceSummary`; absent: no sources) | absent |
 | `TodoBook`, `Todo`, `NewTodo`, `TodoUpdate`, `TodoOp` | goals, requests and steps (`level`), "done when", proof, verdict, round, lane, origin; `applied` (the keys of `TodoBook::apply_once`). New operations: `verdict`, `set_level`, `keep_steps`, `candidates`, `merge`, `not_now`, `add_proof`, `set_done`, and `source_changed` (the service only) | refuses to write a book of version 2 (it shows it). An operation keeps the version of the book it changes; only a migration raises it |
 
@@ -901,6 +902,7 @@ still subject to the named object's ownership, state and revision checks.
 | RPC `NotebookInfo`, `NotebookList`, `NoteRead`, `NoteWrite`, `NoteRevs`, `NoteMkdir`, `NoteRename`, `NoteTrash`, `NoteSearch` | Read or edit notes | Client |
 | RPC `VmList`, `VmPool`, `VmImages`, `VmAction`, `VmImageBuild`, `VmBudget`, `VmPackStatus` | Inspect and manage VM sessions | Client |
 | RPC `Reports`, `ReportContent`, `SourceTickets`, `SourceTicket`, `SourceChat`, `ClosedTodos`, `ClosedTodo` | Read stored reports, sources and archives | Client |
+| RPC `FactoryRuns` | Read live runs or one transcript through the service | Client |
 | Bus `reports` (read, unread, read_all, wish, delete), `restore` (cancel) | Manage inbox or cancel restoration | Client |
 | Bus `run`, `pause`, `resume`, `stop`, `discard_mail`, `emit`, `effect_ack` | Passive sessions, mail, events and acknowledgements | Client; passive resume grants no factory rights |
 | Inbox `passive.status`, `passive.followup`, `message` | Update own status, schedule follow-up, send mail | Own passive session for the first two; command for mail |

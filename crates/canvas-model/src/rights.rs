@@ -66,7 +66,7 @@ pub fn rpc(request: &Request) -> Right {
         | CanvasSkills { .. } | CreateCanvasSkill { .. } | Reports | ReportContent { .. } | NotebookInfo { .. } | NotebookList { .. }
         | NoteRead { .. } | NoteWrite { .. } | NoteRevs { .. } | ReadBytes { .. } | NoteMkdir { .. } | NoteRename { .. }
         | NoteTrash { .. } | NoteSearch { .. } | SkillSources { .. } | VmList | VmPool | VmImages | VmAction { .. } | VmImageBuild { .. }
-        | VmBudget | VmPackStatus | SourceTickets { .. } | SourceTicket { .. } | ClosedTodos { .. } | ClosedTodo { .. } | SourceChat { .. } => Client,
+        | VmBudget | VmPackStatus | SourceTickets { .. } | SourceTicket { .. } | ClosedTodos { .. } | ClosedTodo { .. } | SourceChat { .. } | FactoryRuns { .. } => Client,
     }
 }
 

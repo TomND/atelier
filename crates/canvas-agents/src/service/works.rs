@@ -266,6 +266,26 @@ pub(super) fn factories(shared: &Shared) -> Arc<Factories> {
     lock(&shared.works.now).clone()
 }
 
+/// Only the service has the complete roster. The broadcast page is intentionally short.
+pub(super) fn run_view(shared: &Shared, factory: &str, run: Option<&str>, offset: u32) -> canvas_model::rpc::Response {
+    use canvas_model::rpc::Response;
+    use crate::works::input;
+    let all = factories(shared);
+    let Some(view) = all.list.iter().find(|v| v.reg.key == factory) else {
+        return Response::Error("This factory is not connected. Check Factory status.".into());
+    };
+    if let Some(id) = run {
+        return match input::transcript(&shared.instance.home, view, id) {
+            Ok(text) => Response::Text(text),
+            Err(why) => Response::Error(why),
+        };
+    }
+    let runs = input::live_runs(view);
+    let total = runs.len() as u32;
+    let runs = runs.into_iter().skip(offset as usize).take(50).collect();
+    Response::FactoryRuns { runs, total }
+}
+
 /// The todos of this canvas that a question to the person is open about: of
 /// its factories, and of its groups without one.
 pub(super) fn asked(shared: &Shared, routing: &Routing) -> BTreeSet<String> {

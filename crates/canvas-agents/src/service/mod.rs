@@ -1073,7 +1073,7 @@ impl HostApp for Agents {
                     }
                 }
                 if let Ok(request) = &request
-                    && request.is_service_state()
+                    && request.is_service_state() && !matches!(request, canvas_model::rpc::Request::FactoryRuns { .. })
                 {
                     // On a thread of its own: a delete checks the VM's repositories through its link.
                     let (home, links, client, request) = (self.instance.home.clone(), self.vm_links.clone(), client.clone(), request.clone());
@@ -1454,7 +1454,10 @@ fn rpc_worker(ctx: Ctx, jobs: Receiver<RpcJob>, shared: Arc<Shared>) {
                     log(&instance, &format!("{name} for a client: {path}"));
                 }
                 let note = if let Request::NoteWrite { path, .. } = &request { Some(PathBuf::from(path)) } else { None };
-                let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::backend::handle(&ctx, request)))
+                let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match request {
+                    Request::FactoryRuns { factory, run, offset } => works::run_view(&shared, &factory, run.as_deref(), offset),
+                    other => crate::backend::handle(&ctx, other),
+                }))
                     .unwrap_or_else(|_| Response::Error(format!("the service failed answering {name}")));
                 // The factories know that a file was changed by the owner.
                 if let (Some(path), Response::NoteSaved { rev }) = (&note, &response)

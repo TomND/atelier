@@ -428,6 +428,49 @@ pub fn summary(view: &View) -> String {
     }
 }
 
+/// The same runs as the page, before the summary's length limit.
+pub fn live_runs(view: &View) -> Vec<RunView> {
+    if let (Some(state), Some(facts)) = (&view.keeper, &view.facts) {
+        return Seen { state, facts, clock: view.clock, waits: Vec::new() }.runs();
+    }
+    view.watched.as_ref().map(|s| s.runs.clone()).unwrap_or_default()
+}
+
+/// A request names a run, never a file. Follow only the service's own snapshot.
+pub fn transcript(home: &Path, view: &View, id: &str) -> Result<String, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const BYTES: u64 = 128 * 1024;
+    let gone = "This run is no longer live. Open Live runs again.";
+    let (base, relative) = if let Some(state) = &view.keeper {
+        if !state.runs.get(id).is_some_and(RunRec::active) || id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            return Err(gone.into());
+        }
+        (super::dir(home, &view.reg.key), PathBuf::from("runs").join(id).join(super::spawn::LOG))
+    } else {
+        let status = view.watched.as_ref().ok_or(gone)?;
+        let mut found = status.runs.iter().filter(|r| r.id == id && !id.is_empty());
+        let run = found.next().ok_or(gone)?;
+        if found.next().is_some() || run.transcript.is_empty() {
+            return Err("Give the watched run a unique id and a transcript path relative to its group folder.".into());
+        }
+        (PathBuf::from(&view.reg.folder), PathBuf::from(file::inside(&run.transcript)?))
+    };
+    let failed = |e| format!("Cannot read the transcript yet: {e}. Check the run in Factory Health.");
+    let base = base.canonicalize().map_err(failed)?;
+    let path = base.join(relative).canonicalize().map_err(failed)?;
+    if !path.starts_with(&base) || !path.is_file() {
+        return Err("The transcript must be a file inside the factory folder.".into());
+    }
+    let mut file = std::fs::File::open(path).map_err(failed)?;
+    let start = file.metadata().map_err(failed)?.len().saturating_sub(BYTES);
+    file.seek(SeekFrom::Start(start)).map_err(failed)?;
+    let mut bytes = Vec::new();
+    file.take(BYTES).read_to_end(&mut bytes).map_err(failed)?;
+    if bytes.is_empty() { return Ok("No output yet. Open the run again after its next update.".into()); }
+    let text = super::secrets::redactor(home)?.text(&String::from_utf8_lossy(&bytes));
+    Ok(if start == 0 { text } else { format!("Earlier output omitted (last 128 KiB).\n{text}") })
+}
+
 /// The engine at its last look.
 struct Seen<'a> {
     state: &'a KeeperState,
@@ -558,6 +601,7 @@ impl Seen<'_> {
         let quiet = self.state.active_ms.saturating_sub(run.beat_active_ms);
         RunView {
             id: id.to_owned(),
+            transcript: String::new(),
             title: self.title(id, run),
             stage: self.facts.file.stage(&run.stage).map_or_else(|| run.stage.clone(), |stage| named(&stage.name, &stage.id)),
             agent: if run.agent.is_empty() { run.program.clone() } else { run.agent.clone() },
@@ -567,7 +611,7 @@ impl Seen<'_> {
             node: String::new(),
             todo: run.item.clone().unwrap_or_default(),
             goal: item.and_then(|item| item.goal.clone()).unwrap_or_default(),
-            tries: if run.item.is_some() { if run.active() { tries + 1 } else { tries }.min(255) as u8 } else { 0 },
+            tries: if run.item.is_some() { if run.active() { tries.saturating_add(1) } else { tries }.min(255) as u8 } else { 0 },
             of: if run.item.is_some() { self.facts.file.base.limits.tries.min(255) as u8 } else { 0 },
             error,
         }
@@ -1184,6 +1228,31 @@ mod tests {
         assert_eq!(old.machine, canvas_model::works::MachineView::default());
         assert!(serde_json::to_value(old).unwrap().get("machine").is_none());
         assert!(watched.controls[0].on && watched.health == HealthView::default());
+    }
+
+    #[test]
+    fn live_run_lookup_uses_the_engine_snapshot_and_only_its_own_output() {
+        let (view, ..) = busy();
+        let temp = super::super::testing::Temp::new("run-transcript");
+        let dir = super::super::dir(&temp, &view.reg.key).join("runs").join("r1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("out.log"), "line\n".repeat(100_000) + "latest").unwrap();
+        let runs = live_runs(&view);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].todo, "PNT-1");
+        let text = transcript(&temp, &view, "r1").unwrap();
+        assert!(text.ends_with("latest") && text.len() < 500_000);
+        for bad in ["r2", "../r1", "r1:stream", "r1\\..", ""] {
+            assert!(transcript(&temp, &view, bad).is_err());
+        }
+        let mut watched = view;
+        watched.keeper = None;
+        watched.reg.folder = dir.display().to_string();
+        for path in ["out.log", "../out.log", "C:\\out.log", "out.log:stream"] {
+            let run = RunView { id: "watch".into(), transcript: path.into(), ..Default::default() };
+            watched.watched = Some(std::sync::Arc::new(canvas_model::works::WatchedStatus { runs: vec![run], ..Default::default() }));
+            assert_eq!(transcript(&temp, &watched, "watch").is_ok(), path == "out.log");
+        }
     }
 
     #[test]

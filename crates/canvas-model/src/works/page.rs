@@ -362,6 +362,8 @@ data! {
 
     pub struct RunView {
         pub id: String,
+        /// Watched status only: relative to the group folder, read by the service.
+        pub transcript: String,
         pub title: String,
         pub stage: String,
         pub agent: String,
