@@ -308,6 +308,10 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, log: &Path, doc: &Doc, ui: Res
     eyes.page("five builds, and reviews that wait for the port", |page| (page.runs.is_empty() && page.finished_total >= 5 && page.waits_total == 5).then_some(()))?;
     ensure!(!starts(log)?.iter().any(|run| run["stage"] == "review"), "a review started without the port");
     press(&mut ui, "Give it back", |t| t.contains("Take it for yourself"))?;
+    // A later service timeout dumps the page data but not the visible button.
+    for line in ui.text().lines().filter(|line| line.contains("The test port") || line.contains("[Give it back]") || line.contains("[Take it for yourself]")) {
+        println!("{line}");
+    }
     eyes.page("the free port", |page| page.resources.iter().any(|one| one.id == "test-port" && one.yours_until_ms == 0).then_some(()))?;
 
     // Five results, one question. While it is open, one of them gets a question.

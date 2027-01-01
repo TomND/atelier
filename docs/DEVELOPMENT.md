@@ -746,6 +746,9 @@ generic over the `Ui` trait (`send` bytes, `paste`, `clipboard`, `text`,
   your clipboard text, stops its service at the end, deletes the sandbox on
   success and prints `artifacts kept in <root>` on failure (the GUI's stderr
   in `gui-stderr.log`, the service log in `home\service-selftest<pid>.log`).
+- **Linux CI**: if the local TUI fails, download `local-tui-<runner>` for the
+  last step, first error and any visible test port state and action. The job
+  uploads it before starting loopback and keeps the local test's exit status.
 - **Steps**: `step("what it checks")` prints `  · what it checks`; the
   scenario runs its own steps, then helpers (`view_and_start_steps`,
   `recent_steps`, `group_click_steps`, `report_steps`, `layout_undo_steps`,
