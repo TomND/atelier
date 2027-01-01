@@ -155,13 +155,15 @@ pub fn build(force: bool, target: &Target) -> Result<PathBuf> {
 
     let src = fetch(&root, &pin)?;
     let zig = find_zig(&pin)?;
-    // Seed the same global package cache zig build reads, without editing the checkout.
+    // Zig 0.17 can lose the manifest when reloading a recompressed global cache entry.
+    // --save installs the original package locally; keep its generated manifest out of Ghostty.
+    let seed = ghostty_dir(&root).join("aro-seed");
+    fs::create_dir_all(&seed)?;
+    fs::write(seed.join("build.zig"), "")?;
+    let packages = src.join("zig-pkg");
     let archive = sys_crate(&root).join(ARO_ARCHIVE);
-    let fetched = Command::new(&zig).arg("fetch").arg(&archive).current_dir(&src).output()
-        .with_context(|| format!("cannot run zig fetch {}", archive.display()))?;
-    ensure!(fetched.status.success(), "zig fetch {ARO_ARCHIVE}: {}", String::from_utf8_lossy(&fetched.stderr));
-    let hash = String::from_utf8(fetched.stdout)?;
-    ensure!(hash.trim() == ARO_HASH, "{ARO_ARCHIVE}: expected {ARO_HASH}, got {}", hash.trim());
+    run(Command::new(&zig).args(["fetch", "--save", "--pkg-dir"]).arg(&packages).arg(archive).current_dir(&seed), "zig fetch aro")?;
+    ensure!(packages.join(ARO_HASH).join("build.zig.zon").is_file(), "{ARO_ARCHIVE} did not install {ARO_HASH}");
     // BUILD-INFO.txt is written last, so an interrupted build is never taken as complete.
     // The Windows prefix also holds the other targets' folders: clean only its own files.
     for own in ["lib", "include", "share", "bin", "BUILD-INFO.txt"] {
