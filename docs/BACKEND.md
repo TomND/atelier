@@ -1157,7 +1157,8 @@ a claim, owner-only), dials `wss://`, `ws://` or `tcp://` (through `HTTPS_PROXY`
 guest home, the terminals it holds with their output end and last input applied). The hub serves it only when the
 credential names that sandbox and `Hello` comes first; then only `Sat` and `Heartbeat` (anything else closes it),
 each terminal checked against the sandbox and its generation. The hub answers `SatDown::Welcome` (JSON
-`WelcomeInfo`: each terminal's generation and the output offset the hub has); the satellite replays from there
+`WelcomeInfo`: each terminal's generation and the output offset the hub has) before publishing the link.
+New input follows the buffered input of its terminal on that link. The satellite replays from there
 (`SatUp::Output` with `seq` = byte offset) or, when its 4 MiB ring no longer reaches back, sends `SatUp::Snapshot`
 (a VT repaint of its screen at an exact offset) and what followed. The hub takes output in order (a repeat is
 trimmed, a gap asks `SatDown::Resync`), numbers input per generation (`SatDown::Input`, acknowledged by
