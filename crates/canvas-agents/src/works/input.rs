@@ -1293,6 +1293,20 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_belongs_to_one_active_factory_and_not_to_an_emergency_stop() {
+        let mut state = KeeperState::default();
+        state.runs.insert("r1".into(), RunRec { role: Role::Maker, phase: Phase::Running, item: Some("A".into()), ..Default::default() });
+        let facts = Facts { approved: true, items: vec![WorkItem { goal: Some("G".into()), ..item("A") }], ..Default::default() };
+        let views = [view(state.clone(), facts.clone())];
+        let worker = super::super::chat::worker;
+        assert_eq!(worker(&views, "c1", "k", "r1").unwrap().1, "G");
+        assert!(worker(&views, "c1", "other", "r1").is_none());
+        assert!(worker(&views, "other", "k", "r1").is_none());
+        state.emergency = true;
+        assert!(worker(&[view(state, facts)], "c1", "k", "r1").is_none());
+    }
+
+    #[test]
     fn chat_has_one_roster_identity_but_only_the_owner_chat_shows_its_output() {
         let mut facts = Facts { file: spec(), approved: true, ..Default::default() };
         facts.file.base.name = "Studio".into();

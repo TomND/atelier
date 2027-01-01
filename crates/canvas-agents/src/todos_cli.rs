@@ -372,7 +372,10 @@ fn place(home: &Path, caller: &Caller) -> Result<Place> {
     }
     let book = try_load(home, &routing.canvas).map_err(|e| anyhow::anyhow!(e))?;
     let wide = routing.passive_by_session(&caller.session).is_some_and(|p| p.canvas_wide);
-    let group = (!caller.session.is_empty() && !wide).then(|| routing.group_of(&caller.session)).flatten();
+    let group = (!caller.session.is_empty() && !wide).then(|| routing.group_of(&caller.session)).flatten().or_else(|| {
+        let key = canvas_common::env::var(canvas_model::works::ENV_WORKS).ok()?;
+        crate::works::connected(home).ok()?.into_iter().find(|reg| reg.key == key && reg.canvas == routing.canvas).map(|reg| reg.group)
+    });
     Ok(Place { canvas: routing.canvas.clone(), book, group, wide, routing, left: BTreeSet::new() })
 }
 
@@ -969,6 +972,9 @@ fn send(home: &Path, caller: &Caller, as_me: bool, op: TodoOp, json: bool, pendi
     let mut data = serde_json::to_value(&op)?;
     let folder = std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default();
     data["via"] = json!({ "as_me": as_me, "cwd": folder, "terminal": std::io::IsTerminal::is_terminal(&std::io::stdin()) });
+    if !caller.session.is_empty() && !caller.session.starts_with("chat-") && let Ok(key) = canvas_common::env::var(canvas_model::works::ENV_WORKS) {
+        data["via"]["factory"] = key.into();
+    }
     if caller.session.is_empty() && !caller.bot.is_empty() {
         data["bot"] = caller.bot.clone().into();
     }
