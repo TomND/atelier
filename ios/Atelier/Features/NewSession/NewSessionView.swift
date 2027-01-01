@@ -86,7 +86,12 @@ struct NewSessionView: View {
                                 Spacer()
                                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                             }
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
                         }
+                        // Handle the tap in the button, not the Form's delayed row
+                        // selection: dismissing the keyboard can move that row.
+                        .buttonStyle(.borderless)
                         .accessibilityIdentifier("browse")
                         if let recent = overview?.recentFolders, !recent.isEmpty {
                             Menu("Recent folders") {
