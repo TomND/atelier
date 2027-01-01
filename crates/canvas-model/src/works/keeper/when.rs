@@ -5,7 +5,7 @@
 use super::{Clock, DAY, MIN};
 
 const DAY_MIN: i64 = 24 * 60;
-/// How far back [`Cron::due`] looks: a leap day is at most this far.
+/// Search budget in days, skipping a missing leap-year cycle.
 const MAX_DAYS: i64 = 4 * 366;
 
 /// (year, month, day) of a day number since 1970 (Howard Hinnant's civil_from_days).
@@ -68,7 +68,7 @@ fn field(text: &str, low: u32, high: u32, what: &str) -> Result<u64, String> {
     let mut bits = 0u64;
     for part in text.split(',') {
         let (range, step) = match part.split_once('/') {
-            Some((range, step)) => (range, step.parse::<u32>().ok().filter(|s| *s > 0 && *s <= high).ok_or_else(wrong)?),
+            Some((range, step)) => (range, step.parse::<u32>().ok().filter(|s| step.bytes().all(|b| b.is_ascii_digit()) && *s > 0 && *s <= high).ok_or_else(wrong)?),
             None => (part, 1),
         };
         let (from, to) = match range.split_once('-') {
@@ -109,10 +109,28 @@ impl Cron {
         self.months >> month & 1 == 1 && if self.either_day { date || weekday } else { date && weekday }
     }
 
+    /// A February 29 schedule can have eight years between runs. Jump across
+    /// the missing leap day of 2100 (and other non-leap centuries).
+    fn matching_days(&self, today: i64, direction: i64) -> impl Iterator<Item = i64> + '_ {
+        let leap_only = self.months == 1 << 2 && self.days == 1 << 29 && !self.either_day;
+        let mut day = today;
+        (0..=MAX_DAYS).map(move |_| {
+            let current = day;
+            day += direction;
+            if leap_only {
+                let (year, month, date) = civil(current);
+                if year % 100 == 0 && year % 400 != 0 && (month, date) == (2, 28) {
+                    day = current + direction * (4 * 365);
+                }
+            }
+            current
+        }).filter(|d| self.on_day(*d))
+    }
+
     /// The newest planned minute that is not after `minute`.
     fn before(&self, minute: i64) -> Option<i64> {
         let today = minute.div_euclid(DAY_MIN);
-        for day in (today - MAX_DAYS..=today).rev().filter(|d| self.on_day(*d)) {
+        for day in self.matching_days(today, -1) {
             let end = if day == today { minute.rem_euclid(DAY_MIN) } else { DAY_MIN - 1 };
             let time = (0..=end / 60).rev().filter(|h| self.hours >> h & 1 == 1).find_map(|h| {
                 let last = if h == end / 60 { end % 60 } else { 59 };
@@ -139,8 +157,8 @@ impl Cron {
     pub fn next_ms(&self, clock: &Clock) -> Option<u64> {
         let now = local_minute(clock);
         let today = now.div_euclid(DAY_MIN);
-        let minute = (today..=today + MAX_DAYS).filter(|d| self.on_day(*d)).find_map(|day| (0..DAY_MIN).map(|m| day * DAY_MIN + m).find(|m| *m > now && self.hours >> (m.rem_euclid(DAY_MIN) / 60) & 1 == 1 && self.minutes >> (m.rem_euclid(60)) & 1 == 1))?;
-        u64::try_from((minute - i64::from(clock.offset_min)) * MIN as i64).ok()
+        let minute = self.matching_days(today, 1).find_map(|day| (0..DAY_MIN).map(|m| day * DAY_MIN + m).find(|m| *m > now && self.hours >> (m.rem_euclid(DAY_MIN) / 60) & 1 == 1 && self.minutes >> (m.rem_euclid(60)) & 1 == 1))?;
+        u64::try_from((minute - i64::from(clock.offset_min)).checked_mul(MIN as i64)?).ok()
     }
 }
 
@@ -151,7 +169,7 @@ pub fn every_due(last_ms: Option<u64>, every_ms: u64, clock: &Clock) -> Option<u
         None => Some(now),
         // A last run far in the future comes from a wrong clock.
         Some(last) if last > now.saturating_add(every_ms) => Some(now),
-        Some(last) => (now >= last.saturating_add(every_ms)).then_some(now),
+        Some(last) => (now >= last.checked_add(every_ms)?).then_some(now),
     }
 }
 
@@ -166,6 +184,20 @@ mod tests {
 
     fn at(text: &str, offset_min: i32) -> Clock {
         Clock { wall_ms: (parse_local(text).unwrap() - i64::from(offset_min) * MIN as i64) as u64, mono_ms: 0, offset_min }
+    }
+
+    #[test]
+    fn leap_day_across_a_non_leap_century_and_clock_extremes() {
+        let leap = Cron::parse("0 7 29 2 *").unwrap();
+        let previous = at("2096-02-29T07:00", 0);
+        let next = at("2104-02-29T07:00", 0);
+        assert_eq!(leap.next_ms(&previous), Some(next.wall_ms));
+        assert_eq!(leap.due(None, &at("2103-02-28T07:00", 0)).as_deref(), Some("2096-02-29T07:00"));
+        assert!(Cron::parse("*/+2 * * * *").is_err());
+        let edge = Clock { wall_ms: u64::MAX, offset_min: 60, ..Default::default() };
+        assert!(edge.local_ms() > 0);
+        assert_eq!(leap.next_ms(&edge), None);
+        assert_eq!(every_due(Some(u64::MAX), MIN, &edge), None);
     }
 
     #[test]

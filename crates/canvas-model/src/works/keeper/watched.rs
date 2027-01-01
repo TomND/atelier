@@ -29,7 +29,7 @@ pub fn read(text: &str) -> Result<WatchedStatus, String> {
         _ => None,
     }
     .ok_or("the status file has no time (`at`)")?;
-    let mut more = file.get("more").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let mut more = u32::try_from(file.get("more").and_then(Value::as_u64).unwrap_or(0)).unwrap_or(u32::MAX);
     let mut text = |key: &str| match file.remove(key) {
         Some(Value::String(text)) => cut(&text, 300),
         _ => String::new(),
@@ -91,7 +91,7 @@ pub fn view(last: Option<&WatchedStatus>, problem: Option<&str>, now_ms: u64) ->
         return WatchedView { state: RunState::Unknown, headline: problem.unwrap_or("No status yet").to_owned(), age_ms: None };
     };
     let age_ms = Some(now_ms.saturating_sub(last.at_ms));
-    if last.at_ms > now_ms + AHEAD_MS {
+    if last.at_ms > now_ms.saturating_add(AHEAD_MS) {
         return WatchedView { state: RunState::Unknown, headline: "The clocks differ".into(), age_ms };
     }
     if age_ms.is_some_and(|age| age > OLD_MS) {
@@ -146,6 +146,13 @@ mod tests {
             more: 4,
             ..status(NOW)
         }
+    }
+
+    #[test]
+    fn a_large_status_count_does_not_wrap_to_zero() {
+        let status = read(r#"{"at":1,"more":4294967296}"#).unwrap();
+        assert_eq!(status.more, u32::MAX);
+        assert_eq!(view(Some(&status), None, u64::MAX).state, RunState::Unknown);
     }
 
     #[test]
