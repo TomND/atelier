@@ -14,6 +14,7 @@ pub mod cli;
 pub mod commands;
 pub mod engine;
 pub mod fault;
+pub mod feedback;
 pub mod helpers;
 pub mod host;
 pub mod input;

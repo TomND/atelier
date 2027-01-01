@@ -777,6 +777,13 @@ shows the same read state.
 
 ## Factories on the wire
 
+`<home>/works/<key>/feedback.json` is a separate versioned factory store.
+Older builds ignore it. Each thread refers to one item, with report passages
+measured in Unicode characters from zero in the displayed edition. Lead replies
+must match the thread revision. A new owner reply reopens the thread. Agent
+loops read the newest five owner notes across this store and **Tell it**;
+the service derives these at prompt time so saving feedback takes one write.
+
 `FactoryPage.chat` is optional JSON. Only when the service advertises an
 approved agent does the client offer `TellKind::Chat`. Nameless connections
 get no chat history. The factory's `asks.json` keeps turns and the provider
