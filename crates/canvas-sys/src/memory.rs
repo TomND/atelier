@@ -70,16 +70,26 @@ pub fn give_back() {
     }
 }
 
-/// Bytes that this program holds now, and bytes that it freed and the C library
-/// (glibc) keeps for later. `None` elsewhere.
+/// Allocated bytes and the rest of the default heap's commit on Windows;
+/// bytes in use and free bytes (possibly returned to the OS) on glibc.
 pub fn heap() -> Option<(u64, u64)> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Memory::{GetProcessHeap, HEAP_SUMMARY, HeapSummary};
+        let mut info = HEAP_SUMMARY { cb: std::mem::size_of::<HEAP_SUMMARY>() as u32, ..Default::default() };
+        // SAFETY: the process owns its default heap and the sized output buffer is writable.
+        if unsafe { HeapSummary(GetProcessHeap(), 0, &mut info) } == 0 {
+            return None;
+        }
+        Some((info.cbAllocated as u64, info.cbCommitted.checked_sub(info.cbAllocated)? as u64))
+    }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         // SAFETY: no preconditions; it returns plain numbers.
         let info = unsafe { libc::mallinfo2() };
         Some((info.uordblks as u64 + info.hblkhd as u64, info.fordblks as u64))
     }
-    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    #[cfg(not(any(windows, all(target_os = "linux", target_env = "gnu"))))]
     None
 }
 
@@ -297,11 +307,17 @@ mod tests {
         if cfg!(target_os = "macos") {
             assert_eq!(super::commit_free(), None);
         }
-        if let Some((before, _)) = super::heap() {
+        let heap = super::heap();
+        #[cfg(windows)]
+        assert!(heap.is_some(), "the default heap must report its usage");
+        if let Some((before, _)) = heap {
             let block = std::hint::black_box(vec![1u8; 64 << 20]);
             // Other tests free their own small blocks meanwhile.
-            assert!(super::heap().unwrap().0 > before + (32 << 20));
+            let during = super::heap().unwrap().0;
+            assert!(during > before + (32 << 20));
             drop(block);
+            #[cfg(windows)]
+            assert!(super::heap().unwrap().0 + (32 << 20) < during);
         }
         let mut back = super::GiveBack::default();
         if cfg!(any(windows, all(target_os = "linux", target_env = "gnu"))) {

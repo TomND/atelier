@@ -203,7 +203,11 @@ three example factories. `ci.yml` runs the first day of the 30- and 45-day tests
 (`LONG_DAYS=1`), `long.yml` all days each night: `thirty_days` has a kill and a
 damaged file each day, a sleep of three days and a full disk;
 `forty_five_days_in_one_process` (Windows and Linux) has none of these and looks
-at the memory: each day prints what holds it. Both the daily minimum and the end-of-day sample may on average be at
+at the memory: each day prints what holds it. On Windows the last factory tick
+reports process private bytes alongside the default heap's allocated bytes and
+remaining commit (`HeapSummary`, including heap overhead). The tick can precede
+the end-of-day sample: compare the three tick figures with one another.
+Both the daily minimum and the end-of-day sample may on average be at
 most 3 MB higher in the last ten days than in the ten before (on Linux it runs two times, because what glibc keeps differs from run to
 run). The limits are for the end of a day; the peak beside it shows bursts. Each day also prints the runs of each merge
 beside the yeses of the person, and is red when one yes had two runs, or a whole run was repeated.
