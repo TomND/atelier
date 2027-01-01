@@ -57,7 +57,7 @@ data! {
         /// The factory's word for a round.
         pub round_label: String,
         pub layout: super::layout::Layout,
-        pub chat: ChatView,
+        pub chat: OverviewChat,
         /// The group's folder on the service's machine.
         pub folder: String,
         pub state: RunState,
@@ -313,7 +313,7 @@ data! {
         pub log: String,
     }
 
-    pub struct ChatView {
+    pub struct OverviewChat {
         pub agent: String,
         pub turns: Vec<ChatTurn>,
         pub state: String,

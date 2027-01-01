@@ -1,7 +1,7 @@
 //! Overview conversation: the Keeper owns starts, the page only follows output.
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use canvas_model::works::ChatView;
+use canvas_model::works::OverviewChat;
 use canvas_model::works::keeper::planner::PlanWhy;
 use canvas_model::works::keeper::state::Phase;
 use super::{dir, host::View, spawn};
@@ -76,12 +76,12 @@ pub(super) fn output(run: &Path, program: &str) -> Stream {
     parse(program, &read(&run.join(spawn::LOG), 1 << 20, false))
 }
 
-pub(crate) fn view(home: &Path, view: &View) -> ChatView {
-    let (Some(facts), Some(state)) = (&view.facts, &view.keeper) else { return ChatView::default() };
+pub(crate) fn view(home: &Path, view: &View) -> OverviewChat {
+    let (Some(facts), Some(state)) = (&view.facts, &view.keeper) else { return OverviewChat::default() };
     let agent = &facts.file.base.chat;
-    if !facts.approved || !facts.file.base.agents.contains_key(agent) { return ChatView::default(); }
+    if !facts.approved || !facts.file.base.agents.contains_key(agent) { return OverviewChat::default(); }
     let turns = &facts.asks.chat;
-    let mut chat = ChatView { agent: agent.clone(), turns: turns[turns.len().saturating_sub(20)..].to_vec(), ..Default::default() };
+    let mut chat = OverviewChat { agent: agent.clone(), turns: turns[turns.len().saturating_sub(20)..].to_vec(), state: "○ Ready".into(), ..Default::default() };
     for t in &mut chat.turns { t.request.clear(); }
     let Some(last) = turns.last() else { return chat };
     if !last.answer.is_empty() {

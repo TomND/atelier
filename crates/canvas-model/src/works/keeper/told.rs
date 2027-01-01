@@ -296,7 +296,7 @@ mod tests {
         let run = s.start();
         assert_eq!(run.whys, [PlanWhy::Question(id)]);
         s.end(&run.id, Outcome::Crashed("offline".into()), None);
-        s.wait(2 * SECOND);
+        s.tick();
         assert!(s.facts.asks.chat[0].answer.contains("offline"));
         assert!(s.facts.items.is_empty() && s.facts.asks.told[0].due());
     }
