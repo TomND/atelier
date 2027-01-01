@@ -1084,6 +1084,23 @@ fn each_waiting_line_has_a_reason() {
 }
 
 #[test]
+fn working_view_uses_the_canvas_state_and_transcript_for_a_boxless_worker() {
+    let mut page = demo::paint_app();
+    page.runs[0].state = Some(RunState::Held);
+    page.runs[0].transcript = "runs/run-1/out.log".into();
+    let factory = page.id.clone();
+    let (mut app, sent) = shown(vec![page]);
+    let line = overview::run_line(&app, &data::current(&app).unwrap().runs[0], false);
+    assert_eq!(line.glyph, RunState::Held.glyph());
+    run(&mut app, line.open.unwrap());
+    let Some(Modal::Viewer(viewer)) = app.modals.last() else { panic!("expected the canvas viewer") };
+    let request = viewer.factory_request.as_ref().unwrap();
+    assert_eq!(request.factory, factory);
+    assert_eq!(request.run.as_deref(), Some("run-1"));
+    assert!(!sent.try_iter().any(|m| matches!(m, ClientMsg::Launch { .. } | ClientMsg::Bus { .. })));
+}
+
+#[test]
 fn view_opens_the_run_and_starts_nothing() {
     let mut page = demo::paint_app();
     page.runs[0].node = "s".into();

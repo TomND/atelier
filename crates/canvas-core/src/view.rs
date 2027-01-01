@@ -333,6 +333,7 @@ pub struct CanvasModel {
     /// What the tiles and frames of groups say (none when near), over their
     /// group's area and under the boxes.
     pub cards: Vec<crate::group_cards::GroupCard>,
+    pub live_runs: Vec<crate::group_cards::LiveRow>,
     pub edges: Vec<EdgeModel>,
     /// Selected boxes last (drawn on top).
     pub boxes: Vec<BoxModel>,
@@ -616,6 +617,9 @@ impl CanvasModel {
             let badge = if card.badge.is_empty() { String::new() } else { format!(" badge={:?}", card.badge_text()) };
             out.push(format!("card {} {:?} rect={}{badge}", card.group, card.kind, wrect(card.rect)));
             out.extend(card.rows.iter().map(|r| format!("  row {:?} action={:?}", r.text(), r.action)));
+        }
+        for row in &self.live_runs {
+            out.push(format!("live {},{} {:?} action={:?}", row.rect.x, row.rect.y, row.text, row.action));
         }
         for b in &self.boxes {
             out.push(format!("box {} {:?} rect={} prefix={:?} name={:?}", b.id, b.kind, wrect(b.rect), b.prefix, b.name));

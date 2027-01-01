@@ -299,7 +299,7 @@ impl Core<'_> {
         // An answer can disappear through retention or a lost file. Do not
         // keep sending an unprovable yes to a runner that must refuse it.
         for (id, rec) in &mut self.s.items {
-            if rec.yes.as_deref().is_some_and(super::lanes::is_act)
+            if rec.yes.is_some()
                 && !self.s.runs.values().any(|run| run.active() && run.item.as_ref() == Some(id))
                 && !facts.asks.permits_start(id, &rec.yes_id)
                 && rec.yes_id.rsplit_once('@').is_none_or(|(key, rev)| facts.asks.keepers(key).is_none_or(|ask| ask.rev.to_string() == rev))

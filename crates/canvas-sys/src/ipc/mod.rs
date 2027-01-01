@@ -32,13 +32,7 @@ pub use canvas_common::pipe::{Pipe, PipeCloser, PipeReader, PipeServer, PipeWrit
 /// serves, is free. For "never two services" checks, where a connection that
 /// fails for a moment must not count as no server.
 #[cfg(windows)]
-pub fn is_served(name: &str) -> bool {
-    match connect(name, std::time::Duration::from_millis(500)) {
-        Ok(_) => true,
-        // ERROR_FILE_NOT_FOUND (2), ERROR_PATH_NOT_FOUND (3): no such pipe.
-        Err(error) => !matches!(error.raw_os_error(), Some(2 | 3)),
-    }
-}
+pub use canvas_common::pipe::is_there as is_served;
 
 #[cfg(unix)]
 mod unix;
@@ -47,3 +41,20 @@ pub use unix::*;
 /// Whether a server has the endpoint, without a connection to it.
 #[cfg(unix)]
 pub use unix::is_served as is_there;
+
+#[cfg(all(test, windows))]
+#[test]
+fn service_probes_leave_the_first_pipe_available_to_the_real_client() {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+    let name = local_name(&format!("atelier-probe-{}", std::process::id()));
+    let mut server = PipeServer::bind(&name).unwrap();
+    for _ in 0..3 { assert!(is_served(&name)); }
+    let (_reader, mut writer, _closer) = connect(&name, Duration::ZERO).expect("probe consumed the pending pipe").split().unwrap();
+    assert!(is_served(&name), "a busy pipe still belongs to the service");
+    let (mut reader, _writer, _closer) = server.accept().unwrap().split().unwrap();
+    writer.write_all(b"ok").unwrap();
+    let mut got = [0; 2];
+    reader.read_exact(&mut got).unwrap();
+    assert_eq!(&got, b"ok");
+}

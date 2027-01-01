@@ -278,7 +278,7 @@ pub(super) fn rows(sb: &Sandbox, rows: &mut Vec<Row>) {
     check_kind(rows, "V7", "The canvas's levels: a factory is a frame from the middle and a tile from far, near shows its boxes; L locks what shows; a double-click goes into a tile; nothing starts", "canvas_levels", gui_only("the TUI draws the same rows (snapshot and unit tests)"), || {
         gui.canvas_focus()?;
         gui.key("Esc", &[])?;
-        let run = json!({ "id": "r1", "title": "Cache the fonts", "goal": "G-1", "since_ms": 1 });
+        let run = json!({ "id": "r1", "title": "Cache the fonts", "goal": "G-1", "since_ms": 1, "todo": "P-12", "stage": "Review", "agent": "checker" });
         let factory = json!({ "id": "f", "group": "g-visual", "name": "Visual group", "source": "engine", "needs_total": 2, "goals": [{ "id": "G-1", "title": "Faster start" }], "runs": [run], "runs_total": 1, "finished_total": 38 });
         let answer = gui.req(json!({ "cmd": "works", "page": { "sent_ms": 60_000, "factories": [factory] } }))?;
         anyhow::ensure!(answer["ok"] == true, "the page: {answer}");
@@ -307,7 +307,12 @@ pub(super) fn rows(sb: &Sandbox, rows: &mut Vec<Row>) {
         const INSIDE: [&str; 8] = ["Fresh one", "Unused 5 days", "Unused 20 days", "Unused 90 days", "Parent", "Child A", "Child B", "Watcher"];
         let middle = gui.wait_tree("the frame stands for the group's boxes", 5, |t| INSIDE.iter().all(|name| named(&boxes(t), name).is_none()))?;
         let rows = texts(&middle);
-        anyhow::ensure!(middle["canvas"]["cards"][0]["kind"] == "Frame" && rows.contains("Cache the fonts") && rows.contains("38 finished"), "the frame:\n{rows}");
+        anyhow::ensure!(middle["canvas"]["cards"][0]["kind"] == "Frame" && rows.contains("Faster start") && rows.contains("38 finished"), "the frame:\n{rows}");
+        let live = &middle["canvas"]["live_runs"][0];
+        anyhow::ensure!(live["text"].as_str().is_some_and(|s| s.contains("P-12") && s.contains("Review") && s.contains("Cache the fonts")), "live worker: {live}");
+        gui.click((live["x"].as_f64().context("worker x")? + 0.5, live["y"].as_f64().context("worker y")? + 0.5), &[])?;
+        gui.wait("run transcript viewer", 5, |t| t.contains("Transcript") && t.contains("r1"))?;
+        gui.key("Esc", &[])?;
         let _ = gui.png(0, "visual-factory-middle");
         // Locked, the level stays while the zoom changes.
         gui.send("l")?;

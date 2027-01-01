@@ -616,6 +616,10 @@ pub fn draw_canvas(app: &mut App, buf: &mut Buffer, area: Rect) {
     // (a box, deck or effect drawn after its box may cover it).
     badge_hits.retain(|(r, _)| (r.x..r.right()).any(|x| buf.cell((x, r.y)).is_some_and(|c| matches!(c.symbol(), "☑" | "⋯" | "◇"))));
     app.layout.hits.extend(badge_hits);
+    for row in app.live_rows(&cards, area) {
+        row.draw(buf, clip);
+        app.layout.hits.push(row.hit());
+    }
 
     if let Some(Drag::Rubber { start, now, .. }) = &app.drag {
         let (x0, y0) = (start.0.min(now.0) as i32, start.1.min(now.1) as i32);
@@ -865,6 +869,7 @@ pub fn canvas_model(app: &mut App, area: Rect) -> CanvasModel {
         scale,
         grid: !(matches!(app.drag, Some(Drag::Pan { moved: true, .. })) || app.pan_quiet_until.is_some() || app.glide.is_some()),
         groups: Vec::new(),
+        live_runs: app.live_rows(&cards, area),
         cards,
         edges: Vec::new(),
         boxes: Vec::new(),
@@ -1081,6 +1086,7 @@ pub fn canvas_model(app: &mut App, area: Rect) -> CanvasModel {
     }
     model.effects = effects;
     app.layout.hits.extend(chip_hits);
+    app.layout.hits.extend(model.live_runs.iter().map(crate::group_cards::LiveRow::hit));
     app.levels.places = None;
     model
 }
@@ -1189,6 +1195,9 @@ pub fn paint_model(model: &CanvasModel, buf: &mut Buffer) {
     {
         let (x, y, w, h) = screen_box(rect);
         outline(buf, x - 1, y - 1, w + 2, h + 2, if heavy { &HEAVY } else { &LIGHT }, crate::paint::bold(ACCENT), clip);
+    }
+    for row in &model.live_runs {
+        row.draw(buf, clip);
     }
     if let Some((x0, y0, x1, y1)) = model.rubber {
         let (x0, y0, x1, y1) = (x0.floor() as i32, y0.floor() as i32, x1.floor() as i32, y1.floor() as i32);

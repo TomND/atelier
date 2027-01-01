@@ -21,19 +21,6 @@ env:
   ZIG_SHA256_MACOS: "b607e9b9234790a008116ae5bdb71c6243b84b9fb42a53a9e70fde41c06c536a"
 
 jobs:
-  page-proof:
-    if: github.ref == 'refs/heads/factory-oc-page' && contains(github.event.head_commit.message, '[faults]') && contains(github.event.head_commit.message, '[pictures]')
-    permissions:
-      contents: read
-      actions: read
-    strategy:
-      fail-fast: false
-      matrix:
-        check: [faults, pictures]
-    uses: ./.github/workflows/long.yml
-    with:
-      what: ${{ matrix.check }}
-
   # Builds the pinned libghostty-vt once per pin; the library is cached by the
   # checksum file that holds the Ghostty commit and Zig version.
   ghostty:

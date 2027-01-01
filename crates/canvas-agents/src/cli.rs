@@ -248,7 +248,7 @@ fn canvas_events(routing: &Routing, me: &str) -> Result<()> {
 pub fn write_plugin(home: &Path) -> Result<std::path::PathBuf> {
     let dir = home.join("plugin");
     let files: [(&str, &str); 10] = [
-        ("plugin.json", r#"{ "name": "atelier", "description": "Atelier events, messages, passive sessions, reports, pull request coordination, review follow-ups, todos, the notebook and factories.", "version": "1.6.0", "skills": "./skills/" }"#),
+        ("plugin.json", r#"{ "name": "atelier", "description": "Atelier events, messages, passive sessions, reports, pull request coordination, review follow-ups, todos, the notebook and factories.", "version": "1.6.1", "skills": "./skills/" }"#),
         (".claude-plugin/plugin.json", CLAUDE_PLUGIN),
         ("skills/canvas-events/SKILL.md", EVENTS_SKILL),
         ("skills/canvas-passive/SKILL.md", PASSIVE_SKILL),
@@ -372,7 +372,7 @@ pub fn install_alias(dir: &Path, target: &Path) {
 const CLAUDE_PLUGIN: &str = r#"{
   "name": "atelier",
   "description": "Atelier events, messages, passive sessions, reports, pull request coordination, review follow-ups, todos, the notebook and factories.",
-  "version": "1.6.0"
+  "version": "1.6.1"
 }
 "#;
 
@@ -458,7 +458,7 @@ update your memory, then report.
   `atelier report publish --message \"<one line>\" --kind queued|delivered|failed --pr <url>`
   (the canvas-reports skill has the details). A non-zero exit means it was refused: fix and retry.
 - Todos: `atelier todo prime` shows the todo boards of your group; propose work you find with
-  `atelier todo propose` and never close todos yourself (the canvas-todos skill).
+  `atelier todo propose`, add agreed work with `atelier todo add` and close steps with proof (the canvas-todos skill).
 
 A canvas-wide agent (the prompt starts with \"[Atelier · canvas-wide agent\")
 watches every group of its canvas: its triggers carry the sending session's id
@@ -744,6 +744,10 @@ mod tests {
         assert_eq!(claude["name"], "atelier");
         let copilot: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(plugin.join("plugin.json")).unwrap()).unwrap();
         assert_eq!(copilot["skills"], "./skills/");
+        assert_eq!(copilot["version"], "1.6.1");
+        assert_eq!(claude["version"], copilot["version"]);
+        assert!(crate::todos_cli::SKILL.contains("todo rename ID TITLE"));
+        assert!(crate::works_skill::SKILL.contains("--factory KEY"));
         let _ = std::fs::remove_dir_all(home);
     }
 

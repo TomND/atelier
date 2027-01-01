@@ -603,15 +603,37 @@ impl Host {
         Ok(told.into())
     }
 
+    /// Use the same last good file as the page. Keep the registered group name as an alias.
+    fn factory_name(&self, reg: &Registration, one: &One) -> String {
+        let name = match one {
+            One::Runs(open) => open.factory.facts().map(|f| f.file.base.name.clone()),
+            One::Watches(watching) => watching.file.as_ref().map(|f| f.base.name.clone()),
+            One::Held { .. } => None,
+        };
+        name.filter(|n| !n.trim().is_empty()).or_else(|| super::named_file(&self.home, reg).ok().map(|file| file.base.name)).unwrap_or_else(|| reg.name.clone())
+    }
+
     /// The factory that a request names by key or name, or that of its group.
     fn named(&self, data: &Value, canvas: &str, group: &str) -> Result<String, String> {
         let wanted = data["factory"].as_str().unwrap_or_default().trim();
-        let fits = |reg: &Registration| if wanted.is_empty() { group.is_empty() || reg.canvas == canvas && reg.group == group } else { reg.key == wanted || reg.name.eq_ignore_ascii_case(wanted) };
-        let found: Vec<&String> = self.factories.iter().filter(|(_, (reg, _))| fits(reg)).map(|(key, _)| key).collect();
+        if self.factories.contains_key(wanted) {
+            return Ok(wanted.to_owned());
+        }
+        let hand = data["handover"]["factory"].as_str().unwrap_or_default().trim();
+        let fits = |reg: &Registration, one: &One| {
+            if !wanted.is_empty() {
+                reg.name.eq_ignore_ascii_case(wanted) || self.factory_name(reg, one).eq_ignore_ascii_case(wanted)
+            } else if !hand.is_empty() {
+                reg.canvas == canvas && self.factory_name(reg, one).eq_ignore_ascii_case(hand)
+            } else {
+                group.is_empty() || reg.canvas == canvas && reg.group == group
+            }
+        };
+        let found: Vec<&String> = self.factories.iter().filter(|(_, (reg, one))| fits(reg, one)).map(|(key, _)| key).collect();
         match found[..] {
             [one] => Ok(one.clone()),
-            [] => Err("there is no such factory".into()),
-            _ => Err(format!("name one factory: {}", found.iter().map(|key| key.as_str()).collect::<Vec<_>>().join(", "))),
+            [] => Err("no matching factory: run `atelier factory status` and use --factory KEY".into()),
+            _ => Err(format!("choose one with --factory KEY: {}", found.iter().map(|key| key.as_str()).collect::<Vec<_>>().join(", "))),
         }
     }
 
@@ -749,7 +771,14 @@ impl Host {
             return no(format!("this version does not know the ask operation {verb:?}"));
         }
         // A run of a factory is no session of the canvas: it names its factory.
-        let of = self.named(data, canvas, group).ok().filter(|_| data["factory"].is_string()).and_then(|key| self.factories.get(&key)).map(|(reg, _)| (reg.canvas.clone(), reg.group.clone()));
+        let of = if data["factory"].as_str().is_some_and(|name| !name.trim().is_empty()) {
+            let key = match self.named(data, canvas, group) {
+                Ok(key) => key,
+                Err(why) => return no(why),
+            };
+            let (reg, _) = &self.factories[&key];
+            Some((reg.canvas.clone(), reg.group.clone()))
+        } else { None };
         let (canvas, group) = of.as_ref().map_or((canvas, group), |(canvas, group)| (canvas.as_str(), group.as_str()));
         if canvas.is_empty() || group.is_empty() {
             return no("an ask needs a group of the canvas");
@@ -812,10 +841,20 @@ impl Host {
             return no(why.clone());
         }
         let wanted = data["factory"].as_str().unwrap_or_default().trim();
-        let views: Vec<View> = self.views().into_iter().filter(|view| wanted.is_empty() || view.reg.key == wanted || view.reg.name.eq_ignore_ascii_case(wanted)).collect();
+        let mut views = self.views();
+        views.retain_mut(|view| {
+            let alias = view.reg.name.eq_ignore_ascii_case(wanted);
+            if let Some((reg, one)) = self.factories.get(&view.reg.key) {
+                view.reg.name = self.factory_name(reg, one);
+            }
+            wanted.is_empty() || view.reg.key == wanted || alias || view.reg.name.eq_ignore_ascii_case(wanted)
+        });
         if metrics {
             let message = super::metrics::of_views(&views);
             return Reply { ok: true, message, data: None };
+        }
+        if !wanted.is_empty() && views.is_empty() {
+            return no("no matching factory: run `atelier factory status` without --factory to list the keys");
         }
         let approvals: Vec<FileApproval> = views.iter().map(|view| approval_of(&self.home, &view.reg)).collect();
         let lines: Vec<String> = views.iter().zip(&approvals).map(|(view, file)| [vec![format!("{} ({}): {}", view.reg.name, view.reg.key, super::input::summary(view))], file.words(&view.clock).map(|line| format!("  {line}")).into_iter().collect(), view.health.iter().map(|line| format!("  {line}")).collect()].concat().join("\n")).collect();
@@ -825,7 +864,13 @@ impl Host {
 
     /// Everything for people, whole: a list that cannot be read is no empty list.
     pub fn all(&self) -> Factories {
-        Factories { list: self.views(), unread: self.unlisted.as_ref().map(|(why, _)| why.clone()).unwrap_or_default() }
+        let mut list = self.views();
+        for view in &mut list {
+            if view.facts.is_none() && view.file.is_none() && let Some((reg, one)) = self.factories.get(&view.reg.key) {
+                view.reg.name = self.factory_name(reg, one);
+            }
+        }
+        Factories { list, unread: self.unlisted.as_ref().map(|(why, _)| why.clone()).unwrap_or_default() }
     }
 
     /// Each factory as it is now.
@@ -1063,7 +1108,11 @@ fn step(home: &Path, exe: &Path, reg: &Registration, open: &mut Open, clock: &Cl
     }
     let (state, summary) = words(open.factory.state(), &open.tick);
     let word = serde_json::to_value(state).ok().and_then(|word| word.as_str().map(str::to_owned)).unwrap_or_default();
-    if let Err(e) = open.status.write(&WatchedStatus { state: word, summary, ..WatchedStatus::default() }, clock.wall_ms) {
+    let mut status = WatchedStatus { state: word, summary, ..WatchedStatus::default() };
+    if let Some(facts) = open.factory.facts() {
+        super::input::fill_status(&mut status, open.factory.state(), &facts, *clock);
+    }
+    if let Err(e) = open.status.write(&status, clock.wall_ms) {
         open.tick.health.push(format!("The status file cannot be written: {e}"));
     }
     help(home, exe, reg, open);
@@ -1717,6 +1766,9 @@ mod tests {
         let show = json!({"op":"show", "id":id});
         let rev = send(&mut first, show.clone()).data.unwrap()["rev"].as_u64().unwrap();
         let answer = |request: &str, rev: u64| json!({"op":"answer", "request":request, "id":id, "rev":rev, "choice":1});
+        let mut other = answer("wrong-factory", rev);
+        other["factory"] = "missing".into();
+        assert!(!send(&mut first, other).ok, "a named factory must never fall back to the current group");
         assert!(!send(&mut first, answer("old", rev ^ 1)).ok);
         let yes = send(&mut first, answer("yes", rev));
         assert!(yes.ok, "{yes:?}");
@@ -1766,6 +1818,27 @@ mod tests {
         let reply = host.request("export", &json!({}), &Via::Terminal, &Actor::bot("command"), "c1", "g1");
         assert!(!reply.ok && reply.message.contains("secret") && !json!(reply).to_string().contains(&marker));
         assert!(!matches!(host.views()[0].keeper.as_ref().unwrap().engine, Course::HandedOver { .. }));
+    }
+
+    #[test]
+    fn factory_commands_use_the_file_name_and_keep_the_group_alias() {
+        let desks = desks("factory-name");
+        let mut host = host(&desks);
+        let first = connect(&mut host, &desks, "g1");
+        host.tick();
+        for name in ["Paint app", "Paint g1", &first] {
+            let query = json!({"factory":name});
+            let status = host.status(&query, false);
+            assert!(status.message.starts_with("Paint app ("), "{status:?}");
+            assert_eq!(status.data.unwrap()[0]["name"], "Paint app");
+            assert_eq!(host.named(&query, "c1", "g2").unwrap(), first);
+        }
+        let hand = json!({"handover":{"factory":"Paint app"}});
+        assert_eq!(host.named(&hand, "c1", "g2").unwrap(), first);
+        connect(&mut host, &desks, "g2");
+        host.tick();
+        assert!(host.named(&hand, "c1", "").unwrap_err().contains("--factory"));
+        assert!(host.named(&json!({}), "c1", "other").is_err());
     }
 
     #[test]

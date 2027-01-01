@@ -689,6 +689,7 @@ fn digests_summarize_a_groups_boards_and_the_whole_canvas() {
     let summary = group_summary(&book, "g1").unwrap();
     assert!(summary.starts_with("## Decomps (DEC) · swimlanes: Parser\n\n27 open (25 backlog, 1 todo, 1 in progress, 0 in review) · 1 proposed · 0 done\n"), "{summary}");
     assert!(summary.contains("Agents: add steps under a goal, request or step, propose your own ideas; close steps with proof"));
+    assert!(summary.contains("Named sessions can decide for the owner"));
     assert!(summary.contains("- DEC-002 [in progress, claimed by Session s1] (feature) Map structs\n- DEC-001 [todo, ready] (bug, high) Crash on load ‼\n"), "{summary}");
     assert!(summary.contains("- … and 7 more (atelier todo list --board \"Decomps\")"), "at most 20 open todos: {summary}");
     assert_eq!(group_summary(&book, "g2"), None);

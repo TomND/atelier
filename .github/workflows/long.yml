@@ -11,11 +11,6 @@
 name: long
 
 on:
-  workflow_call:
-    inputs:
-      what:
-        required: true
-        type: string
   schedule:
     - cron: '17 1 * * *'
   workflow_dispatch:
@@ -138,8 +133,13 @@ jobs:
             libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libfontconfig1-dev
       # Without libghostty: no terminal is drawn here.
       - name: five times
+        # Each crash test already starts several real services in parallel.
+        # Keep independent Windows cases from competing for process startup
+        # and disk sync during their 30-second deadlines (53125559414).
         shell: bash
-        run: for i in 1 2 3 4 5; do bash tools/named-test.sh --no-default-features --test works_faults || exit 1; done
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then export RUST_TEST_THREADS=1; fi
+          for i in 1 2 3 4 5; do bash tools/named-test.sh --no-default-features --test works_faults || exit 1; done
 
   first-connection:
     if: github.event_name == 'schedule' || inputs.what == 'first-connection' || inputs.what == 'night'

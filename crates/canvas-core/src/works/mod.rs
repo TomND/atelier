@@ -436,7 +436,7 @@ pub fn run(app: &mut App, action: Action) {
             let mut lines = vec![run, rest];
             let here = |s: &str| !s.is_empty() && (s == stage.id || s == stage.name);
             for r in page.runs.iter().filter(|r| here(&r.stage)) {
-                lines.push(format!("▶ {} · {}", rows::clean(&r.title), rows::clean(&r.agent)));
+                lines.push(format!("{} {} · {}", r.live_state().glyph(), rows::clean(&r.title), rows::clean(&r.agent)));
             }
             for r in page.requests.iter().filter(|r| here(&r.stage)) {
                 lines.push(format!("{} {}", r.state.glyph(), rows::clean(&r.title)));
@@ -444,11 +444,14 @@ pub fn run(app: &mut App, action: Action) {
             info(app, &name, lines);
         }
         Action::ViewRun(id) => {
-            let run = data::current(app).and_then(|p| p.runs.iter().chain(&p.failed).find(|r| r.id == id)).cloned();
+            let Some(page) = data::current(app) else { return };
+            let live = page.runs.iter().find(|r| r.id == id);
+            let run = live.or_else(|| page.failed.iter().find(|r| r.id == id));
             match run {
-                Some(run) if app.doc.node(&run.node).is_some() => app.navigate(Space::Canvas, NavTarget::Node(run.node)),
+                Some(run) if app.doc.node(&run.node).is_some() => app.navigate(Space::Canvas, NavTarget::Node(run.node.clone())),
+                Some(run) if live.is_some() && !run.transcript.is_empty() => app.factory_output(page.id.clone(), Some(id), 0),
                 Some(run) => {
-                    let lines = health::facts(&run, data::now(app));
+                    let lines = health::facts(run, data::now(app));
                     info(app, "Run", lines);
                 }
                 None => app.notify("This run has ended.", false),

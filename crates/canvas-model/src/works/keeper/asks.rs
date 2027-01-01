@@ -240,8 +240,10 @@ impl Asks {
             }
             return Ok(old.id.clone());
         }
-        self.next += 1;
-        let id = format!("q{}", self.next);
+        let next = self.next.checked_add(1).ok_or("no question ids left: check asks.json")?;
+        let id = format!("q{next}");
+        if self.get(&id).is_some() { return Err("question id already in use: check asks.json".into()); }
+        self.next = next;
         self.list.push(Ask { id: id.clone(), rev: fresh_rev(), new, by, at_ms: clock.wall_ms, times: 1, answer: None, withdrawn: false, back: Vec::new() });
         self.prune();
         Ok(id)
@@ -585,6 +587,19 @@ mod tests {
         assert!(answer(&mut asks, "q1", Some(2), "", &Actor::human(), NOW).is_err(), "not a choice");
         assert!(answer(&mut asks, "q1", None, " ", &Actor::human(), NOW).is_err(), "nothing");
         assert!(answer(&mut asks, "q1", None, "Neither: wait.", &Actor::human(), NOW).is_ok());
+    }
+
+    #[test]
+    fn a_damaged_counter_never_reuses_a_question_id() {
+        let mut asks = Asks::default();
+        let by = Actor::bot("reader");
+        let first = asks.add(new("", "First"), &by, &at(1)).unwrap();
+        for next in [0, u64::MAX] {
+            asks.next = next;
+            assert!(asks.add(new("", "Second"), &by, &at(2)).is_err());
+            assert_eq!(asks.get(&first).unwrap().new.title, "First");
+            assert_eq!(asks.list.len(), 1);
+        }
     }
 
     #[test]

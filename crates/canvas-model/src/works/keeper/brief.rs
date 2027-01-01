@@ -20,7 +20,7 @@ pub fn due(state: &KeeperState, at_minutes: u32, clock: &Clock) -> Option<String
     let day = local_day(clock);
     let minutes = local_minute(clock).rem_euclid(24 * 60);
     // A brief day in the far future comes from a wrong clock.
-    let tomorrow = local_day(&Clock { wall_ms: clock.wall_ms + super::DAY, ..*clock });
+    let tomorrow = local_day(&Clock { wall_ms: clock.wall_ms.checked_add(super::DAY)?, ..*clock });
     let sent = !state.brief_day.is_empty() && state.brief_day <= tomorrow && day <= state.brief_day;
     (minutes >= i64::from(at_minutes) && !sent).then_some(day)
 }
@@ -46,6 +46,11 @@ mod tests {
 
     fn state() -> KeeperState {
         KeeperState { approved: true, brief_day: "2027-01-14".into(), ..KeeperState::default() }
+    }
+
+    #[test]
+    fn a_clock_beyond_the_supported_calendar_never_sends_a_brief() {
+        assert_eq!(due(&state(), 0, &at(u64::MAX)), None);
     }
 
     #[test]

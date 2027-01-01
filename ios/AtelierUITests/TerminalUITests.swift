@@ -70,9 +70,14 @@ final class TerminalUITests: XCTestCase {
         name.typeText("Keyboard check")
         XCTAssertTrue(waitForKeyboard(app, shown: true))
         // Picking a folder closes the keyboard, and it stays closed afterwards.
-        app.buttons["browse"].tap()
+        let browse = app.buttons["browse"]
+        XCTAssertTrue(waitHittable(app, browse), "Browse must be reachable with the keyboard up")
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        attach(app, "before-browse")
+        browse.tap()
         let use = app.buttons["useFolder"]
         XCTAssertTrue(use.waitForExistence(timeout: 20))
+        XCTAssertTrue(waitHittable(app, use), "the initial folder is loaded before selection")
         use.tap()
         XCTAssertTrue(app.buttons["browse"].waitForExistence(timeout: 10))
         XCTAssertTrue(waitForKeyboard(app, shown: false), "no keyboard after picking a folder")

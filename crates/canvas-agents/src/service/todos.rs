@@ -924,7 +924,9 @@ fn delegated_action(book: &TodoBook, op: &TodoOp) -> bool {
         TodoOp::Update(update) => update.lane.is_some() || book.todo(&update.id).is_some_and(|t| t.level.peoples()),
         TodoOp::Done { .. } | TodoOp::Cancel { .. } | TodoOp::Move { .. } => op.todo_id().and_then(|id| book.todo(id)).is_some_and(|t| t.level.peoples()),
         TodoOp::Accept { .. } | TodoOp::Decline { .. } | TodoOp::Verdict { .. } | TodoOp::GoodMany { .. } | TodoOp::DecideMany { .. }
-        | TodoOp::SetLevel { .. } | TodoOp::Reopen { .. } | TodoOp::Delete { .. } | TodoOp::Merge { .. } | TodoOp::NotNow { .. } | TodoOp::LinkBoard { .. } => true,
+        | TodoOp::SetLevel { .. } | TodoOp::Reopen { .. } | TodoOp::Delete { .. } | TodoOp::Merge { .. } | TodoOp::NotNow { .. } | TodoOp::LinkBoard { .. }
+        | TodoOp::MoveBoard { .. } | TodoOp::UpdateBoard { .. } | TodoOp::DeleteBoard { .. } | TodoOp::SetMirror { .. }
+        | TodoOp::Import { .. } | TodoOp::RemoveCheck { .. } | TodoOp::EditCheck { .. } => true,
         _ => false,
     }
 }
@@ -1346,12 +1348,12 @@ mod tests {
         assert_eq!(stored, answer, "the waiting command reads this answer");
         assert_eq!(answer.data.as_ref().unwrap()["board"]["canvas_groups"][0], "g1", "group names become ids");
         // A session adds to its group's board; the event goes to that group, from the session.
-        let (answer, events) = serve(&mut hub, &home, &r, &request("s1", json!({ "op": "add", "title": "Fix the loader", "type": "bug" }), "r-2"), None, NOW);
+        let (answer, events) = serve(&mut hub, &home, &r, &request("s1", json!({ "op": "add", "title": "Fix the loader", "type": "bug", "propose": true, "why": "Avoid delays" }), "r-2"), None, NOW);
         let data = answer.data.unwrap();
         assert_eq!((data["schemaVersion"].as_u64(), data["kind"].as_str(), data["todo"]["id"].as_str(), data["todo"]["created_by"]["session"].as_str()), (Some(1), Some("todo-change"), Some("DEC-001"), Some("s1")));
         assert_eq!(events.len(), 1);
         let created = &events[0];
-        assert_eq!((created.kind.as_str(), created.group.as_str(), created.source.as_str(), created.canvas.as_str(), created.hop), ("todo.proposed", "g1", "s1", "c1", 1), "a step that nothing explains waits for the user");
+        assert_eq!((created.kind.as_str(), created.group.as_str(), created.source.as_str(), created.canvas.as_str(), created.hop), ("todo.proposed", "g1", "s1", "c1", 1), "an explicit proposal waits for the user");
         assert_eq!(r.subscribers(created), ["kp", "kw"], "the group's passive sessions and the canvas-wide agents");
         let (refused, _) = window_op(&mut hub, &home, &r, &todos::client_action(&TodoOp::Accept { id: "DEC-001".into(), status: None }), None, Facts::default(), NOW);
         assert_eq!(refused, None);
@@ -1384,6 +1386,11 @@ mod tests {
         let lines = log_lines(&home);
         assert_eq!(lines.iter().map(|l| (l["op"]["op"].as_str().unwrap_or_default().to_owned(), l["ok"].as_bool().unwrap())).collect::<Vec<_>>(), [("add_board".to_owned(), true), ("add".to_owned(), true), ("accept".to_owned(), true), ("claim".to_owned(), true), ("delete".to_owned(), false), ("note".to_owned(), true), ("add_board".to_owned(), true)]);
         assert_eq!(lines[4]["actor"]["session"], "s1");
+        let add = request("s1", json!({"op":"add", "title":"Better loader", "type":"feature"}), "r-10");
+        let (answer, events) = serve(&mut hub, &home, &r, &add, None, NOW);
+        assert!(answer.ok, "{answer:?}");
+        assert_eq!(events[0].kind, "todo.created");
+        assert_eq!(hub.book.todo("DEC-002").unwrap().status, todos::Status::Backlog);
         let mut again = Hub::default();
         again.open(&home, "c1");
         assert_eq!(again.book, hub.book);

@@ -244,14 +244,24 @@ fixed-size chips) have these checks, on a separate canvas of the sandbox
 | V4 | **Group chips at any zoom (⟲ passive, ✎ notes, ☑ todos); sidebar folder and passive rows** | `chips_low_zoom_and_sidebar`: the sidebar lists the folder (◧) and the passive session (⟲); at 25 % the title row has fixed-size chips, the ✎ notes chip among them (the group has a folder); ⟲ 1 opens the group's passive panel (“Passive sessions of “Visual group””, the session, canvas-wide agents apart) and its Watcher row the session's panel (no session starts) | ✓ |
 | V5 | **Group files in remote mode** (`--remote loopback`) | `remote_group_files_in_canvas`: the group panel's *◧ Open AI docs* opens the canvas's folder browser with the folder's files (the title's ✎ Notes chip, which replaced the ◧ / ◨ folder chips, opens the Notebook: row 48b); a click on `notes.md` shows it in the read-only viewer; the passive panel's *Rules* shows the rules in the viewer; the service log shows no Explorer or program opened for the client | ✓ |
 | V6 | **Where a group's passive sessions are, in remote mode** (`--remote loopback`; WI-021) | `remote_group_passive_sessions`: the sidebar's “⟲ Passive sessions 1” row opens the group's passive panel (title with the count, “They belong to this group”, the session with its state and *Run now* / *Pause*, “Canvas-wide agents · 0” apart); the title chip (“⟲ 1 passive”, or compact “⟲ 1”) opens the same panel; *Open* shows the session's panel (with *Group's passive*); no session starts. Row 25 creates its passive session from the empty group's ⟲ + passive chip: the panel's empty state (“No passive sessions in this group yet”) and *+ Create a passive session for this group…*, then the chip reads ⟲ 1 | ✓ |
-| V7 | **Levels of the canvas** (near, middle, far; design §11) | `canvas_levels`: with an invented factory the group is a frame from the middle (its run and finished work are named, its boxes are not drawn) and a tile from far; near has its boxes and no card; `L` locks what shows and holds while the zoom changes; a double-click on the tile goes in, opens no dialog and starts nothing | ✓ |
+| V7 | **Levels of the canvas** (near, middle, far; design §11) | `canvas_levels`: with an invented factory the group is a frame from the middle (click a live worker to open its read-only transcript viewer) and a tile from far; near keeps its boxes. Both clients draw live rows at each level. `L` locks the level; a double-click on the tile goes in and starts nothing | ✓ |
 
 ## Last run
+
+The shared Factory working view and canvas use the same live state and
+transcript viewer. `working_view_uses_the_canvas_state_and_transcript_for_a_boxless_worker`
+checks a held worker, the factory key and run id, and that viewing starts nothing.
 
 Windows CI 53120636133 (`e299a17d`): Factory rows 66–66j passed. The
 10,000-entry queue retained its last row across an update with 90 DOM nodes;
 the DOM patch took 0.50 ms excluding layout and paint. The web captures were
 reviewed separately from the GPU goldens (hosted 100% vs reference 125% DPI).
+
+Factory live rows (V7, run `53113828764`): Windows WARP 93 rows in 385.1 s,
+Linux X11 93 in 337.1 s and macOS 96 in 396.8 s passed. The test clicked a
+review worker and verified the read-only transcript viewer. Near, middle and
+far have shared screen snapshots. The 14 macOS goldens matched exactly;
+hosted Windows captures were 1360×828 against the 1700×1012 reference set.
 
 Row 65: `a_ticket_is_used_from_its_row` checks that Use sends the row's digest
 and a refusal shows the changed body without retrying. The shared view test and

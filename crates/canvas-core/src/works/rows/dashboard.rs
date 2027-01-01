@@ -302,7 +302,7 @@ impl Writer<'_> {
                 let mut found = false;
                 for r in page.runs.iter().filter(|r| here(&r.stage)) {
                     let href = self.link(&Action::ViewRun(r.id.clone()));
-                    let _ = write!(self.frame.body, "<p>▶ <a{href}>{}</a> · {}</p>", escape(&clean(&r.title)), escape(&clean(&r.agent)));
+                    let _ = write!(self.frame.body, "<p>{} <a{href}>{}</a> · {}</p>", r.live_state().glyph(), escape(&clean(&r.title)), escape(&clean(&r.agent)));
                     found = true;
                 }
                 for request in page.requests.iter().filter(|r| here(&r.stage)) {

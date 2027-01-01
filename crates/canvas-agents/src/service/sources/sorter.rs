@@ -160,34 +160,40 @@ pub(super) fn turn(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, run:
         found = sources.iter().find_map(|(id, origin, sorted)| next(book, origin, sorted).map(|n| (id.clone(), n)));
         Ok(())
     });
-    let Some((source, (item, goals, open))) = found else { return false };
+    let Some((source, (request, goals, open))) = found else { return false };
     lock(hub).pace.called(world.now);
-    let answer = sort(run, program, &item, &goals, &open);
+    let answer = sort(run, program, &request, &goals, &open);
+    let enabled = |hub: &Hub| hub.canvas == world.canvas && hub.locked_of(&source).is_none() && hub.source(&source).is_some_and(|s| s.config.sort);
     {
         let mut hub = lock(hub);
+        if !enabled(&hub) { return true; }
         if answer.is_err() {
             // The request stays as it is; a person needs no notice of it.
-            hub.pace.wait_until = world.now + FAILED_MS;
+            hub.pace.wait_until = world.now.saturating_add(FAILED_MS);
             return true;
         }
-        if let Some(held) = hub.boards.get_mut(&source) {
-            // Each request is looked at once.
-            held.board.sorted.insert(item.id.clone());
-            held.dirty = true;
-        }
     }
-    let _ = flush(hub, home);
-    if let Ok(Some(suggestion)) = answer
-        && suggestion != Suggestion::default()
-    {
-        let _ = world.book.change(&mut |book| {
-            // Not when the person placed it meanwhile.
-            if book.todo(&item.id).is_some_and(waits) {
-                let op = TodoOp::SourceChanged { id: item.id.clone(), origin: None, suggestion: Some(suggestion.clone()) };
-                book.apply(op, &Actor::bot("Sorting"), &service(world.now))?;
+    // Recheck the words after the slow call. Commit the suggestion before
+    // marking the request sorted, so a failed book write is recoverable.
+    let mut current = false;
+    let saved = world.book.change(&mut |book| {
+        if !book.todo(&request.id).is_some_and(|t| waits(t) && item(t) == request) { return Ok(()); }
+        if let Ok(Some(suggestion)) = &answer && *suggestion != Suggestion::default() {
+            let op = TodoOp::SourceChanged { id: request.id.clone(), origin: None, suggestion: Some(suggestion.clone()) };
+            book.apply(op, &Actor::bot("Sorting"), &service(world.now))?;
+        }
+        current = true;
+        Ok(())
+    });
+    if saved.is_ok() && current {
+        {
+            let mut hub = lock(hub);
+            if enabled(&hub) && let Some(held) = hub.boards.get_mut(&source) {
+                held.board.sorted.insert(request.id);
+                held.dirty = true;
             }
-            Ok(())
-        });
+        }
+        let _ = flush(hub, home);
     }
     true
 }

@@ -280,6 +280,26 @@ pub(super) fn factories(shared: &Shared) -> Arc<Factories> {
     lock(&shared.works.now).clone()
 }
 
+/// Only the service has the complete roster. The broadcast page is intentionally short.
+pub(super) fn run_view(shared: &Shared, factory: &str, run: Option<&str>, offset: u32) -> canvas_model::rpc::Response {
+    use canvas_model::rpc::Response;
+    use crate::works::input;
+    let all = factories(shared);
+    let Some(view) = all.list.iter().find(|v| v.reg.key == factory) else {
+        return Response::Error("This factory is not connected. Check Factory status.".into());
+    };
+    if let Some(id) = run {
+        return match input::transcript(&shared.instance.home, view, id) {
+            Ok(text) => Response::Text(text),
+            Err(why) => Response::Error(why),
+        };
+    }
+    let runs = input::live_runs(view);
+    let total = runs.len() as u32;
+    let runs = runs.into_iter().skip(offset as usize).take(50).collect();
+    Response::FactoryRuns { runs, total }
+}
+
 /// The todos of this canvas that a question to the person is open about: of
 /// its factories, and of its groups without one.
 pub(super) fn asked(shared: &Shared, routing: &Routing) -> BTreeSet<String> {
@@ -308,13 +328,15 @@ pub(super) fn is_request(event: &Event) -> bool {
 /// A command's or a session's request, from the bus inbox.
 pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event) {
     let passive = routing.passive_by_session(&event.source);
+    let snapshot = factories(shared);
+    let delegated = crate::works::chat::delegated(&snapshot.list, &routing.canvas, &event.source);
     let decision = if event.kind == ASK_REQUEST { event.data["op"] == "answer" } else {
         use canvas_model::rights::{Right, command};
         matches!(command("works", event.kind.trim_start_matches(REQUESTS)), Right::Person | Right::ChatControl | Right::Export | Right::Proposal)
     };
     if decision && !event.source.is_empty() && passive.is_none() && !routing.names.contains_key(&event.source)
-        && crate::works::chat::delegated(&factories(shared).list, &routing.canvas, &event.source).is_none()
-        && !factories(shared).list.iter().any(|view| view.reg.canvas == routing.canvas && view.keeper.as_ref().is_some_and(|state| state.runs.get(&event.source).is_some_and(|run| run.active())))
+        && delegated.is_none()
+        && !snapshot.list.iter().any(|view| view.reg.canvas == routing.canvas && view.keeper.as_ref().is_some_and(|state| state.runs.get(&event.source).is_some_and(|run| run.active())))
     {
         let refused = Answer { ok: false, message: "the session is not on this canvas".into(), state: "refused".into(), data: None };
         write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &refused);
@@ -322,11 +344,42 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event) {
     }
     let mut name = passive.map(|p| p.name.clone()).or_else(|| routing.names.get(&event.source).cloned()).unwrap_or_default();
     let mut group = group_of(routing, event);
-    if let Some((reg, _)) = crate::works::chat::delegated(&factories(shared).list, &routing.canvas, &event.source) {
+    if let Some((reg, _)) = delegated {
         name = "factory chat".into();
         group.clone_from(&reg.group);
     }
-    let _ = shared.works.jobs.send(Job::Request { event: Box::new(event.clone()), name, canvas: routing.canvas.clone(), group });
+    let mut command = event.clone();
+    if matches!(event.kind.as_str(), "works.inspect" | "works.connect") {
+        match command_group(routing, event.data["group"].as_str().unwrap_or_default()) {
+            Ok(id) => command.data["group"] = id.into(),
+            Err(message) => {
+                let refused = Answer { ok: false, message, state: "refused".into(), data: None };
+                write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &refused);
+                return;
+            }
+        }
+    }
+    let _ = shared.works.jobs.send(Job::Request { event: Box::new(command), name, canvas: routing.canvas.clone(), group });
+}
+
+/// Resolve once: the engine and the new board must use the same stable id.
+fn command_group(routing: &Routing, text: &str) -> Result<String, String> {
+    let text = text.trim();
+    let group = if let Some(group) = routing.group(text) {
+        group
+    } else {
+        let name = text.to_lowercase();
+        let mut groups = routing.groups.iter().filter(|g| !name.is_empty() && g.name.to_lowercase() == name);
+        let first = groups.next().ok_or_else(|| format!("no group {text:?} on this canvas: check the name or use its id"))?;
+        if let Some(next) = groups.next() {
+            return Err(format!("more than one group named {text:?}: use a group id such as {} or {}", first.id, next.id));
+        }
+        first
+    };
+    if group.folder.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        return Err(format!("group {:?} has no folder: set one from the group's menu", group.name));
+    }
+    Ok(group.id.clone())
 }
 
 fn group_of(routing: &Routing, event: &Event) -> String {
@@ -575,6 +628,21 @@ fn brief(key: &str, name: &str, day: &str, text: String, now: u64, clean: &secre
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_resolve_a_group_before_connecting_its_board() {
+        let mut routes = Routing::default();
+        for (id, name) in [("a", "Team"), ("b", "A"), ("c", "Team")] {
+            routes.groups.push(canvas_model::bus::RouteGroup { id: id.into(), name: name.into(), folder: Some(".".into()) });
+        }
+        assert_eq!(command_group(&routes, "a").unwrap(), "a");
+        assert!(command_group(&routes, "team").unwrap_err().contains("id"));
+        routes.groups.pop();
+        assert_eq!(command_group(&routes, " team ").unwrap(), "a");
+        assert!(command_group(&routes, "missing").unwrap_err().contains("group"));
+        routes.groups[0].folder = None;
+        assert!(command_group(&routes, "Team").unwrap_err().contains("folder"));
+    }
 
     #[test]
     fn every_inbox_command_handler_names_a_right() {

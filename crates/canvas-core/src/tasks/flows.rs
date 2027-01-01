@@ -379,7 +379,7 @@ pub fn board_menu(app: &mut App, board: &str, at: (u16, u16)) {
         item("Rename…", "", Action::Ask(Ask::RenameBoard(b.id.clone())), true),
         item("Prefix…", &b.prefix, Action::Ask(Ask::Prefix(b.id.clone())), top),
         item("WIP limit…", &b.wip.map(|w| w.to_string()).unwrap_or_default(), Action::Ask(Ask::Wip(b.id.clone())), top),
-        item(if proposals { "Agents' todos: proposals" } else { "Agents' todos: added directly" }, "switch", set_policy(AgentPolicy { agent_adds: if proposals { AddPolicy::Direct } else { AddPolicy::Proposed }, ..policy }), top),
+        item(if proposals { "Automatic additions: proposals" } else { "Automatic additions: direct" }, "switch", set_policy(AgentPolicy { agent_adds: if proposals { AddPolicy::Direct } else { AddPolicy::Proposed }, ..policy }), top),
         item("Link canvas groups…", "", Action::LinkGroups(b.id.clone()), true),
         item("Link notes folder…", "", Action::Ask(Ask::Notes(b.id.clone())), true),
         item("New swimlane…", "", Action::Ask(Ask::NewBoard { group: None, parent: Some(b.id.clone()) }), top),

@@ -214,7 +214,7 @@ pub fn draw_info(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u1
         out.field("Groups", vec![link(if groups.is_empty() { "none (link…)".into() } else { groups.join(", ") }, fg(ACCENT), act(Action::LinkGroups(board.id.clone())))]);
         out.field("Agents", vec![seg(match board.policy.agent_adds {
             canvas_model::todos::AddPolicy::Direct => "add todos directly",
-            canvas_model::todos::AddPolicy::Proposed => "propose todos",
+            canvas_model::todos::AddPolicy::Proposed => "automatic additions proposed; sessions add directly",
         }, fg(TEXT))]);
         if app.bus.vm.is_some() {
             out.field("Sessions", vec![seg(if board.policy.start_on_vm { format!("start on a {} VM", crate::vms::VM_GLYPH) } else { "start on this machine".to_owned() }, fg(TEXT))]);

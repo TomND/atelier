@@ -252,6 +252,8 @@ pub enum Request {
     ClosedTodo { canvas: String, id: String },
     /// A connected chat: who the person is there (`Response::SourceChat`).
     SourceChat { canvas: String, source: String },
+    /// Live factory roster (one page) or the recent output of one live run.
+    FactoryRuns { factory: String, run: Option<String>, offset: u32 },
 }
 
 /// Largest file an upload writes.
@@ -307,6 +309,7 @@ pub enum Response {
     ClosedTodo(Option<Box<crate::todos::ClosedTodo>>),
     /// A chat (`Request::SourceChat`; `None`: no such chat is connected).
     SourceChat(Option<Box<crate::works::ChatView>>),
+    FactoryRuns { runs: Vec<crate::works::RunView>, total: u32 },
 }
 
 /// An open pairing code (`Request::PairCode`).
@@ -542,6 +545,7 @@ impl Request {
             Request::ClosedTodos { .. } => "archive of closed todos",
             Request::ClosedTodo { .. } => "closed todo",
             Request::SourceChat { .. } => "source chat",
+            Request::FactoryRuns { .. } => "factory runs",
         }
     }
 
@@ -557,7 +561,7 @@ impl Request {
     pub fn is_service_state(&self) -> bool {
         matches!(
             self,
-            Request::VmList | Request::VmPool | Request::VmImages | Request::VmAction { .. } | Request::VmImageBuild { .. } | Request::VmBudget | Request::VmPackStatus
+            Request::VmList | Request::VmPool | Request::VmImages | Request::VmAction { .. } | Request::VmImageBuild { .. } | Request::VmBudget | Request::VmPackStatus | Request::FactoryRuns { .. }
         )
     }
 
@@ -609,6 +613,7 @@ impl Request {
         matches!(
             self,
             Request::Transcript { .. }
+                | Request::FactoryRuns { .. }
                 | Request::ReadText { .. }
                 | Request::ReadBytes { .. }
                 | Request::NoteRead { .. }
@@ -1283,7 +1288,12 @@ mod tests {
         assert_eq!(postcard::to_stdvec(&Request::ClosedTodos { canvas: String::new(), find: String::new(), before: None }).unwrap(), [69, 0, 0, 0]);
         assert_eq!(postcard::to_stdvec(&Response::ClosedTodo(None)).unwrap(), [33, 0]);
         assert_eq!(postcard::to_stdvec(&Request::SourceChat { canvas: String::new(), source: String::new() }).unwrap(), [71, 0, 0]);
+        let runs = Request::FactoryRuns { factory: String::new(), run: None, offset: 0 };
+        assert_eq!(postcard::to_stdvec(&runs).unwrap(), [72, 0, 0, 0]);
+        assert!(runs.is_bulky() && runs.is_service_state());
+        assert_eq!(serde_json::from_str::<Request>(&serde_json::to_string(&runs).unwrap()).unwrap(), runs);
         assert_eq!(postcard::to_stdvec(&Response::SourceChat(None)).unwrap(), [34, 0]);
+        assert_eq!(postcard::to_stdvec(&Response::FactoryRuns { runs: Vec::new(), total: 0 }).unwrap(), [35, 0, 0]);
     }
     #[test]
     fn requests_for_the_archive_round_trip_and_wait_apart_from_the_quick_ones() {

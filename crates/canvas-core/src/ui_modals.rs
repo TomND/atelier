@@ -609,7 +609,7 @@ fn draw_goto(buf: &mut Buffer, screen: Rect, goto: &crate::spaces::GoTo, ctx: &m
 /// The read-only viewer: path, a status line, numbered lines, buttons.
 fn draw_viewer(app: &mut App, buf: &mut Buffer, screen: Rect, viewer: &crate::viewer::Viewer, ctx: &mut Ctx) -> (Rect, Option<(u16, u16)>) {
     let rect = centered(screen, screen.width.saturating_sub(6).min(160), screen.height.saturating_sub(2));
-    let title = if viewer.folder { "Folder on the service's machine" } else { "File on the service's machine (read-only)" };
+    let title = if viewer.factory_request.is_some() { "Factory · read-only" } else if viewer.folder { "Folder on the service's machine" } else { "File on the service's machine (read-only)" };
     panel(buf, rect, title);
     let (x, width) = (rect.x as i32 + 2, rect.width as i32 - 4);
     put(buf, x, rect.y as i32 + 1, &truncate_left(&viewer.path, width.max(1) as usize), bold(TEXT).bg(MODAL), rect);

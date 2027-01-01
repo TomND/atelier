@@ -392,6 +392,11 @@ data! {
 
     pub struct RunView {
         pub id: String,
+        /// Older live lists imply Running unless the status is uncertain.
+        #[serde(deserialize_with = "run_state")]
+        pub state: Option<RunState>,
+        /// Watched status only: relative to the group folder, read by the service.
+        pub transcript: String,
         pub title: String,
         pub stage: String,
         pub agent: String,
@@ -598,6 +603,20 @@ words! {
 
     pub enum LineState { Plain, Ok, Late, Bad, Open, }
     pub enum LinkState { Ok, Late, Bad, Off, }
+}
+
+impl RunView {
+    /// Older live lists did not send a state.
+    pub fn live_state(&self) -> RunState {
+        self.state.unwrap_or(if self.error.is_empty() { RunState::Running } else { RunState::Unknown })
+    }
+}
+
+/// Status writers could already use this field for a different type. Keep
+/// the run and mark its state unknown rather than losing the entire row.
+fn run_state<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<RunState>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(Some(serde_json::from_value(value).unwrap_or_default()))
 }
 
 /// How old the page's facts are. `Unknown` (a word of a newer version) is

@@ -179,8 +179,8 @@ pub fn group_summary(book: &TodoBook, group: &str) -> Option<String> {
         out.push_str(&format!("{}{}\n", counts_line(&todos, book.left_from(&board.id)), board.wip.map(|w| format!(" · WIP limit {w}")).unwrap_or_default()));
         let policy = book.root(&board.id).map(|r| r.policy).unwrap_or_default();
         out.push_str(&format!(
-            "Agents: {}; close steps with proof; goals and requests are the user's (submit them for review).\n",
-            if policy.agent_adds == AddPolicy::Proposed { "todos you add become proposals" } else { "add steps under a goal, request or step, propose your own ideas" }
+            "Agents: {}; close steps with proof. Named sessions can decide for the owner and add goals and steps directly, even without a parent.\n",
+            if policy.agent_adds == AddPolicy::Proposed { "automatic additions become proposals" } else { "add steps under a goal, request or step, propose your own ideas" }
         ));
         let stuck = todos.iter().filter(|t| book.is_stuck(t)).count();
         if stuck > 0 {

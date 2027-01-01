@@ -807,6 +807,7 @@ pages and answers each request of a window once.
 | `ClientMsg::Bus` | `{"action": "works", "request": <uuid>, "op": <works::Op>}` and `{"action": "sources", "request": <uuid>, "op": <works::SourceOp>}` | ignores unknown actions |
 | `Request` / `Response` | `SourceTickets { canvas, source }` and `SourceTicket { canvas, source, key }`, with answers of the same names | answers "does not support …" |
 | `Request` / `Response` | `ClosedTodos { canvas, find, before }` and `ClosedTodo { canvas, id }`, with answers of the same names | answers "does not support …": the window says that the archive cannot be read |
+| `Request` / `Response` | `FactoryRuns { factory, run, offset }`: service snapshot, 50 runs per page, or `Text` with the last 128 KiB of a named active run's log. Watched status may include `RunView.transcript` relative to the group and `RunView.state` (running, held, unknown, etc.). The service validates the resolved path and filters output. | Older services answer unsupported; older clients ignore optional fields. |
 | `bus::Snapshot` | `rounds` (`RoundSummary`), `sources` (`SourceSummary`; absent: no sources) | absent |
 | `TodoBook`, `Todo`, `NewTodo`, `TodoUpdate`, `TodoOp` | goals, requests and steps (`level`), "done when", proof, verdict, round, lane, origin; `applied` (the keys of `TodoBook::apply_once`). New operations: `verdict`, `set_level`, `keep_steps`, `candidates`, `merge`, `not_now`, `add_proof`, `set_done`, and `source_changed` (the service only) | refuses to write a book of version 2 (it shows it). An operation keeps the version of the book it changes; only a migration raises it |
 
@@ -918,6 +919,7 @@ still subject to the named object's ownership, state and revision checks.
 | RPC `NotebookInfo`, `NotebookList`, `NoteRead`, `NoteWrite`, `NoteRevs`, `NoteMkdir`, `NoteRename`, `NoteTrash`, `NoteSearch` | Read or edit notes | Client |
 | RPC `VmList`, `VmPool`, `VmImages`, `VmAction`, `VmImageBuild`, `VmBudget`, `VmPackStatus` | Inspect and manage VM sessions | Client |
 | RPC `Reports`, `ReportContent`, `SourceTickets`, `SourceTicket`, `SourceChat`, `ClosedTodos`, `ClosedTodo` | Read stored reports, sources and archives | Client |
+| RPC `FactoryRuns` | Read live runs or one transcript through the service. Factory chat has a roster row but no public log; only the owner's page receives the conversation. | Client |
 | Bus `reports` (read, unread, read_all, wish, delete), `restore` (cancel) | Manage inbox or cancel restoration | Client |
 | Bus `run`, `pause`, `resume`, `stop`, `discard_mail`, `emit`, `effect_ack` | Passive sessions, mail, events and acknowledgements | Client; passive resume grants no factory rights |
 | Inbox `passive.status`, `passive.followup`, `message` | Update own status, schedule follow-up, send mail | Own passive session for the first two; command for mail |
@@ -991,9 +993,14 @@ time limit counts for it, and it waits until the other run has ended or is two
 minutes over its own limit. When a step is closed before a person judged such a
 change, one alert names the files (`Seen::rule_files`).
 
+`works/<key>/status.json` carries the Keeper's active run rows and stage counts.
+Run output paths in that file are relative to the factory store. The writer
+refreshes the time every minute, suppresses heartbeat-only changes and counts
+omitted rows in `more` to stay within the watched reader's size and list limits.
+
 **One yes, one start** (`works/engine.rs::Starts.spent`): each yes has an identity
-(key and revision of its question, and how often it certainly did not start, or
-failed and changed nothing outside, as its worker says; not the stage, so a second
+(key and revision of its question, and how often it certainly did not start;
+never a refund based on a worker's report; not the stage, so a second
 maker stage finds it used up and asks). It is written and synced into `starts.json`
 before the program starts, with the records of the run and its step, and stands
 in the `run.json` of the run (`spends`). Nothing starts whose identity is there.
@@ -1172,7 +1179,8 @@ a claim, owner-only), dials `wss://`, `ws://` or `tcp://` (through `HTTPS_PROXY`
 guest home, the terminals it holds with their output end and last input applied). The hub serves it only when the
 credential names that sandbox and `Hello` comes first; then only `Sat` and `Heartbeat` (anything else closes it),
 each terminal checked against the sandbox and its generation. The hub answers `SatDown::Welcome` (JSON
-`WelcomeInfo`: each terminal's generation and the output offset the hub has); the satellite replays from there
+`WelcomeInfo`: each terminal's generation and the output offset the hub has) before publishing the link.
+New input follows the buffered input of its terminal on that link. The satellite replays from there
 (`SatUp::Output` with `seq` = byte offset) or, when its 4 MiB ring no longer reaches back, sends `SatUp::Snapshot`
 (a VT repaint of its screen at an exact offset) and what followed. The hub takes output in order (a repeat is
 trimmed, a gap asks `SatDown::Resync`), numbers input per generation (`SatDown::Input`, acknowledged by

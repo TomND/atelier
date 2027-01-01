@@ -47,7 +47,7 @@ pub fn news(page: &FactoryPage, now: u64) -> News {
         Fresh::Unknown => return News::Unknown,
         Fresh::At { ms: 0, .. } if now > 0 && page.source == PageSource::Watched => return News::Unknown,
         // A file from the future says nothing about now (a minute of drift is fine).
-        Fresh::At { ms, .. } if ms > now.saturating_add(60_000) => return News::Unknown,
+        Fresh::At { ms, .. } if ms > now.saturating_add(super::keeper::watched::AHEAD_MS) => return News::Unknown,
         Fresh::At { ms, old_after_ms } if now.saturating_sub(ms) > old_after_ms => return News::Old { since_ms: now.saturating_sub(ms) },
         Fresh::At { .. } => {}
     }
@@ -359,7 +359,7 @@ pub fn calm(page: &FactoryPage, now: u64) -> Calm {
     let results = total(page.ready.len(), page.ready_total);
     let needs = total(page.needs.len(), page.needs_total);
     let wrongs = went_wrong(page);
-    let wrong = total(page.wrong.len(), page.wrong_total) + (wrongs.len() - page.wrong.len()) as u32;
+    let wrong = total(page.wrong.len(), page.wrong_total).saturating_add(wrongs.len().saturating_sub(page.wrong.len()) as u32);
 
     let working = works(page);
     let pause = pause(page);
@@ -565,14 +565,28 @@ pub fn brief_markdown(page: &FactoryPage, now: u64, words: u32) -> String {
         Cut { ready: 0, needs: 1, wrong: 2, line: 10, ..short },
         Cut { ready: 0, needs: 1, wrong: 1, line: 6, ..short },
     ];
-    let mut text = String::new();
     for cut in steps {
-        text = brief(page, &calm, news, cut);
+        let text = brief(page, &calm, news, cut);
         if text.split_whitespace().count() <= words as usize {
-            break;
+            return text;
         }
     }
-    text
+    // A long round name or gap can exceed even the shortest template. Reserve
+    // the bad news first, including what we could not read, then the headline.
+    let mut wrong = String::from("## Went wrong\n");
+    if let Some(first) = calm.wrong.first() {
+        wrong.push_str(&format!("- {}\n", self::words(&first.text, 4)));
+    }
+    let more = calm.wrong_more.saturating_add(calm.wrong.len().saturating_sub(1) as u32);
+    if more > 0 { wrong.push_str(&format!("and {more} more\n")); }
+    if !calm.gaps.is_empty() || calm.needs_unknown || news != News::Fresh {
+        wrong.push_str("? Information incomplete.\n");
+    } else if calm.wrong.is_empty() && more == 0 {
+        wrong.push_str("nothing\n");
+    }
+    let remaining = (words as usize).saturating_sub(wrong.split_whitespace().count());
+    if remaining == 0 { return wrong; }
+    format!("**{}**\n\n{wrong}", self::words(&calm.headline, remaining))
 }
 
 #[cfg(test)]
@@ -747,6 +761,17 @@ mod tests {
         let p = FactoryPage { wrong: wrongs(30), ..page() };
         let text = brief_markdown(&p, 0, 17);
         assert!(text.contains("## Went wrong\n- Problem 0\n") && text.contains("and 29 more"), "{text}");
+    }
+
+    #[test]
+    fn even_the_shortest_configured_brief_preserves_bad_news_and_its_budget() {
+        let long = "word ".repeat(80);
+        let p = FactoryPage { rounds: vec![round(&long, 1, 3)], needs: needs(5), wrong: wrongs(8), gaps: vec![long], ..page() };
+        for limit in [20, 40, 80, 150] {
+            let text = brief_markdown(&p, 0, limit);
+            assert!(text.split_whitespace().count() <= limit as usize, "{text}");
+            assert!(text.contains("## Went wrong") && text.contains("Problem 0") && text.contains("more") && text.contains('?'), "{text}");
+        }
     }
 
     #[test]

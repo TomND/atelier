@@ -875,6 +875,19 @@ fn skill_sources_answer_the_same_locally_and_remotely() {
 /// service. Without a pack they say VM sessions are off; with one they
 /// answer its check and view (names only).
 #[test]
+fn factory_runs_are_read_from_service_state_only() {
+    use canvas_model::rpc::{Request, Response};
+    let service = Service::start("factory-logs");
+    let (_conn, remote) = service.connect();
+    let local = LocalBackend::new(service.ctx());
+    for run in [None, Some("r1".into())] {
+        let ask = Request::FactoryRuns { factory: "absent".into(), run, offset: 0 };
+        assert!(matches!(local.call(ask.clone()).unwrap(), Response::Error(e) if e.contains("Atelier service")));
+        assert!(matches!(remote.call(ask).unwrap(), Response::Error(e) if e.contains("factory")));
+    }
+}
+
+#[test]
 fn vm_requests_are_answered_by_the_service() {
     use canvas_model::rpc::Request;
     let service = Service::start("vm");

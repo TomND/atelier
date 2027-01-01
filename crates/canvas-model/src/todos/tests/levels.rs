@@ -123,6 +123,31 @@ fn a_rule_accepts_only_a_message_of_a_known_account_and_no_person_did_it() {
 }
 
 #[test]
+fn named_board_edits_keep_the_actor_and_cannot_delete_another_sessions_claim() {
+    let mut book = book();
+    let by = agent("s1").for_owner();
+    let command = Ctx { via: Via::Command { as_me: false }, ..ctx() };
+    let board = || "Decomps".to_owned();
+    let edit = |book: &mut TodoBook, op| book.apply(op, &by, &command).unwrap();
+    edit(&mut book, TodoOp::LinkBoard { board: board(), group: "g1".into(), unlink: true });
+    edit(&mut book, TodoOp::LinkBoard { board: board(), group: "g2".into(), unlink: false });
+    edit(&mut book, TodoOp::MoveBoard { board: board(), x: 12, y: 14, w: None, h: None });
+    edit(&mut book, TodoOp::Import { board: board(), prefix: None, text: "- [ ] A new step".into() });
+    let id = book.todos[0].id.clone();
+    assert_eq!(book.todos[0].created_by, by);
+    edit(&mut book, TodoOp::SetMirror { path: Some("Work.md".into()) });
+    edit(&mut book, TodoOp::AddCheck { id: id.clone(), text: "Check".into() });
+    edit(&mut book, TodoOp::RemoveCheck { id: id.clone(), index: 0 });
+    edit(&mut book, TodoOp::UpdateBoard { board: board(), name: Some("Updated".into()), prefix: None, wip: None, notes: None, color: None, policy: None, statuses: None });
+    book.apply(TodoOp::Claim { id: id.clone(), force: false, session: None }, &agent("s2"), &command).unwrap();
+    let delete = TodoOp::DeleteBoard { board: "Updated".into(), with_todos: true };
+    assert!(book.apply(delete.clone(), &by, &command).unwrap_err().contains("claimed by"));
+    book.apply(TodoOp::Release { id }, &agent("s2"), &command).unwrap();
+    edit(&mut book, delete);
+    assert!(book.boards.is_empty());
+}
+
+#[test]
 fn session_commands_decide_but_automatic_input_does_not() {
     // Owner decision 2026-12-31: explicit session commands can act for the owner.
     let (mut book, by) = (book(), agent("s1"));
@@ -135,6 +160,15 @@ fn session_commands_decide_but_automatic_input_does_not() {
     assert_eq!(status(&book, &child), Status::Todo);
     book.apply(TodoOp::SetLevel { id: child.clone(), level: Level::Step }, &by, &command).unwrap();
     assert_eq!(book.todo(&child).unwrap().level, Level::Step);
+    book.apply(TodoOp::Update(Box::new(TodoUpdate { id: child.clone(), parent: Some("none".into()), ..Default::default() })), &by, &command).unwrap();
+    assert!(book.todo(&child).unwrap().parent.is_none());
+    book.boards[0].policy.agent_adds = AddPolicy::Proposed;
+    for parent in [None, Some(id.as_str())] {
+        let step = apply(&mut book, NewTodo { kind: TodoType::Feature, ..at(Level::Step, "New feature", parent) });
+        assert_eq!(status(&book, &step), Status::Backlog);
+    }
+    let draft = apply(&mut book, NewTodo { propose: true, why: Some("Worth considering".into()), ..at(Level::Step, "Maybe", None) });
+    assert_eq!(status(&book, &draft), Status::Proposed);
 }
 
 #[test]

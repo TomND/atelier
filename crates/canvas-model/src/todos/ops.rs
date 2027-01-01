@@ -1016,6 +1016,7 @@ impl TodoBook {
 impl TodoBook {
     fn run(&mut self, op: TodoOp, actor: &Actor, ctx: &Ctx) -> Result<Applied, String> {
         let now = ctx.now;
+        let delegated = rules::delegated(actor, ctx);
         let mut out = Applied::default();
         match op {
             TodoOp::AddBoard { name, prefix, parent, groups, x, y } => {
@@ -1030,7 +1031,7 @@ impl TodoBook {
                             return Err(format!("{text:?} is a sub-board: sub-boards are swimlanes of a top-level board"));
                         }
                         // Everybody but people adds swimlanes only to boards of their own group.
-                        if !actor.is_person() && !ctx.group.as_ref().is_some_and(|g| self.board(&id).is_some_and(|b| b.canvas_groups.contains(g))) {
+                        if !actor.is_person() && !delegated && !ctx.group.as_ref().is_some_and(|g| self.board(&id).is_some_and(|b| b.canvas_groups.contains(g))) {
                             return Err(format!("{text:?} is not linked to your canvas group: ask the user to add the swimlane"));
                         }
                         Some(id)
@@ -1061,7 +1062,7 @@ impl TodoBook {
                     (None, None) => self.suggest_prefix(&name),
                 };
                 // An agent's board belongs to its own group.
-                let groups = if !actor.is_person() { ctx.group.iter().cloned().collect() } else { self.check_groups(ctx, &groups)? };
+                let groups = if !actor.is_person() && (!delegated || groups.is_empty()) { ctx.group.iter().cloned().collect() } else { self.check_groups(ctx, &groups)? };
                 let sub = parent.is_some();
                 let right = self.boards.iter().filter(|b| b.parent.is_none()).map(|b| b.x.saturating_add(b.w).saturating_add(4)).max().unwrap_or(0);
                 let id = self.new_board_id(&name, parent.as_deref());
@@ -1089,7 +1090,7 @@ impl TodoBook {
                 out.created = Some(id);
             }
             TodoOp::UpdateBoard { board, name, prefix, wip, color, notes, policy, statuses } => {
-                only_people(actor, "change boards")?;
+                if !delegated { only_people(actor, "change boards")?; }
                 let id = self.board_id(&board)?;
                 let parent = self.board(&id).and_then(|b| b.parent.clone());
                 if let Some(name) = name {
@@ -1132,7 +1133,7 @@ impl TodoBook {
                 out.changed.push(id);
             }
             TodoOp::MoveBoard { board, x, y, w, h } => {
-                only_people(actor, "move boards")?;
+                if !delegated { only_people(actor, "move boards")?; }
                 let id = self.board_id(&board)?;
                 let board = self.boards.iter_mut().find(|b| b.id == id).ok_or("the board went missing")?;
                 (board.x, board.y) = (x.clamp(-MAX_COORD, MAX_COORD), y.clamp(-MAX_COORD, MAX_COORD));
@@ -1153,7 +1154,7 @@ impl TodoBook {
                 if group.is_empty() || (!stale && !ctx.groups.is_empty() && !ctx.groups.contains_key(&group)) {
                     return Err(format!("no canvas group {group:?} on this canvas"));
                 }
-                if !actor.is_person() && (unlink || ctx.group.as_deref() != Some(group.as_str())) {
+                if !actor.is_person() && !delegated && (unlink || ctx.group.as_deref() != Some(group.as_str())) {
                     return Err("agents link boards to their own canvas group only (and never unlink them): ask the user".into());
                 }
                 let name = ctx.groups.get(&group).cloned().unwrap_or_else(|| group.clone());
@@ -1174,11 +1175,12 @@ impl TodoBook {
                 out.changed.push(id);
             }
             TodoOp::DeleteBoard { board, with_todos } => {
-                only_people(actor, "delete boards")?;
+                if !delegated { only_people(actor, "delete boards")?; }
                 let id = self.board_id(&board)?;
                 let lanes = self.lane_ids(&id);
                 let name = self.board(&id).map(|b| b.name.clone()).unwrap_or_default();
-                for todo in self.todos.iter().filter(|t| lanes.contains(&t.board)) {
+                for (i, todo) in self.todos.iter().enumerate().filter(|(_, t)| lanes.contains(&t.board)) {
+                    self.not_held_by_another(i, actor, ctx)?;
                     may(todo, actor, ctx, Ask::Delete)?;
                 }
                 let gone: Vec<String> = self.todos.iter().filter(|t| lanes.contains(&t.board)).map(|t| t.id.clone()).collect();
@@ -1275,7 +1277,7 @@ impl TodoBook {
                 because.push_str(" To add a step to work on now, give its goal, request or step: --parent ID.");
             }
             (Status::Proposed, Some(Proposal { why: why.unwrap_or(reason), ms: now }))
-        } else if !actor.is_person() && policy.agent_adds == AddPolicy::Proposed && !(level.peoples() && rules::delegated(actor, ctx)) {
+        } else if !actor.is_person() && policy.agent_adds == AddPolicy::Proposed && !rules::delegated(actor, ctx) {
             let why = why.unwrap_or_else(|| "added by an agent (this board makes agents' todos proposals)".into());
             (Status::Proposed, Some(Proposal { why, ms: now }))
         } else {
@@ -1408,7 +1410,7 @@ impl TodoBook {
         let parent = match u.parent.as_deref().map(str::trim) {
             None => None,
             Some(p) if none(p) => {
-                if !actor.is_person() && self.todos[i].parent.is_some() && self.todos[i].status != Status::Proposed {
+                if !actor.is_person() && !rules::delegated(actor, ctx) && self.todos[i].parent.is_some() && self.todos[i].status != Status::Proposed {
                     return Err(format!("{id} needs a parent: give it another one"));
                 }
                 Some(None)
@@ -1603,7 +1605,10 @@ impl TodoBook {
     fn run_todo(&mut self, op: TodoOp, actor: &Actor, ctx: &Ctx, out: &mut Applied) -> Result<(), String> {
         let now = ctx.now;
         let id = match &op {
-            TodoOp::SetMirror { path } => return self.set_mirror(path.as_deref(), actor, out),
+            TodoOp::SetMirror { path } => {
+                if !rules::delegated(actor, ctx) { only_people(actor, "set the mirror file")?; }
+                return self.set_mirror(path.as_deref(), out);
+            }
             TodoOp::Import { board, prefix, text } => return self.import(board, prefix.as_deref(), text, actor, ctx, out),
             other => other.todo_id().map(str::to_owned).ok_or_else(|| format!("{} is not a todo operation", other.word()))?,
         };
@@ -1760,7 +1765,8 @@ impl TodoBook {
                 out.message = format!("Changed checklist item {} of {id}.", index + 1);
             }
             TodoOp::RemoveCheck { index, .. } => {
-                only_people(actor, "remove checklist items")?;
+                if !rules::delegated(actor, ctx) { only_people(actor, "remove checklist items")?; }
+                self.not_held_by_another(i, actor, ctx)?;
                 may(&self.todos[i], actor, ctx, Ask::Edit)?;
                 let count = self.todos[i].checklist.len();
                 if index >= count {
@@ -1982,8 +1988,7 @@ impl TodoBook {
         Ok(())
     }
 
-    fn set_mirror(&mut self, path: Option<&str>, actor: &Actor, out: &mut Applied) -> Result<(), String> {
-        only_people(actor, "set the mirror file")?;
+    fn set_mirror(&mut self, path: Option<&str>, out: &mut Applied) -> Result<(), String> {
         let path = path.map(str::trim).filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("off") && !p.eq_ignore_ascii_case("none"));
         if let Some(path) = path {
             let lower = path.to_lowercase();
@@ -2000,7 +2005,7 @@ impl TodoBook {
     }
 
     fn import(&mut self, board: &str, prefix: Option<&str>, text: &str, actor: &Actor, ctx: &Ctx, out: &mut Applied) -> Result<(), String> {
-        only_people(actor, "import todos")?;
+        if !rules::delegated(actor, ctx) { only_people(actor, "import todos")?; }
         let now = ctx.now;
         let name = board.trim();
         if name.is_empty() {

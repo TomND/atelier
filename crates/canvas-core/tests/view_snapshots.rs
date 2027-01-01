@@ -230,6 +230,11 @@ fn factory_at(zoom: u8, scale: f32) -> App {
 }
 
 #[test]
+fn a_factory_up_close() {
+    check("factory-near", &mut factory_at(0, 1.0), BOTH);
+}
+
+#[test]
 fn a_factory_from_the_middle() {
     check("factory-middle", &mut factory_at(1, 0.5), BOTH);
 }

@@ -1,0 +1,68 @@
+# factory-near (150x40 cells)
+## cells (the TUI screen)
+ ◆ Atelier   ◫  ✎  ☑  ◈    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   Show all nodes   −   +   N   ?   ⏻ Quit                 6 sessions
+    SESSIONS                     │▌
+▌▤  / filter…                    │    ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·
+                                 │
+ ◷  ▾ ▣ Paint app              4 │
+      ◧ Set folder…              │    ┌╌ ▣ Paint app · 4 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ ⟲ + passive ╌ ✎ Set folde
+ ⧉    ⟲ Passive: none · + add…   │    ╎ ▶ Running 5m r1 Cache the fonts PA-0
+      ■ Lead                     │    ╎ ▶ Running 2m r2 Measure PA-0
+ ⌁    ■ Writer                   │    ╎   ╭ Lead ──────────────────────╮  ·   ╭ Writer ────────────────────╮▶ Running 41m r3 Pressure curve PA-1  ·
+      ■ Tester                   │    ╎   │ ■ stopped                  │      │ ■ stopped                  │
+ ✦    ■ Notes                    │    ╎   │ canvas                     │      │ canvas                     │
+    ▾ ▣ Operations             1 │    ╎   ╰────────────────────────────╯  ·   ╰────────────────────────────╯  ·     ·     ·     ·     ·     ·     ·
+ ◈    ◧ Set folder…              │    ╎
+      ⟲ Passive: none · + add…   │    ╎
+ ⇄    ■ Shell                    │    ╎     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·
+    ── Ungrouped (1)             │    ╎
+ ≡  ■ Loose                      │    ╎
+                                 │    ╎   ╭ Tester ────────────────────╮  ·   ╭ Notes ─────────────────────╮  ·     ·     ·     ·     ·     ·     ·
+ ✉                               │    ╎   │ ■ stopped                  │      │ ■ stopped                  │
+                                 │    ╎   │ canvas                     │      │ canvas                     │
+                                 │    ╎   ╰────────────────────────────╯  ·   ╰────────────────────────────╯  ·     ·     ·     ·     ·     ·     ·
+                                 │    ╎
+                                 │    ╎
+                                 │    ╎     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·
+                                 │    ╎
+                                 │    ╎
+                                 │    ╎     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·
+                                 │    ╎
+                                 │    ╎
+                                 │    ╎     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·
+                                 │    ╎
+                                 │    ╎
+                                 │    ╎     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·
+                                 │    ╎
+                                 │    ╎
+                                 │    ╎     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·
+                                 │    ╎
+                                 │    ╎
+                                 │    └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ click view · double-click/Enter start · ] [ or Ctrl+F6 recent · drag move · empty-drag pan · Shift/right-drag select · wheel pan · Alt+wheel zoom ·…
+## gpu view model
+view cursor=none modal=none banner=None
+canvas area=34,1 116x38 origin=-4,-4 scale=1 grid=true tick=0 empty=false
+group g-paint "Paint app" icon=▣ members=4 rect=0,0 124x34 color=#56b4e9 style=[fg #56b4e9 +DIM] selected=false drop_target=false automations=false folder=false
+  chip " ⟲ + passive " action=Visual(GroupPassives("g-paint")) rect=86,0 13x1 fixed=false lit=false
+  chip " ✎ Set folder… " action=Notebook(LinkFolder("g-paint")) rect=100,0 15x1 fixed=false lit=false
+  chip " ☑ + " action=Tasks(LinkBoards("g-paint")) rect=116,0 5x1 fixed=false lit=false
+live 40,6 "▶ Running 5m r1 Cache the fonts PA-0" action=FactoryLog { factory: "paint", run: "r1" }
+live 40,7 "▶ Running 2m r2 Measure PA-0" action=FactoryLog { factory: "paint", run: "r2" }
+live 108,8 "▶ Running 41m r3 Pressure curve PA-1" action=FactoryLog { factory: "paint", run: "r3" }
+box Lead Session rect=4,3 30x4 prefix="" name="Lead"
+  status=Stopped icon="■" label="stopped" line="■ stopped" subtitle="canvas" elsewhere=false every=None mailbox=0
+  border=Round border_style=[fg #c9d1d9 +DIM] fill=#161b22 attention=none name_style=[fg #c9d1d9] line_style=[fg #585e66]
+  selected=false focused_term=false active=false
+box Writer Session rect=40,3 30x4 prefix="" name="Writer"
+  status=Stopped icon="■" label="stopped" line="■ stopped" subtitle="canvas" elsewhere=false every=None mailbox=0
+  border=Round border_style=[fg #c9d1d9 +DIM] fill=#161b22 attention=none name_style=[fg #c9d1d9] line_style=[fg #585e66]
+  selected=false focused_term=false active=false
+box Tester Session rect=4,12 30x4 prefix="" name="Tester"
+  status=Stopped icon="■" label="stopped" line="■ stopped" subtitle="canvas" elsewhere=false every=None mailbox=0
+  border=Round border_style=[fg #c9d1d9 +DIM] fill=#161b22 attention=none name_style=[fg #c9d1d9] line_style=[fg #585e66]
+  selected=false focused_term=false active=false
+box Notes Session rect=40,12 30x4 prefix="" name="Notes"
+  status=Stopped icon="■" label="stopped" line="■ stopped" subtitle="canvas" elsewhere=false every=None mailbox=0
+  border=Round border_style=[fg #c9d1d9 +DIM] fill=#161b22 attention=none name_style=[fg #c9d1d9] line_style=[fg #585e66]
+  selected=false focused_term=false active=false

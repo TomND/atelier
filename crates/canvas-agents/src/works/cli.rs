@@ -152,7 +152,7 @@ fn key(home: &Path, name: &str) -> Result<String> {
         return Ok(name.to_owned());
     }
     let all = super::connected(home).context("the list of factories cannot be read: use the key (the folder name in works), or stop all")?;
-    let mut found = all.iter().filter(|f| f.name.eq_ignore_ascii_case(name) || f.group.eq_ignore_ascii_case(name));
+    let mut found = all.iter().filter(|f| !name.trim().is_empty() && (f.key == name || f.name.eq_ignore_ascii_case(name) || f.group.eq_ignore_ascii_case(name) || super::named_file(home, f).is_ok_and(|file| file.base.name.eq_ignore_ascii_case(name))));
     match (found.next(), found.next()) {
         (Some(factory), None) => Ok(factory.key.clone()),
         (None, _) => bail!("there is no factory {name:?}. Factories: {}", all.iter().map(|f| f.key.as_str()).collect::<Vec<_>>().join(", ")),
@@ -204,6 +204,19 @@ mod tests {
         assert!(run(&temp, &["replay", &file.to_string_lossy(), "soon"], &[], None, (None, None), false).is_err());
         let there: Vec<_> = std::fs::read_dir(&*temp).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(there, ["record.jsonl"]);
+    }
+
+    #[test]
+    fn emergency_stop_accepts_the_name_printed_by_status() {
+        let temp = Temp::new("cli-key-file");
+        let group = temp.join("project");
+        std::fs::create_dir_all(group.join(".canvas")).unwrap();
+        std::fs::write(group.join(".canvas/factory.yaml"), "name: Paint app\n").unwrap();
+        let reg = Registration { key: "paint-1".into(), folder: group.display().to_string(), group: "g".into(), canvas: "c".into(), name: "Art".into(), ..Default::default() };
+        set_connected(&temp, &[reg]).unwrap();
+        assert_eq!(key(&temp, "paint app").unwrap(), "paint-1");
+        assert_eq!(key(&temp, "Art").unwrap(), "paint-1");
+        assert_eq!(super::super::stages(&temp, "c")[0].name, "Paint app");
     }
 
     #[test]

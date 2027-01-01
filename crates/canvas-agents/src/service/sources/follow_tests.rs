@@ -1391,6 +1391,31 @@ fn sort_turn(stage: &Stage, calls: &Cell<usize>, answer: Answer) -> bool {
 const PLACED: Answer = || Ok(r#"{"result":"{\"goal\":\"WRK-001\",\"duplicate_of\":\"WRK-002\",\"status\":\"done\"}"}"#.into());
 
 #[test]
+fn an_in_flight_sort_is_discarded_when_the_switch_or_the_request_changes() {
+    for off in [false, true] {
+        let stage = to_sort();
+        sort_switch(&stage, true);
+        let run = |_: &[String], _: &[u8]| {
+            if off {
+                sort_switch(&stage, false);
+            } else {
+                stage.change(&mut |book| {
+                    book.todos[2].title = "A different request".into();
+                    book.todos[2].rev += 1;
+                    Ok(())
+                }).unwrap();
+            }
+            PLACED()
+        };
+        assert!(stage.world(|w| sorter::turn(&stage.hub, &stage.home.0, w, &run, "agent")));
+        assert!(stage.todo("WRK-003").suggestion.is_none());
+        sort_switch(&stage, true);
+        assert!(sort_turn(&stage, &Cell::new(0), PLACED));
+        assert!(stage.todo("WRK-003").suggestion.is_some());
+    }
+}
+
+#[test]
 fn a_ticket_that_gives_orders_changes_nothing() {
     let mut stage = to_sort();
     sort_switch(&stage, true);

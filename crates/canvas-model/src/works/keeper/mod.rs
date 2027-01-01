@@ -88,7 +88,7 @@ pub struct Clock {
 impl Clock {
     /// Local time as milliseconds since 1970.
     pub fn local_ms(&self) -> i64 {
-        self.wall_ms as i64 + i64::from(self.offset_min) * MIN as i64
+        i64::try_from(self.wall_ms).unwrap_or(i64::MAX).saturating_add(i64::from(self.offset_min) * MIN as i64)
     }
 }
 

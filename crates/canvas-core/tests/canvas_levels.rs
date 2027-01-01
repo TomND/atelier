@@ -271,6 +271,98 @@ fn without_knowledge_nothing_is_calm() {
 }
 
 #[test]
+fn worker_review_loop_and_session_have_independent_live_targets_at_every_level() {
+    use canvas_core::dialogs::{Action, Modal};
+    for gpu in [false, true] {
+        for level in LEVELS {
+            let mut canvas = doc();
+            canvas.groups.truncate(1);
+            (canvas.groups[0].w, canvas.groups[0].h) = (360, 100);
+            canvas.nodes.truncate(1);
+            let mut page = factory(4);
+            for (run, stage) in page.runs.iter_mut().zip(["Write", "Review", "Loop", "Chat"]) {
+                run.stage = stage.into();
+                run.agent = "helper".into();
+            }
+            page.runs[0].todo = "P-12".into();
+            page.runs[3].node = "p".into();
+            let (mut app, sent) = open(canvas, gpu, Some(page));
+            at(&mut app, level);
+            let before = serde_json::to_string(&app.doc).unwrap();
+            says(&mut app, gpu, &["▶ Running", "P-12", "Write", "Review", "Loop", "Chat", "helper", "Run 0", "Run 3"]);
+            let rows = model(&mut app).live_runs;
+            assert_eq!(rows.len(), 4);
+            for (i, row) in rows.iter().enumerate() {
+                let action = app.layout.hits.iter().find(|(r, _)| *r == row.rect).unwrap();
+                let canvas_core::dialogs::Hit::Toolbar(action) = &action.1 else { panic!() };
+                if i == 3 {
+                    assert_eq!(action, &Action::Open("p".into()));
+                } else {
+                    assert_eq!(action, &Action::FactoryLog { factory: "f".into(), run: format!("r{i}") });
+                }
+            }
+            app.run(rows[1].action.clone());
+            assert!(matches!(app.modals.last(), Some(Modal::Viewer(v)) if v.path.contains("r1")));
+            let Some(Modal::Viewer(v)) = app.modals.last() else { unreachable!() };
+            assert_eq!(v.buttons(), ["Refresh", "Close"]);
+            app.modals.clear();
+            let page = &mut app.works.page.as_mut().unwrap().factories[0];
+            page.runs.remove(1);
+            page.runs_total -= 1;
+            assert_eq!(model(&mut app).live_runs.len(), 3);
+            app.works.page.as_mut().unwrap().factories[0].fresh = Fresh::Unknown;
+            assert!(model(&mut app).live_runs.is_empty());
+            assert_eq!(before, serde_json::to_string(&app.doc).unwrap());
+            assert!(sent.try_recv().is_err());
+        }
+    }
+}
+
+#[test]
+fn a_low_factory_with_no_free_row_keeps_a_live_run_target_in_its_title() {
+    use canvas_core::dialogs::{Action, Hit};
+    for gpu in [false, true] {
+        let mut canvas = doc();
+        canvas.groups.truncate(1);
+        canvas.groups[0].h = 9;
+        let (mut app, _) = open(canvas, gpu, Some(factory(12)));
+        at(&mut app, LEVELS[2]);
+        says(&mut app, gpu, &["▶12"]);
+        assert!(app.layout.hits.iter().any(|(r, hit)| r.y == 0 && matches!(hit, Hit::Toolbar(Action::FactoryRuns { factory, offset: 0 }) if factory == "f")));
+        app.works.page.as_mut().unwrap().factories[0].fresh = Fresh::Unknown;
+        assert!(!app.group_chips(&app.doc.groups[0], true).iter().any(|c| matches!(c.action, Action::FactoryRuns { .. })));
+    }
+}
+
+#[test]
+fn a_short_group_opens_the_roster_and_nested_workers_keep_their_own_factory() {
+    use canvas_core::dialogs::Action;
+    for gpu in [false, true] {
+        let (mut app, _) = open(doc(), gpu, Some(factory(1)));
+        app.works.page.as_mut().unwrap().factories.push(FactoryPage { id: "nested".into(), group: "g-in".into(), ..factory(1) });
+        for level in LEVELS {
+            at(&mut app, level);
+            let rows = model(&mut app).live_runs;
+            for id in ["f", "nested"] {
+                let group = if id == "f" { "g" } else { "g-in" };
+                assert!(app.group_menu(group).1.iter().any(|i| i.action == Action::FactoryRuns { factory: id.into(), offset: 0 }));
+                if level.0 != Level::Far {
+                    assert!(rows.iter().any(|r| r.action == Action::FactoryLog { factory: id.into(), run: "r0".into() }));
+                }
+            }
+            if level.0 == Level::Middle {
+                assert_eq!(rows.len(), 2);
+                assert!(!rows[0].rect.intersects(rows[1].rect));
+            }
+        }
+        let (mut app, _) = open(doc(), gpu, Some(factory(5_000)));
+        at(&mut app, LEVELS[1]);
+        let rows = model(&mut app).live_runs;
+        assert!(matches!(&rows.last().unwrap().action, Action::FactoryRuns { factory, offset: 0 } if factory == "f"));
+    }
+}
+
+#[test]
 fn near_has_no_cards() {
     for gpu in [false, true] {
         for level in LEVELS {
@@ -333,6 +425,30 @@ fn five_thousand_runs_make_the_same_model() {
         // What differs is a number.
         let dump = |m: &CanvasModel| m.dump().lines().filter(|l| l.starts_with("  row")).map(words).collect::<Vec<_>>();
         assert_eq!(dump(&few), dump(&many), "{:?}", level.0);
+    }
+}
+
+#[test]
+fn middle_recounts_a_replacement_roster_even_at_the_same_size_and_service_time() {
+    for gpu in [false, true] {
+        // Leave all three goal lanes visible beside the live roster.
+        let mut canvas = doc();
+        canvas.nodes.clear();
+        let mut page = factory(5_000);
+        page.loops.clear();
+        page.finished_total = 0;
+        let (mut app, _) = open(canvas, gpu, Some(page));
+        at(&mut app, LEVELS[1]);
+        let counts = |app: &mut App| texts(&model(app).cards[0]).join("\n");
+        let first = counts(&mut app);
+        assert!(first.contains("Goal 0  ▶ 1667 runs"), "{first}");
+        assert_eq!(counts(&mut app), first);
+        let mut page = app.works.page.clone().unwrap();
+        page.factories[0].runs[4_998].goal = "G1".into();
+        app.works.page = Some(page);
+        app.works.arrived = Some(std::time::Instant::now());
+        let next = counts(&mut app);
+        assert!(next.contains("Goal 0  ▶ 1666 runs") && next.contains("Goal 1  ▶ 1668 runs"), "{next}");
     }
 }
 

@@ -353,10 +353,11 @@ fn question(request: &canvas_model::works::RequestView, now: u64) -> Item {
 pub(crate) fn run_line(app: &App, run: &canvas_model::works::RunView, narrow: bool) -> Item {
     let age = format_age(run.since_ms, data::now(app));
     let stage = clean(&run.stage);
+    let state = run.live_state();
     Item {
         id: format!("run:{}", run.id),
-        glyph: "▶",
-        tone: Tone::Good,
+        glyph: state.glyph(),
+        tone: if state == RunState::Running { Tone::Good } else { Tone::Needs },
         text: run.title.clone(),
         right: format!("{stage} · {age}"),
         link: if narrow { "" } else { "view" },

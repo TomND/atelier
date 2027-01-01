@@ -54,7 +54,7 @@ pub const STILL_MS: u64 = 10 * super::MIN;
 
 /// What a person's yes to work that acts outside permits, word for word as in
 /// the documents.
-pub const PROMISE: &str = "One yes, one start; again without a question only when the start is proven not to have happened, or the worker says that it failed and changed nothing outside.";
+pub const PROMISE: &str = "One yes, one start; again without a question only when the start is proven not to have happened.";
 
 /// What a maker uses up of the yes that the step has now: the yes is for the
 /// step, whichever of its stages runs first.
@@ -78,7 +78,7 @@ impl Core<'_> {
     /// nothing more. Then the step has no yes, and names that run.
     fn use_up(&mut self, item: &WorkItem, rec: &ItemRec) -> Option<ItemRec> {
         let checker = self.file().stage(&rec.stage).is_some_and(|s| s.checks.is_some());
-        let yes = (!checker && rec.yes.as_deref().is_some_and(is_act)).then(|| yes_key(&item.id, rec));
+        let yes = (!checker && rec.yes.is_some()).then(|| yes_key(&item.id, rec));
         let logged = rec.logged.as_ref().map(|(_, run, _)| use_key(run));
         let run = [yes, logged].into_iter().flatten().find_map(|key| self.spent_by(&key))?;
         // The file does not say which of several stages acts outside, so the
@@ -663,7 +663,9 @@ impl Core<'_> {
     pub fn approval<'b>(&self, item: &WorkItem, rec: &ItemRec, standing: &'b [Standing], has: Option<&'b Standing>) -> Option<&'b Standing> {
         let action = rec.hint.action.as_ref()?;
         if let StandingAction::MergeAfter { check, .. } = action {
-            let passed = rec.passed.get(check) == Some(&item.text_hash) || self.f.passed.iter().any(|(i, c)| *i == item.id && c == check);
+            // A local checker proves the step's text, never the current PR head.
+            let local = !item.thing.known() && !rec.thing.known() && rec.passed.get(check) == Some(&item.text_hash);
+            let passed = local || self.f.passed.iter().any(|(i, c)| *i == item.id && c == check);
             if !passed {
                 return None;
             }
@@ -835,10 +837,10 @@ impl Core<'_> {
         if said_yes(item, rec) || self.approval(item, rec, standing, has).is_some() {
             return None;
         }
-        // No check comes before the stage that acts when there is no pull
-        // request, and none while it waits when a stage of the file is the check.
+        // Before a PR exists, a local stage can be the check. Once there is
+        // a PR its forge check may share a name with any stage (e.g. build).
         let at = self.acts_at(item);
-        if rec.stage != at && !rec.thing.known() || self.file().stage(check).is_some() {
+        if !rec.thing.known() && (rec.stage != at || self.file().stage(check).is_some()) {
             return None;
         }
         let by = has.or_else(|| covers(standing, action, &at, self.c))?;
@@ -1059,7 +1061,7 @@ impl Core<'_> {
         let yes = rec.yes.clone().filter(|_| said_yes(item, rec));
         let spends = match (&id, &yes) {
             (Some(run), _) => use_key(run),
-            (_, Some(yes)) if !checker && is_act(yes) => yes_key(&item.id, rec),
+            (_, Some(_)) if !checker => yes_key(&item.id, rec),
             _ => String::new(),
         };
         let used = yes.is_some().then(|| spends.clone()).filter(|key| !key.is_empty());

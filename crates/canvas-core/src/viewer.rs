@@ -14,10 +14,20 @@ const TAB: usize = 4;
 
 pub const OPEN_IN_VSCODE: &str = "Open in VS Code";
 pub const COPY_PATH: &str = "Copy path";
+pub const REFRESH: &str = "Refresh";
 pub const CLOSE: &str = "Close";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FactoryRequest {
+    pub factory: String,
+    pub run: Option<String>,
+    pub offset: u32,
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Viewer {
+    /// Request identity also distinguishes closing and reopening the same run.
+    pub factory_request: Option<std::sync::Arc<FactoryRequest>>,
     /// Absolute path on the service's machine.
     pub path: String,
     pub folder: bool,
@@ -62,14 +72,18 @@ pub enum ViewerKey {
 
 fn printable(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
+    let mut column = 0;
     for c in line.chars() {
         match c {
             '\t' => {
-                let pad = TAB - out.chars().count() % TAB;
+                let pad = TAB - column % TAB;
                 out.extend(std::iter::repeat_n(' ', pad));
+                column += pad;
             }
-            c if c.is_control() => out.push('·'),
-            c => out.push(c),
+            c => {
+                out.push(if c.is_control() { '·' } else { c });
+                column += 1;
+            }
         }
     }
     out
@@ -81,6 +95,7 @@ impl Viewer {
     }
 
     pub fn buttons(&self) -> Vec<&'static str> {
+        if self.factory_request.is_some() { return vec![REFRESH, CLOSE]; }
         let mut buttons = Vec::with_capacity(3);
         if self.vscode.is_some() {
             buttons.push(OPEN_IN_VSCODE);
@@ -218,7 +233,7 @@ impl Viewer {
         }
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => return ViewerKey::Close,
-            KeyCode::Char('c') if ctrl => return ViewerKey::Button(COPY_PATH),
+            KeyCode::Char('c') if ctrl && self.factory_request.is_none() => return ViewerKey::Button(COPY_PATH),
             KeyCode::Enter => return ViewerKey::Button(buttons[self.sel.min(buttons.len() - 1)]),
             KeyCode::Tab => self.sel = (self.sel + 1) % buttons.len(),
             KeyCode::BackTab => self.sel = (self.sel + buttons.len() - 1) % buttons.len(),
@@ -247,6 +262,7 @@ mod tests {
 
     #[test]
     fn text_is_made_printable_and_scrolls_within_bounds() {
+        assert_eq!(printable(&"é\t".repeat(32_768)), "é   ".repeat(32_768));
         let mut viewer = Viewer::new(r"C:\x\log.txt".into(), false, Some(40), None);
         let text: String = (1..=100).map(|n| format!("line {n}\tend\x1b\n")).collect();
         viewer.set_text(&text, true);

@@ -165,6 +165,11 @@ impl App {
             Modal::Viewer(viewer) => match viewer.key(&key) {
                 crate::viewer::ViewerKey::Keep => Outcome::Keep,
                 crate::viewer::ViewerKey::Close => Outcome::Close,
+                crate::viewer::ViewerKey::Button(crate::viewer::REFRESH) => match viewer.factory_request.as_deref() {
+                    Some(crate::viewer::FactoryRequest { factory, run: Some(run), .. }) => Outcome::CloseAndRun(Action::FactoryLog { factory: factory.clone(), run: run.clone() }),
+                    Some(request) => Outcome::CloseAndRun(Action::FactoryRuns { factory: request.factory.clone(), offset: request.offset }),
+                    None => Outcome::Keep,
+                },
                 crate::viewer::ViewerKey::Button(button) if self.viewer_button(viewer, button) => Outcome::Close,
                 crate::viewer::ViewerKey::Button(_) => Outcome::Keep,
                 crate::viewer::ViewerKey::Open(i) => match viewer.entry_path(Some(i), self.info.path_style()) {

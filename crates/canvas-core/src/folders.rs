@@ -37,6 +37,7 @@ impl Chip {
     /// to set something up.
     pub fn rank(&self) -> u8 {
         match &self.action {
+            Action::FactoryRuns { .. } => 7,
             Action::Tasks(_) if self.attention => 6,
             Action::Notebook(_) if self.lit => 5,
             Action::Tasks(_) if self.lit => 4,
@@ -96,6 +97,13 @@ impl App {
         }
         let mut chips = Vec::new();
         let chip = |label: &str, action: Action, lit: bool| Chip { label: label.to_owned(), action, lit, attention: false };
+        // A title and one summary line leave no interior for individual runs.
+        if self.group_screen(group).3 <= 3 && let Some(factory) = self.factory_of(&group.id) {
+            let count = self.live_count(factory);
+            if count > 0 {
+                chips.push(chip(&format!(" ▶{count} "), Action::FactoryRuns { factory: factory.id.clone(), offset: 0 }, true));
+            }
+        }
         let passives = self.group_passives(&group.id).len();
         if !self.demo && (passives > 0 || !group.is_automations()) {
             let panel = Action::Visual(VisualAction::GroupPassives(group.id.clone()));

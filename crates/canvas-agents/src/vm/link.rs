@@ -616,14 +616,13 @@ impl Links {
             std::thread::Builder::new().name("sat-link-writer".into()).spawn(move || write_lanes(writer, io_rx, other_rx, stopped, heard, closer))?
         };
         let current = Arc::new(Link { sandbox: sandbox.clone(), satellite: id.clone(), roots: hello.roots.clone(), guest_home: hello.home.clone(), mcp_port: hello.mcp_port, epoch, io, other, closer: closer.clone(), streams: Mutex::default() });
-        if let Some(old) = lock(&self.links).insert(sandbox.clone(), current.clone()) {
+        if let Some(old) = self.welcome(&current, &hello)? {
             old.closer.close();
             // The older link's MCP sessions end with it (the guest's clients start new ones on this link).
             self.mcp.link_ended(&sandbox);
         }
         update_record(&self.home, &sandbox, |r| (r.linked, r.since_ms) = (true, now_ms()));
         (self.log)(format!("VM {sandbox}: satellite linked ({} on {}, {} terminal(s) there)", hello.build, hello.platform, hello.terms.len()));
-        self.welcome(&current, &hello);
         let result = self.read_loop(&mut reader, &current, &heard);
         {
             let mut links = lock(&self.links);
@@ -649,11 +648,15 @@ impl Links {
     /// satellite replays each from there), sends input not acknowledged yet
     /// and a stop asked for meanwhile. Input numbering goes on from what the
     /// satellite applied (a restarted hub numbers anew).
-    fn welcome(&self, link: &Link, hello: &HelloInfo) {
-        let mine: Vec<Arc<Remote>> = self.remotes().into_iter().filter(|r| lock(&r.state).sandbox == link.sandbox).collect();
+    fn welcome(&self, link: &Arc<Link>, hello: &HelloInfo) -> Result<Option<Arc<Link>>> {
+        // A terminal's input takes its state lock before looking up the link.
+        // Keep that order and a stable order between simultaneous reconnects:
+        // input is either in this replay or sent directly, never both.
+        let mut mine: Vec<Arc<Remote>> = self.remotes().into_iter().filter(|r| lock(&r.state).sandbox == link.sandbox).collect();
+        mine.sort_unstable_by(|a, b| a.term.cmp(&b.term));
+        let mut states: Vec<_> = mine.iter().map(|r| lock(&r.state)).collect();
         let mut terms = Vec::new();
-        for remote in &mine {
-            let mut state = lock(&remote.state);
+        for (remote, state) in mine.iter().zip(&mut states) {
             if let Some(held) = hello.terms.iter().find(|h| h.term == remote.term && h.generation == state.generation) {
                 state.next_seq = state.next_seq.max(held.input_acked);
             }
@@ -664,8 +667,9 @@ impl Links {
         }
         let welcome = WelcomeInfo { terms, stats_secs: stats_secs() };
         if !link.send(true, SatDown::Welcome { json: serde_json::to_string(&welcome).unwrap_or_default() }) {
-            return;
+            bail!("the VM link closed before Welcome");
         }
+        let old = lock(&self.links).insert(link.sandbox.clone(), link.clone());
         let stops: Vec<(String, u64)> = {
             let mut stops = lock(&self.stops);
             let (mine, others): (Vec<_>, Vec<_>) = stops.drain(..).partition(|(sandbox, _, _)| *sandbox == link.sandbox);
@@ -675,8 +679,7 @@ impl Links {
         for (term, generation) in stops {
             link.send(true, SatDown::Stop { term, generation, force: true });
         }
-        for remote in &mine {
-            let state = lock(&remote.state);
+        for (remote, state) in mine.iter().zip(states) {
             if !state.spawned || state.exited {
                 continue;
             }
@@ -684,6 +687,7 @@ impl Links {
                 link.send(true, SatDown::Input { term: remote.term.clone(), generation: state.generation, seq: *seq, bytes: bytes.clone() });
             }
         }
+        Ok(old)
     }
 
     fn read_loop(&self, reader: &mut FrameReader, link: &Link, heard: &AtomicU64) -> Result<()> {
@@ -1281,6 +1285,36 @@ mod tests {
         assert!(matches!(sat.next(), SatDown::Welcome { .. }));
         sat.writer.send(&ClientMsg::Input { id: BOX.into(), input: Input::Raw(b"x".to_vec()) }).unwrap();
         assert!(sat.served.join().unwrap().unwrap_err().to_string().contains("client's message"));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_link_is_not_advertised_before_welcome_and_buffered_input() {
+        let home = home();
+        let (linked, notified) = bounded(1);
+        let (release, wait) = bounded(1);
+        let links = Links::new(&home, Arc::new(move |line| {
+            if line.contains("satellite linked (") {
+                linked.send(()).unwrap();
+                wait.recv().unwrap();
+            }
+        }));
+        let minted = super::super::store::Satellites::new(&home).mint(A).unwrap();
+        let _terminal = adopted(&home, &links, A);
+        let remote = links.remotes().pop().unwrap();
+        lock(&remote.state).resuming_until = now_ms() + RESUME_WAIT_MS;
+        remote.input(b"first".to_vec());
+        let mut sat = Sat::connect(&links, &minted.id);
+        sat.hello(A, vec![TermHeld { term: BOX.into(), generation: 7, end: 0, alive: true, input_acked: 0 }]);
+        notified.recv_timeout(Duration::from_secs(5)).unwrap();
+        remote.input(b"second".to_vec());
+        release.send(()).unwrap();
+        assert!(matches!(sat.next(), SatDown::Welcome { .. }));
+        assert!(matches!(sat.next(), SatDown::Input { seq: 1, ref bytes, .. } if bytes == b"first"));
+        assert!(matches!(sat.next(), SatDown::Input { seq: 2, ref bytes, .. } if bytes == b"second"));
+        remote.resize(80, 25);
+        assert!(matches!(sat.next(), SatDown::Resize { .. }), "neither input is sent twice");
+        sat.close().unwrap();
         let _ = std::fs::remove_dir_all(home);
     }
 

@@ -181,10 +181,11 @@ impl PageInput {
             _ => Vec::new(),
         };
         let handled = if source == PageSource::Engine { handled(&todos, view.keeper.as_deref(), around.handled_since_ms.unwrap_or_else(|| last_brief(base.brief.at_minutes, &view.clock))) } else { Vec::new() };
+        let name = Some(base.name.clone()).filter(|name| !name.trim().is_empty()).unwrap_or_else(|| view.reg.name.clone());
         PageInput {
             key: view.reg.key.clone(),
             group: view.reg.group.clone(),
-            name: Some(base.name.clone()).filter(|name| !name.trim().is_empty()).unwrap_or_else(|| view.reg.name.clone()),
+            name: name.clone(),
             folder: view.reg.folder.clone(),
             source,
             round_label: base.labels.round.clone(),
@@ -229,7 +230,7 @@ impl PageInput {
             findings: view.findings.clone(),
             unconnected: view.to_approve.as_ref().map(|(fingerprint, difference)| Unconnected {
                 group: view.reg.group.clone(),
-                name: view.reg.name.clone(),
+                name,
                 path: Path::new(&view.reg.folder).join(".canvas").join(world::FILE).display().to_string(),
                 // The parts and what is approved must be of the same file.
                 fingerprint: if around.offer.fingerprint == *fingerprint { fingerprint.clone() } else { String::new() },
@@ -432,6 +433,74 @@ pub fn summary(view: &View) -> String {
     }
 }
 
+/// Share the run projection with a second Atelier watching status.json.
+/// Count stages directly: do not simulate a second queue on every tick.
+pub(super) fn fill_status(status: &mut canvas_model::works::WatchedStatus, state: &KeeperState, facts: &Facts, clock: Clock) {
+    let seen = Seen { state, facts, clock, waits: Vec::new() };
+    status.runs = seen.runs();
+    let working: BTreeSet<_> = status.runs.iter().map(|r| r.todo.as_str()).collect();
+    let mut queued = BTreeMap::<&str, u32>::new();
+    for (id, item) in &state.items {
+        if item.queued_ms.is_some() && item.finished.is_none() && !working.contains(id.as_str()) {
+            *queued.entry(&item.stage).or_default() += 1;
+        }
+    }
+    status.stages = facts.file.base.stages.iter().map(|stage| {
+        let running = seen.active().filter(|(_, run)| run.stage == stage.id).count() as u32;
+        let waiting = queued.get(stage.id.as_str()).copied().unwrap_or_default();
+        StageView { id: stage.id.clone(), name: named(&stage.name, &stage.id), running, waiting, limit: stage.limit, full: running >= stage.limit && waiting > 0, ..Default::default() }
+    }).collect();
+}
+
+/// The same runs as the page, before the summary's length limit.
+pub fn live_runs(view: &View) -> Vec<RunView> {
+    if let (Some(state), Some(facts)) = (&view.keeper, &view.facts) {
+        return Seen { state, facts, clock: view.clock, waits: Vec::new() }.runs();
+    }
+    view.watched.as_ref().map(|s| s.runs.clone()).unwrap_or_default()
+}
+
+fn chat_run(run: &RunRec) -> bool {
+    matches!(run.whys.as_slice(), [PlanWhy::Question(turn)] if turn.starts_with("chat:"))
+}
+
+/// A request names a run, never a file. Follow only the service's own snapshot.
+pub fn transcript(home: &Path, view: &View, id: &str) -> Result<String, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const BYTES: u64 = 128 * 1024;
+    let gone = "This run is no longer live. Open Live runs again.";
+    let (base, relative) = if let Some(state) = &view.keeper {
+        let run = state.runs.get(id).filter(|run| run.active()).ok_or(gone)?;
+        if chat_run(run) { return Err("Read the conversation in Factory chat in the owner's window.".into()); }
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            return Err(gone.into());
+        }
+        (super::dir(home, &view.reg.key), PathBuf::from("runs").join(id).join(super::spawn::LOG))
+    } else {
+        let status = view.watched.as_ref().ok_or(gone)?;
+        let mut found = status.runs.iter().filter(|r| r.id == id && !id.is_empty());
+        let run = found.next().ok_or(gone)?;
+        if found.next().is_some() || run.transcript.is_empty() {
+            return Err("Give the watched run a unique id and a transcript path relative to its group folder.".into());
+        }
+        (PathBuf::from(&view.reg.folder), PathBuf::from(file::inside(&run.transcript)?))
+    };
+    let failed = |e| format!("Cannot read the transcript yet: {e}. Check the run in Factory Health.");
+    let base = base.canonicalize().map_err(failed)?;
+    let path = base.join(relative).canonicalize().map_err(failed)?;
+    if !path.starts_with(&base) || !path.is_file() {
+        return Err("The transcript must be a file inside the factory folder.".into());
+    }
+    let mut file = std::fs::File::open(path).map_err(failed)?;
+    let start = file.metadata().map_err(failed)?.len().saturating_sub(BYTES);
+    file.seek(SeekFrom::Start(start)).map_err(failed)?;
+    let mut bytes = Vec::new();
+    file.take(BYTES).read_to_end(&mut bytes).map_err(failed)?;
+    if bytes.is_empty() { return Ok("No output yet. Open the run again after its next update.".into()); }
+    let text = super::secrets::redactor(home)?.text(&String::from_utf8_lossy(&bytes));
+    Ok(if start == 0 { text } else { format!("Earlier output omitted (last 128 KiB).\n{text}") })
+}
+
 /// The engine at its last look.
 struct Seen<'a> {
     state: &'a KeeperState,
@@ -562,8 +631,22 @@ impl Seen<'_> {
         let quiet = self.state.active_ms.saturating_sub(run.beat_active_ms);
         RunView {
             id: id.to_owned(),
-            title: self.title(id, run),
-            stage: self.facts.file.stage(&run.stage).map_or_else(|| run.stage.clone(), |stage| named(&stage.name, &stage.id)),
+            state: Some(match run.phase {
+                _ if run.unknown_since.is_some() => RunState::Unknown,
+                _ if !run.waits_for.is_empty() || run.kill.is_some() => RunState::Held,
+                Phase::Intended => RunState::Held,
+                Phase::Running => RunState::Running,
+                Phase::Ended(_) => RunState::Failed,
+            }),
+            transcript: if chat_run(run) { String::new() } else { format!("runs/{id}/{}", super::spawn::LOG) },
+            title: if chat_run(run) { "Factory chat".into() } else { self.title(id, run) },
+            stage: self.facts.file.stage(&run.stage).map_or_else(|| match run.role {
+                Role::Loop => "Loop".into(),
+                Role::Planner if chat_run(run) => "Chat".into(),
+                Role::Planner => "Planner".into(),
+                Role::Probe => "Probe".into(),
+                _ => run.stage.clone(),
+            }, |stage| named(&stage.name, &stage.id)),
             agent: if run.agent.is_empty() { run.program.clone() } else { run.agent.clone() },
             since_ms: run.started_ms,
             seen_ms: self.clock.wall_ms.saturating_sub(quiet).max(run.started_ms),
@@ -571,7 +654,7 @@ impl Seen<'_> {
             node: String::new(),
             todo: run.item.clone().unwrap_or_default(),
             goal: item.and_then(|item| item.goal.clone()).unwrap_or_default(),
-            tries: if run.item.is_some() { if run.active() { tries + 1 } else { tries }.min(255) as u8 } else { 0 },
+            tries: if run.item.is_some() { if run.active() { tries.saturating_add(1) } else { tries }.min(255) as u8 } else { 0 },
             of: if run.item.is_some() { self.facts.file.base.limits.tries.min(255) as u8 } else { 0 },
             error,
         }
@@ -1184,6 +1267,7 @@ mod tests {
         assert_eq!(engine.live_until_ms, NOW + 600_000);
         assert_eq!(engine.lists.iter().map(|list| (list.kind.as_str(), list.lines.len())).collect::<Vec<_>>(), [("finished", 5)], "the question of an agent is not in it");
         assert_eq!(engine.unconnected.as_ref().unwrap().fingerprint, "f2");
+        assert_eq!(engine.unconnected.as_ref().unwrap().name, engine.name);
         assert!(engine.wrong.iter().any(|one| one.text == "PNT-2 failed") && !engine.wrong.iter().any(|one| one.text.starts_with(NOT_APPROVED)), "{:?}", engine.wrong);
         assert!(engine.gaps.iter().any(|gap| gap.contains("the last look failed")));
         assert_eq!(engine.health.links.iter().map(|link| link.name.as_str()).collect::<Vec<_>>(), ["watch entry", "service", "keeper", "planner", "workers"]);
@@ -1193,6 +1277,83 @@ mod tests {
         assert_eq!(old.machine, canvas_model::works::MachineView::default());
         assert!(serde_json::to_value(old).unwrap().get("machine").is_none());
         assert!(watched.controls[0].on && watched.health == HealthView::default());
+    }
+
+    #[test]
+    fn chat_has_one_roster_identity_but_only_the_owner_chat_shows_its_output() {
+        let mut facts = Facts { file: spec(), approved: true, ..Default::default() };
+        facts.file.base.name = "Studio".into();
+        facts.asks.chat.push(canvas_model::works::ChatTurn { id: "chat:1".into(), text: "/act pause".into(), ..Default::default() });
+        let mut state = KeeperState::default();
+        state.planner.run = Some("r1".into());
+        state.runs.insert("r1".into(), RunRec { role: Role::Planner, phase: Phase::Running, whys: vec![PlanWhy::Question("chat:1".into())], ..Default::default() });
+        let mut status = WatchedStatus::default();
+        fill_status(&mut status, &state, &facts, Clock { wall_ms: NOW, ..Default::default() });
+        let view = view(state, facts);
+        let page = plain(&view);
+        assert_eq!(page.name, "Studio");
+        assert_eq!(page.runs, live_runs(&view));
+        assert_eq!(page.runs, status.runs);
+        assert_eq!(page.runs[0].title, "Factory chat");
+        assert!(page.runs[0].transcript.is_empty());
+        let temp = super::super::testing::Temp::new("chat-roster");
+        let dir = super::super::dir(&temp, &view.reg.key).join("runs/r1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("out.log"), "private output").unwrap();
+        assert!(transcript(&temp, &view, "r1").is_err());
+        let source = super::super::chat::source(&view.reg.key, "r1");
+        let views = [view];
+        assert!(super::super::chat::delegated(&views, "c1", &source).is_some());
+        assert!(super::super::chat::delegated(&views, "other", &source).is_none());
+    }
+
+    #[test]
+    fn the_status_file_names_the_same_live_workers_as_the_page() {
+        use canvas_model::works::keeper::watched;
+        let (view, ..) = busy();
+        let state = view.keeper.as_deref().unwrap();
+        let facts = view.facts.as_deref().unwrap();
+        let mut status = WatchedStatus::default();
+        fill_status(&mut status, state, facts, view.clock);
+        let read = watched::read(&watched::write(&status)).unwrap();
+        let page = plain(&view);
+        assert_eq!(read.runs, page.runs);
+        assert_eq!(read.stages.iter().find(|s| s.id == "build").unwrap().running, 1);
+        assert_eq!(read.runs[0].transcript, "runs/r1/out.log");
+        assert_eq!(read.runs[0].todo, "PNT-1");
+        assert_eq!(read.runs[0].stage, "Build");
+    }
+
+    #[test]
+    fn live_run_lookup_uses_the_engine_snapshot_and_only_its_own_output() {
+        let (view, ..) = busy();
+        let temp = super::super::testing::Temp::new("run-transcript");
+        let dir = super::super::dir(&temp, &view.reg.key).join("runs").join("r1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("out.log"), "line\n".repeat(100_000) + "latest").unwrap();
+        let runs = live_runs(&view);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].todo, "PNT-1");
+        assert_eq!(runs[0].state, Some(RunState::Running));
+        let mut starting = view.clone();
+        let run = std::sync::Arc::make_mut(starting.keeper.as_mut().unwrap()).runs.get_mut("r1").unwrap();
+        run.phase = Phase::Intended;
+        std::sync::Arc::make_mut(starting.keeper.as_mut().unwrap()).items.get_mut("PNT-1").unwrap().tries = u32::MAX;
+        assert_eq!(live_runs(&starting)[0].tries, 255);
+        assert_eq!(live_runs(&starting)[0].state, Some(RunState::Held));
+        let text = transcript(&temp, &view, "r1").unwrap();
+        assert!(text.ends_with("latest") && text.len() < 500_000);
+        for bad in ["r2", "../r1", "r1:stream", "r1\\..", ""] {
+            assert!(transcript(&temp, &view, bad).is_err());
+        }
+        let mut watched = view;
+        watched.keeper = None;
+        watched.reg.folder = dir.display().to_string();
+        for path in ["out.log", "../out.log", "C:\\out.log", "out.log:stream"] {
+            let run = RunView { id: "watch".into(), transcript: path.into(), ..Default::default() };
+            watched.watched = Some(std::sync::Arc::new(canvas_model::works::WatchedStatus { runs: vec![run], ..Default::default() }));
+            assert_eq!(transcript(&temp, &watched, "watch").is_ok(), path == "out.log");
+        }
     }
 
     #[test]

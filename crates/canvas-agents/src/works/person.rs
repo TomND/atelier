@@ -94,7 +94,7 @@ impl Doing<'_> {
         match op {
             Op::RoundStart { title, build, .. } => {
                 let (started, person) = self.rounds(|rounds| rounds.start(title, build, self.by, self.now_ms))?;
-                self.leave(&started.moved)?;
+                if let Some(old) = started.ended { self.leave(&started.moved, &old)?; }
                 self.save(person)?;
                 told("The round is open.".into())
             }
@@ -102,7 +102,7 @@ impl Doing<'_> {
             Op::RoundEnd { round, .. } => {
                 let ((), person) = self.rounds(|rounds| rounds.end(round, self.by, self.now_ms))?;
                 let notes: Vec<String> = person.rounds.list.iter().filter(|one| one.id == *round).flat_map(|one| one.notes.iter().map(|note| note.todo.clone())).collect();
-                self.leave(&notes)?;
+                self.leave(&notes, round)?;
                 self.save(person)?;
                 self.outside.event("works.round.ended", serde_json::json!({ "factory": self.key, "round": round }));
                 told("The round has ended.".into())
@@ -137,14 +137,14 @@ impl Doing<'_> {
     }
 
     /// Open notes of a round that has ended are requests like the others.
-    fn leave(&self, todos: &[String]) -> Result<(), String> {
+    fn leave(&self, todos: &[String], round: &str) -> Result<(), String> {
         if todos.is_empty() {
             return Ok(());
         }
         self.book(&mut |book: &mut TodoBook| {
             let mut events = Vec::new();
             for id in todos {
-                if book.todo(id).is_some_and(|todo| todo.status.open() && todo.round.is_some()) {
+                if book.todo(id).is_some_and(|todo| todo.status.open() && todo.round.as_deref() == Some(round)) {
                     let update = TodoUpdate { id: id.clone(), round: Some(String::new()), ..TodoUpdate::default() };
                     events.extend(book.apply(TodoOp::Update(Box::new(update)), self.by, &self.ctx())?.events);
                 }
@@ -170,11 +170,11 @@ impl Doing<'_> {
         let body = body.join("\n\n");
         let mut made = None;
         self.book(&mut |book: &mut TodoBook| {
-            if let Some(there) = book.todos.iter().find(|todo| todo.round.as_deref() == Some(round) && todo.title == title.trim_end() && todo.body == body && todo.status.open() && !known.contains(&todo.id.as_str())) {
+            let board = book.default_board(Some(self.group)).ok_or("the group has no todo board")?.id.clone();
+            if let Some(there) = book.todos.iter().find(|todo| todo.board == board && todo.level == Level::Request && todo.round.as_deref() == Some(round) && todo.title == title.trim_end() && todo.body == body && todo.status.open() && !known.contains(&todo.id.as_str())) {
                 made = Some(there.id.clone());
                 return Ok(Vec::new());
             }
-            let board = book.default_board(Some(self.group)).ok_or("the group has no todo board")?.id.clone();
             let new = NewTodo { board, title: title.clone(), body: body.clone(), level: Some(Level::Request), round: Some(round.to_owned()), ..NewTodo::default() };
             let applied = book.apply(TodoOp::Add(Box::new(new)), self.by, &self.ctx())?;
             made = applied.created;
@@ -373,6 +373,25 @@ mod tests {
         fn note(&self, round: &str, words: &str, picture: &str) -> Result<String, String> {
             self.does(Op::RoundNote { factory: "k".into(), round: round.into(), words: words.into(), picture: picture.into(), build: "7".into() })
         }
+    }
+
+    #[test]
+    fn a_note_retry_cannot_adopt_another_factorys_request_or_clear_its_new_round() {
+        let t = test("person-round-scope");
+        let round = t.start();
+        {
+            let mut book = t.desk.book.lock().unwrap();
+            let other = TodoOp::AddBoard { name: "Other".into(), prefix: Some("OTH".into()), parent: None, groups: vec!["g2".into()], x: None, y: None };
+            book.apply(other, &Actor::human(), &Ctx::at(2)).unwrap();
+            let note = NewTodo { board: "Other".into(), title: "Red".into(), body: "Build: 7".into(), level: Some(Level::Request), round: Some(round.clone()), ..Default::default() };
+            book.apply(TodoOp::Add(Box::new(note)), &Actor::human(), &Ctx::at(3)).unwrap();
+        }
+        t.note(&round, "Red", "").unwrap();
+        assert_eq!(t.kept().rounds.list[0].notes[0].todo, "PNT-001");
+        let update = TodoUpdate { id: "PNT-001".into(), round: Some("round2".into()), ..Default::default() };
+        t.desk.book.lock().unwrap().apply(TodoOp::Update(Box::new(update)), &Actor::human(), &Ctx::at(105)).unwrap();
+        t.does(Op::RoundEnd { factory: "k".into(), round }).unwrap();
+        assert_eq!(t.todo("PNT-001").round.as_deref(), Some("round2"));
     }
 
     #[test]

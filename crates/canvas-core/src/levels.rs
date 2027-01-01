@@ -81,6 +81,7 @@ pub struct State {
     pub(crate) resting: Option<HashMap<String, u64>>,
     /// The group of each box (`Doc::group_places`), while a frame is made.
     pub(crate) places: Option<Vec<Option<usize>>>,
+    pub(crate) lanes: std::cell::RefCell<crate::group_cards::LaneCache>,
 }
 
 /// Where the GUI opens a canvas from far whose exact scale nobody kept: just
@@ -97,7 +98,7 @@ impl State {
         if scale.is_some() && shown == Some(Level::Middle) && doc.ui.level_lock.is_none() {
             doc.view.zoom = doc.view.zoom.min(1);
         }
-        State { shown, scale, resting: None, places: None }
+        State { shown, scale, ..State::default() }
     }
 }
 

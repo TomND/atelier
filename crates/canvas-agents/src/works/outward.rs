@@ -16,8 +16,8 @@ const EVERY_MS: u64 = 60_000;
 /// `<home>/works/<key>/status.json`: written each minute and after a change.
 pub struct StatusFile {
     path: PathBuf,
-    /// When, and the text without its time.
-    written: Option<(u64, String)>,
+    /// When, and the facts without heartbeat times.
+    written: Option<(u64, WatchedStatus)>,
 }
 
 impl StatusFile {
@@ -28,12 +28,25 @@ impl StatusFile {
 
     /// `Ok(false)`: nothing is due.
     pub fn write(&mut self, status: &WatchedStatus, now_ms: u64) -> io::Result<bool> {
-        let same = watched::write(&WatchedStatus { at_ms: 0, ..status.clone() });
+        let mut same = WatchedStatus { at_ms: 0, ..status.clone() };
+        for run in &mut same.runs { run.seen_ms = 0; }
         // Also after the clock went back.
-        if self.written.as_ref().is_some_and(|(at, text)| *text == same && now_ms.abs_diff(*at) < EVERY_MS) {
+        if self.written.as_ref().is_some_and(|(at, last)| *last == same && now_ms.abs_diff(*at) < EVERY_MS) {
             return Ok(false);
         }
-        canvas_sys::fs::write_private(&self.path, watched::write(&WatchedStatus { at_ms: now_ms, ..status.clone() }).as_bytes())?;
+        let mut snapshot = WatchedStatus { at_ms: now_ms, ..status.clone() };
+        // Match the reader's bounds. Shrink only the tail and keep the count
+        // even when a status has unusually long multi-byte titles.
+        let mut keep = snapshot.runs.len().min(watched::MAX_LIST);
+        let text = loop {
+            snapshot.more = status.more.saturating_add((status.runs.len() - keep) as u32);
+            snapshot.runs.truncate(keep);
+            let text = watched::write(&snapshot);
+            if text.len() <= canvas_model::works::keeper::file::MAX_BYTES { break text; }
+            if keep == 0 { return Err(io::Error::other("the status is too large to watch")); }
+            keep /= 2;
+        };
+        canvas_sys::fs::write_private(&self.path, text.as_bytes())?;
         self.written = Some((now_ms, same));
         Ok(true)
     }
@@ -67,6 +80,32 @@ mod tests {
         assert!(file.write(&status, 61_001).unwrap());
         assert_eq!(read().summary, "1 step");
         assert!(file.write(&status, 0).unwrap(), "the clock went back");
+    }
+
+    #[test]
+    fn a_large_roster_stays_readable_and_reports_omissions() {
+        let temp = Temp::new("status-many");
+        let mut file = StatusFile::new(&temp);
+        let runs = (0..500).map(|n| canvas_model::works::RunView { id: format!("r{n}"), title: "界".repeat(500), ..Default::default() }).collect();
+        file.write(&WatchedStatus { runs, ..Default::default() }, 1).unwrap();
+        let text = super::super::world::read_text(&temp.join("status.json")).unwrap();
+        let read = watched::read(&text).unwrap();
+        assert_eq!(read.runs[0].id, "r0");
+        assert_eq!(read.runs.len() + read.more as usize, 500);
+    }
+
+    #[test]
+    fn heartbeats_do_not_rewrite_the_status_on_every_tick() {
+        let temp = Temp::new("status-beat");
+        let mut file = StatusFile::new(&temp);
+        let mut status = WatchedStatus { runs: vec![canvas_model::works::RunView { id: "r1".into(), seen_ms: 1, ..Default::default() }], ..Default::default() };
+        assert!(file.write(&status, 1).unwrap());
+        status.runs[0].seen_ms = 2;
+        assert!(!file.write(&status, 2).unwrap());
+        status.runs[0].id = "r2".into();
+        assert!(file.write(&status, 3).unwrap());
+        status.runs.clear();
+        assert!(file.write(&status, 4).unwrap());
     }
 
     #[test]
