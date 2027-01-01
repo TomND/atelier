@@ -21,6 +21,19 @@ env:
   ZIG_SHA256_MACOS: "b607e9b9234790a008116ae5bdb71c6243b84b9fb42a53a9e70fde41c06c536a"
 
 jobs:
+  page-proof:
+    if: github.ref == 'refs/heads/factory-oc-page' && contains(github.event.head_commit.message, '[faults]') && contains(github.event.head_commit.message, '[pictures]')
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [faults, pictures]
+    uses: ./.github/workflows/long.yml
+    with:
+      what: ${{ matrix.check }}
+
   # Builds the pinned libghostty-vt once per pin; the library is cached by the
   # checksum file that holds the Ghostty commit and Zig version.
   ghostty:
@@ -162,7 +175,6 @@ jobs:
 
   # libghostty-vt for macOS (Apple silicon), cached by the pin like Windows'.
   ghostty-macos:
-    if: github.ref != 'refs/heads/factory-oc-page' || contains(github.event.head_commit.message, '[mac]')
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -376,7 +388,6 @@ jobs:
   # core for iOS, the app on a simulator with its unit tests and its UI tests
   # against the mock service.
   ios:
-    if: github.ref != 'refs/heads/factory-oc-page' || contains(github.event.head_commit.message, '[mac]')
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -437,7 +448,6 @@ jobs:
   # libghostty-vt for Linux (glibc 2.35 floor), one per architecture, cached
   # by the pin's checksum file and the target triple.
   ghostty-linux:
-    if: github.ref != 'refs/heads/factory-oc-page' || contains(github.event.head_commit.message, '[linux]')
     strategy:
       matrix:
         include:
@@ -475,7 +485,6 @@ jobs:
   # The first day of each long run of the example factories (tests/works_long.rs);
   # long.yml has all days.
   factory-day:
-    if: github.ref != 'refs/heads/factory-oc-page' || contains(github.event.head_commit.message, '[selftest]')
     strategy:
       fail-fast: false
       matrix:
