@@ -176,7 +176,9 @@ fn queue_window(gui: &Gui, original: &Value) -> Result<()> {
             anyhow::ensure!(Instant::now() < deadline, "queue window: {answer}, {expression}");
         }
     };
-    check(&page, "(()=>{const b=document.querySelector('.viewport[data-mounted]');if(!b||b.querySelector('a')?.getAttribute('aria-setsize')!=='10000')return 'loading';b.scrollTop=b.scrollHeight;return 'yes'})()")?;
+    let geometry = check(&page, "(()=>{const b=document.querySelector('.viewport[data-mounted]');if(!b||b.querySelector('a')?.getAttribute('aria-setsize')!=='10000')return 'loading';b.scrollTop=b.scrollHeight;return 'yes'})()")?;
+    let pitch = gui.req(json!({"cmd":"webview", "eval":"(()=>{const b=document.querySelector('.viewport'),a=b.querySelectorAll('a');return String(a[1].offsetTop-a[0].offsetTop===a[0].offsetHeight && Math.abs(b.scrollHeight-10000*a[0].offsetHeight)<=1)})()"}))?;
+    anyhow::ensure!(pitch["result"] == "true", "virtual rows and spacers disagree: {pitch} {geometry}");
     let before = check(&page, "(()=>{const b=document.querySelector('.viewport');return b?.innerText.includes('work-9999')&&b.children.length<100?'yes':JSON.stringify([b?.scrollTop,b?.scrollHeight,b?.clientHeight,b?.children.length,b?.lastElementChild?.previousElementSibling?.textContent,document.visibilityState,typeof b?.refreshWindow])})()")?;
     page["factories"][0]["queue_total"] = json!(123);
     let after = check(&page, "(()=>{const b=document.querySelector('.viewport');return document.body.innerText.includes('123 waiting to start')&&b?.innerText.includes('work-9999')&&b.children.length<100?'yes':'waiting'})()")?;

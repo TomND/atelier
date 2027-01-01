@@ -2,7 +2,7 @@
 *{box-sizing:border-box}
 .part{display:contents}
 .viewport{height:45vh;overflow:auto;contain:strict;background:var(--panel)}
-.viewport a{display:block;padding:6px 10px;height:36px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-bottom:1px solid var(--line)}
+.viewport>a[href]{display:block;width:100%;padding:6px 10px;height:36px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-bottom:1px solid var(--line)}
 .viewport a:focus-visible{outline-offset:-3px}
 body{margin:0;background:var(--bg);color:#c9d1d9;font:14px/1.45 'Segoe UI',system-ui,sans-serif;overflow-wrap:anywhere}
 main{padding:16px 20px 36px;margin:auto}

@@ -32,6 +32,9 @@ function applyFactoryPatch(change) {
         const labels = JSON.parse(section.querySelector('template').content.textContent);
         const first = Number(section.dataset.window);
         const height = 36;
+        // The row and its spacers must use exactly the same pitch at every
+        // browser zoom. Keep list geometry independent of generic link styles.
+        box.style.overflowAnchor = 'none';
         let start = -1, end = -1;
         function paint() {
             const from = Math.max(0, Math.floor(box.scrollTop / height) - 6);
@@ -48,6 +51,7 @@ function applyFactoryPatch(change) {
             space(start);
             for (let i = start; i < end; i++) {
                 const a = document.createElement('a');
+                a.style.height = height + 'px';
                 a.textContent = a.title = labels[i];
                 a.href = prefix + root.dataset.frame + '/' + (first + i);
                 a.dataset.index = i;
