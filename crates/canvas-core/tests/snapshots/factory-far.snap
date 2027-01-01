@@ -7,8 +7,8 @@
  ◷  ▾ ▣ Paint app              4 │ ╎ Write 2/2 · Check 1/1       ╎  ╎             ╎·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
       ◧ Set folder…              │ ╎ 2 goals · 3 runs            ╎  ╎             ╎
  ⧉    ⟲ Passive: none · + add…   │ ╎ ✓ 1 on time · △ 1 late      ╎  ╎             ╎·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
-      ■ Lead                     │ ╎ ○ 4 quiet                   ╎  ╎             ╎
- ⌁    ■ Writer                   │ ╎ ▶ running · 2m              ╎  ╎             ╎·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+      ■ Lead                     │ ╎ ▶ 5m r1 Cache the fonts PA… ╎  ╎             ╎
+ ⌁    ■ Writer                   │ ╎ ▶ +2 live runs              ╎  ╎             ╎·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
       ■ Tester                   │ └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘  └╌╌╌╌╌╌╌╌╌╌╌╌╌┘
  ✦    ■ Notes                    │ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
     ▾ ▣ Operations             1 │
@@ -54,10 +54,11 @@ card g-paint Tile rect=0,0 124x34
   row "Write 2/2 · Check 1/1" action=Some(OpenWorks { factory: "paint", target: None })
   row "2 goals · 3 runs" action=Some(OpenWorks { factory: "paint", target: None })
   row "✓ 1 on time · △ 1 late" action=Some(OpenWorks { factory: "paint", target: Loop { id: "ideas" } })
-  row "○ 4 quiet" action=None
-  row "▶ running · 2m" action=Some(OpenWorks { factory: "paint", target: None })
 card g-ops Tile rect=132,0 60x34
   row "○1" action=None
+live 37,7 "▶ 5m r1 Cache the fonts PA…" action=FactoryLog { factory: "paint", run: "r1" }
+live 37,8 "▶ 2m r2 Measure PA-0" action=FactoryLog { factory: "paint", run: "r2" }
+live 37,9 "▶ 41m r3 Pressure curve PA…" action=FactoryLog { factory: "paint", run: "r3" }
 box Loose Session rect=136,40 30x4 prefix="" name="Loose"
   status=Stopped icon="■" label="stopped" line="■ stopped" subtitle="canvas" elsewhere=false every=None mailbox=0
   border=Round border_style=[fg #c9d1d9 +DIM] fill=#161b22 attention=none name_style=[fg #c9d1d9] line_style=[fg #585e66]

@@ -5,17 +5,17 @@
 ▌▤  / filter…                    │
                                  │  ┌╌ ▣ Paint app · 4 ╌╌╌╌╌ ⟲ + passive ╌ ✎ Set folder… ╌ ☑ + ╌╌┐ ·  ┌╌ ▣ Operations · 1 ╌╌╌ ✎+ ╌╌┐·  ·  ·  ·  ·  ·
  ◷  ▾ ▣ Paint app              4 │  ╎ ◆ 3 need you · Write 2/2 · Check 1/1                       ╎    ╎ ■ Shell                    ╎
-      ◧ Set folder…              │  ╎ Faster start  ● Cache the fonts 5m  ● Measure 2m           ╎ ·  ╎ stopped         ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
- ⧉    ⟲ Passive: none · + add…   │  ╎ Brushes feel right  ● Pressure curve 41m                   ╎    ╎                            ╎
+      ◧ Set folder…              │  ╎ Faster start  ▶ 2 runs                                     ╎ ·  ╎ stopped         ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
+ ⧉    ⟲ Passive: none · + add…   │  ╎ Brushes feel right  ▶ 1 run                                ╎    ╎                            ╎
       ■ Lead                     │  ╎ ↻ ✓ 1 on time · △ 1 late                                   ╎ ·  ╎  ·  ·  ·  ·  ·  ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
  ⌁    ■ Writer                   │  ╎ Sessions  ○ Lead · quiet                                   ╎    ╎                            ╎
       ■ Tester                   │  ╎           ○ Writer · quiet                                 ╎ ·  ╎  ·  ·  ·  ·  ·  ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
  ✦    ■ Notes                    │  ╎           ○ Tester · quiet                                 ╎    ╎                            ╎
     ▾ ▣ Operations             1 │  ╎           ○ Notes · quiet                                  ╎ ·  ╎  ·  ·  ·  ·  ·  ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
  ◈    ◧ Set folder…              │  ╎ ≡ 38 finished                                              ╎    ╎                            ╎
-      ⟲ Passive: none · + add…   │  ╎                                                            ╎ ·  ╎  ·  ·  ·  ·  ·  ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
- ⇄    ■ Shell                    │  ╎                                                            ╎    ╎                            ╎
-    ── Ungrouped (1)             │  ╎                                                            ╎ ·  ╎  ·  ·  ·  ·  ·  ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
+      ⟲ Passive: none · + add…   │  ╎ ▶ Running 5m r1 Cache the fonts PA-0                       ╎ ·  ╎  ·  ·  ·  ·  ·  ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
+ ⇄    ■ Shell                    │  ╎ ▶ Running 2m r2 Measure PA-0                               ╎    ╎                            ╎
+    ── Ungrouped (1)             │  ╎ ▶ Running 41m r3 Pressure curve PA-1                       ╎ ·  ╎  ·  ·  ·  ·  ·  ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
  ≡  ■ Loose                      │  ╎                                                            ╎    ╎                            ╎
                                  │  ╎                                                            ╎ ·  ╎  ·  ·  ·  ·  ·  ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
  ✉                               │  ╎                                                            ╎    ╎                            ╎
@@ -53,14 +53,17 @@ group g-ops "Operations" icon=▣ members=1 rect=132,0 60x34 color=#56b4e9 style
   chip " ☑+ " action=Tasks(LinkBoards("g-ops")) rect=178,0 8x2 fixed=true lit=false
 card g-paint Frame rect=0,0 124x34
   row "◆ 3 need you · Write 2/2 · Check 1/1" action=Some(OpenWorks { factory: "paint", target: None })
-  row "Faster start  ● Cache the fonts 5m  ● Measure 2m" action=Some(OpenWorks { factory: "paint", target: Goal { id: "PA-0" } })
-  row "Brushes feel right  ● Pressure curve 41m" action=Some(OpenWorks { factory: "paint", target: Goal { id: "PA-1" } })
+  row "Faster start  ▶ 2 runs" action=Some(OpenWorks { factory: "paint", target: Goal { id: "PA-0" } })
+  row "Brushes feel right  ▶ 1 run" action=Some(OpenWorks { factory: "paint", target: Goal { id: "PA-1" } })
   row "↻ ✓ 1 on time · △ 1 late" action=Some(OpenWorks { factory: "paint", target: Loop { id: "ideas" } })
   row "Sessions  ○ Lead · quiet" action=Some(Open("Lead"))
   row "          ○ Writer · quiet" action=Some(Open("Writer"))
   row "          ○ Tester · quiet" action=Some(Open("Tester"))
   row "          ○ Notes · quiet" action=Some(Open("Notes"))
   row "≡ 38 finished" action=Some(OpenWorks { factory: "paint", target: None })
+live 38,13 "▶ Running 5m r1 Cache the fonts PA-0" action=FactoryLog { factory: "paint", run: "r1" }
+live 38,14 "▶ Running 2m r2 Measure PA-0" action=FactoryLog { factory: "paint", run: "r2" }
+live 38,15 "▶ Running 41m r3 Pressure curve PA-1" action=FactoryLog { factory: "paint", run: "r3" }
 box Shell Session rect=136,3 30x4 prefix="" name="Shell"
   status=Stopped icon="■" label="stopped" line="■ stopped" subtitle="canvas" elsewhere=false every=None mailbox=0
   border=Round border_style=[fg #c9d1d9 +DIM] fill=#161b22 attention=none name_style=[fg #c9d1d9] line_style=[fg #585e66]
