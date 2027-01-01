@@ -47,6 +47,18 @@ fn page_of_two() -> FactoryPage {
 }
 
 #[test]
+fn source_filters_hide_other_questions_and_do_not_answer_them() {
+    let mut p = with_needs(vec![need("q1", NeedKind::Decide), need("q2", NeedKind::Approve)]);
+    p.work_sources = [("q1".into(), "factory".into()), ("q2".into(), "owner".into())].into();
+    let (mut app, sent) = shown(vec![p]);
+    go(&mut app, Screen::Needs, "q1");
+    run(&mut app, Action::WorkSource("owner".into()));
+    let text = screen(&mut app, 140, 40);
+    assert!(text.contains("Owner 1") && text.contains("Factory 1") && text.contains("Title of q2") && !text.contains("Title of q1"), "{text}");
+    assert!(ops(&sent).is_empty());
+}
+
+#[test]
 fn a_ready_result_opens_itself_and_is_judged_itself() {
     let (mut app, sent) = shown(vec![page_of_two()]);
     app.set_focus(Focus::Canvas);

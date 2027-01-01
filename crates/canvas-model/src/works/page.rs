@@ -132,6 +132,9 @@ data! {
         /// they start (200).
         pub queue: Vec<String>,
         pub queue_total: u32,
+        /// Origin of displayed work, keyed by todo or question id. Never a permission.
+        pub work_sources: std::collections::BTreeMap<String, String>,
+        pub backlog_total: u32,
         /// The todos on hold or put aside, those with one reason together,
         /// most first (50; the last one has all other reasons).
         pub held: Vec<HeldView>,

@@ -593,6 +593,27 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
     let places: Vec<(&Todo, String, String)> =
         input.todos.iter().filter(|t| t.archived_ms.is_none()).map(|t| (t, up(t, Level::Request).unwrap_or_default(), up(t, Level::Goal).unwrap_or_default())).collect();
 
+    let origin = |todo: &Todo| {
+        if todo.requested_by.as_ref().is_some_and(|by| by.by_rule) { "owner" }
+        else if todo.origin.is_some() || todo.by_command || todo.body.contains("<!-- old task:") { "imported" }
+        else if todo.persons_own() { "owner" }
+        else { "factory" }
+    };
+    let mut work_sources = BTreeMap::new();
+    let mut backlog: HashSet<&str> = input.held.iter().filter(|h| h.aside).flat_map(|h| h.ids.iter().map(String::as_str)).collect();
+    let held_ids: HashSet<&str> = input.held.iter().flat_map(|h| h.ids.iter().map(String::as_str)).collect();
+    for (todo, request, goal) in &places {
+        if todo.level == Level::Step && todo.status.open() && (todo.status == Status::Backlog || !by_id.get(goal.as_str()).is_some_and(|g| g.status.open() && g.archived_ms.is_none())) {
+            backlog.insert(&todo.id);
+        }
+        let source = if todo.made.as_ref().is_some_and(|m| m.by == "planner") && !request.is_empty() {
+            by_id.get(request.as_str()).map_or_else(|| origin(todo), |r| origin(r))
+        } else { origin(todo) };
+        work_sources.insert(todo.id.clone(), source.to_owned());
+    }
+    let mut queue: Vec<_> = input.queue.iter().filter(|id| !held_ids.contains(id.as_str()) && !backlog.contains(id.as_str())
+        && by_id.get(id.as_str()).is_none_or(|t| t.level == Level::Step && matches!(t.status, Status::Todo | Status::InProgress) && t.blocked.is_none() && t.later_ms.is_none_or(|at| at <= now))).cloned().collect();
+    queue.sort_by_key(|id| work_sources.get(id).is_none_or(|s| s != "owner"));
     let mut rounds = input.rounds.clone();
     rounds.sort_by_key(|r| std::cmp::Reverse(r.started_ms));
     rounds.truncate(MAX_ROUNDS);
@@ -660,6 +681,9 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
             // The book's own rule: no button for a verdict that it refuses.
             Status::InReview if !todo.persons_verdict() || todo.lane == Some(Lane::Do) => {}
             Status::InReview if unseen(todo) && !in_round(&todo.id) => quiet.push(result(todo, goal)),
+            Status::InReview if todo.level == Level::Step && !goal.is_empty() && todo.lane == Some(Lane::Show) => {
+                if !in_round(&todo.id) { ready.push(result(todo, goal)); }
+            }
             Status::InReview => {
                 let (said, proof) = result_of(todo, &input.todos);
                 let mut need = todo_need(todo, NeedKind::Review, goal);
@@ -690,6 +714,11 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
     }));
     needs.extend(input.standing.iter().filter(|s| !s.granted).map(|s| (1, standing_need(s))));
     for (_, need) in &mut needs {
+        if need.goal.is_empty() && let Some(todo) = by_id.get(need.todo.as_str()) {
+            need.goal = up(todo, Level::Goal).unwrap_or_default();
+        }
+        let source = work_sources.get(&need.todo).or_else(|| work_sources.get(&need.goal)).cloned().unwrap_or_else(|| if need.id.starts_with("source:") { "imported".into() } else { "factory".into() });
+        work_sources.insert(need.id.clone(), source);
         see_through(need);
     }
     for one in ready.iter_mut().chain(&mut quiet) {
@@ -870,8 +899,10 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         emergency: input.emergency,
         standing: input.standing.clone(),
         resources: input.resources.clone(),
-        queue: cut(&input.queue, MAX_QUEUE).0,
-        queue_total: input.queue.len() as u32,
+        queue: cut(&queue, MAX_QUEUE).0,
+        queue_total: queue.len() as u32,
+        work_sources,
+        backlog_total: backlog.len() as u32,
         held: held(&input.held),
         held_total: input.held.iter().map(|one| one.ids.len() as u32).sum(),
     }
@@ -1050,7 +1081,7 @@ fn openable(folder: &Path, target: &str) -> String {
 /// Marks what a person does not see in the texts that the person decides on.
 fn see_through(need: &mut NeedView) {
     for text in [&mut need.title, &mut need.reason, &mut need.no_answer].into_iter().chain(&mut need.choices).chain(&mut need.difference).chain(&mut need.talk) {
-        *text = show_hidden(&canvas_model::works::need_text(text));
+        *text = canvas_model::works::need_text(text);
     }
     need.title = need.title.lines().collect::<Vec<_>>().join(" ");
     need.lines.iter_mut().for_each(see_through);
@@ -1542,6 +1573,22 @@ mod tests {
         let notes = &project(&input, 1_000).rounds[0].notes;
         assert_eq!(notes.iter().map(|n| n.state).collect::<Vec<_>>(), [NoteState::Ready, NoteState::Accepted, NoteState::Question, NoteState::default()]);
         assert_eq!((notes[0].rev, notes[0].try_it.as_str(), notes[2].need.as_str()), (4, "Open it.", "a1"));
+    }
+
+    #[test]
+    fn only_accepted_goal_work_queues_and_owner_work_leads() {
+        let step = |id, by| Todo { created_by: by, parent: Some("G".into()), ..todo(id, Level::Step, Status::Todo) };
+        let mut input = input();
+        input.todos = vec![todo("G", Level::Goal, Status::Todo), step("F", Actor::bot("worker")), step("O", Actor::human()),
+            todo("X", Level::Step, Status::Todo), Todo { by_command: true, ..step("I", Actor::human()) }, step("H", Actor::human())];
+        input.queue = ["F", "X", "I", "H", "O"].map(String::from).into();
+        input.held.push(HeldView { ids: vec!["H".into()], aside: true, ..Default::default() });
+        let page = project(&input, 100);
+        assert_eq!(page.queue, ["O", "F", "I"]);
+        assert_eq!((page.queue_total, page.backlog_total), (3, 2));
+        assert_eq!(page.work_sources["I"], "imported");
+        input.todos[0].status = Status::Proposed;
+        assert_eq!(project(&input, 100).queue_total, 0);
     }
 
     #[test]

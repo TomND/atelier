@@ -246,6 +246,8 @@ fixed-size chips) have these checks, on a separate canvas of the sandbox
 | V6 | **Where a group's passive sessions are, in remote mode** (`--remote loopback`; WI-021) | `remote_group_passive_sessions`: the sidebar's “⟲ Passive sessions 1” row opens the group's passive panel (title with the count, “They belong to this group”, the session with its state and *Run now* / *Pause*, “Canvas-wide agents · 0” apart); the title chip (“⟲ 1 passive”, or compact “⟲ 1”) opens the same panel; *Open* shows the session's panel (with *Group's passive*); no session starts. Row 25 creates its passive session from the empty group's ⟲ + passive chip: the panel's empty state (“No passive sessions in this group yet”) and *+ Create a passive session for this group…*, then the chip reads ⟲ 1 | ✓ |
 | V7 | **Levels of the canvas** (near, middle, far; design §11) | `canvas_levels`: with an invented factory the group is a frame from the middle (click a live worker to open its read-only transcript viewer) and a tile from far; near keeps its boxes. Both clients draw live rows at each level. `L` locks the level; a double-click on the tile goes in and starts nothing | ✓ |
 
+Factory Queue, Needs you and Goals use the same source buttons and counts in the dashboard and text view. Filtering is local and changes no work. Bulk actions use only matching items.
+
 ## Last run
 
 The shared Factory working view and canvas use the same live state and

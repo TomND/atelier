@@ -183,7 +183,7 @@ pub(crate) fn selected(app: &App, page: &FactoryPage) -> String {
         let first = || reviews.first().map(|n| n.id.clone()).or_else(|| ready.first().map(|r| format!("ready:{}", r.id)));
         return super::chosen(app, page, Screen::Needs).or_else(first).unwrap_or_default();
     }
-    super::chosen(app, page, Screen::Needs).or_else(|| page.needs.first().map(|n| n.id.clone())).or_else(|| page.ready.first().map(|r| format!("ready:{}", r.id))).or_else(|| (!page.quiet.is_empty()).then(|| super::finished::QUIET.into())).unwrap_or_default()
+    super::chosen(app, page, Screen::Needs).or_else(|| page.needs.iter().find(|n| super::queue::source(app, page, &n.id)).map(|n| n.id.clone())).or_else(|| page.ready.iter().find(|r| super::queue::source(app, page, &r.id)).map(|r| format!("ready:{}", r.id))).or_else(|| (!page.quiet.is_empty()).then(|| super::finished::QUIET.into())).unwrap_or_default()
 }
 
 pub fn head(app: &App, page: &FactoryPage, width: u16) -> Rows {
@@ -241,7 +241,9 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     // With a filter only finished work shows, not the questions.
     let filtered = super::finished::filtered(app);
     let (reviews, ready) = super::finished::shown(app, page);
-    let needs: Vec<&NeedView> = if filtered { reviews } else { page.needs.iter().collect() };
+    let mut needs: Vec<&NeedView> = if filtered { reviews } else { page.needs.iter().collect() };
+    needs.retain(|n| super::queue::source(app, page, &n.id));
+    let filtered = filtered || !app.works.work_source.is_empty();
     if total > 0 && !(filtered && needs.is_empty()) {
         left.heading_in(Tone::Needs, "QUEUE", Some(if filtered { needs.len() as u32 } else { total }), None);
     }
@@ -554,7 +556,7 @@ pub(crate) fn give_lines(app: &mut App, id: &str, lines: Vec<(String, u64)>, cho
 
 /// `N`: the next thing that needs the person, over all factories.
 pub(crate) fn next(app: &mut App) {
-    let all: Vec<(String, String)> = app.works.page.iter().flat_map(|p| &p.factories).flat_map(|f| f.needs.iter().map(|n| (f.id.clone(), n.id.clone()))).collect();
+    let all: Vec<(String, String)> = app.works.page.iter().flat_map(|p| &p.factories).flat_map(|f| f.needs.iter().filter(|n| super::queue::source(app, f, &n.id)).map(|n| (f.id.clone(), n.id.clone()))).collect();
     // What is old, or was not read, says nothing about now.
     let now = data::now(app);
     let unknown = match &app.works.page {

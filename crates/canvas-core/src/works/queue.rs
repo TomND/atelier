@@ -78,6 +78,10 @@ impl<'a> Book<'a> {
     }
 }
 
+pub(super) fn source(app: &App, page: &FactoryPage, id: &str) -> bool {
+    app.works.work_source.is_empty() || page.work_sources.is_empty() || page.work_sources.get(id) == Some(&app.works.work_source)
+}
+
 /// The name of a reason among the others.
 fn name(held: &HeldView) -> String {
     format!("held:{}:{}:{}:{}", held.aside, held.until_ms, held.by, held.why)
@@ -85,14 +89,14 @@ fn name(held: &HeldView) -> String {
 
 /// The todos on hold that fit the filter, by reason.
 fn held<'a>(app: &App, book: &Book<'a>) -> Vec<(&'a HeldView, Vec<&'a str>)> {
-    let list = book.page.held.iter().map(|one| (one, one.ids.iter().map(String::as_str).filter(|id| book.fits(id, &one.why, &app.works.queue)).collect::<Vec<_>>()));
+    let list = book.page.held.iter().map(|one| (one, one.ids.iter().map(String::as_str).filter(|id| source(app, book.page, id) && book.fits(id, &one.why, &app.works.queue)).collect::<Vec<_>>()));
     list.filter(|(_, ids)| !ids.is_empty()).collect()
 }
 
 /// The todos that wait and fit the filter: (place in the queue, id).
 fn waiting<'a>(app: &App, book: &Book<'a>) -> Vec<(usize, &'a str)> {
     let why = |id: &str| book.page.waits.iter().find(|wait| wait.id == id).map_or("", |wait| wait.why.as_str());
-    book.page.queue.iter().enumerate().map(|(n, id)| (n + 1, id.as_str())).filter(|(_, id)| book.fits(id, why(id), &app.works.queue)).collect()
+    book.page.queue.iter().enumerate().map(|(n, id)| (n + 1, id.as_str())).filter(|(_, id)| source(app, book.page, id) && book.fits(id, why(id), &app.works.queue)).collect()
 }
 
 /// Long lists keep the same filter, ordering and view-only selection as the
@@ -150,6 +154,7 @@ pub fn head(app: &App, page: &FactoryPage, width: u16) -> Rows {
     }
     rows.title("Queue", buttons);
     rows.text(&format!("{} on hold · {} waiting to start", todos(page.held_total as usize), page.queue_total), fg(TEXT));
+    if page.backlog_total > 0 { rows.text(&format!("{} put aside or in the backlog", page.backlog_total), fg(MUTED)); }
     if filtered {
         let words = filter_words(app, &Book::new(app, page), &app.works.queue);
         rows.text(&format!("Only these are shown: {words}"), fg(GRAY));
@@ -196,7 +201,7 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     }
     let now = data::now(app);
     let book = Book::new(app, page);
-    let filtered = app.works.queue != Filter::default();
+    let filtered = app.works.queue != Filter::default() || !app.works.work_source.is_empty();
     let most = if filtered { FOUND } else { LINES };
     let ask = |label: String, bulk: Bulk, group: Option<String>| Button::new(&label, Action::QueueAsk { bulk, group });
 

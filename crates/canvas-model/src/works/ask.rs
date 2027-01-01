@@ -141,7 +141,8 @@ pub fn need_text(mut text: &str) -> String {
         out.push(' ');
     }
     if !text.starts_with(['<', '{', '[']) { out.push_str(text); }
-    out.lines().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n").trim().to_owned()
+    let plain = out.lines().map(|line| line.split_ascii_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n");
+    crate::reports::show_hidden(plain.trim_ascii())
 }
 
 #[test]

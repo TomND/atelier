@@ -249,12 +249,12 @@ impl PageInput {
             layout: base.page.clone(),
             pinned: person.pinned,
             todos_unknown: around.book.is_none(),
+            queue: engine.map(|seen| seen.queue(&todos)).unwrap_or_default(),
             todos,
             // A factory has none: its workers ask, they do not write mail.
             messages: Vec::new(),
             needs_unknown: view.asks.is_err() || around.book.is_none(),
             lists,
-            queue: engine.map(Seen::queue).unwrap_or_default(),
             held: engine.map(Seen::held).unwrap_or_default(),
             unseen: engine.map(Seen::unseen).unwrap_or_default(),
         }
@@ -731,9 +731,10 @@ impl Seen<'_> {
     }
 
     /// What waits and is not on hold, in the order in which it starts.
-    fn queue(&self) -> Vec<String> {
+    fn queue(&self, todos: &[Todo]) -> Vec<String> {
+        let known: BTreeSet<_> = todos.iter().map(|t| t.id.as_str()).collect();
         let waits: BTreeMap<&str, &Waits> = self.waits.iter().map(|(id, wait)| (id.as_str(), wait)).collect();
-        let shows = |id: &str| waits.get(id).is_some_and(|wait| wait_shows(wait) && !matches!(wait, Waits::Hold(_) | Waits::Aside(_)));
+        let shows = |id: &str| waits.get(id).is_some_and(|wait| if known.contains(id) { wait.for_a_place() } else { wait_shows(wait) && !matches!(wait, Waits::Hold(_) | Waits::Aside(_)) });
         let items = &self.facts.items;
         order(items, &self.state.items, self.state.live.is_some()).into_iter().map(|n| &items[n].id).filter(|id| shows(id)).cloned().collect()
     }
