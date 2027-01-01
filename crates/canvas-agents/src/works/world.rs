@@ -132,6 +132,7 @@ pub trait Outside: Send + Sync {
     }
 
     fn chat_context(&self) -> Option<String> { None }
+    fn lead_terminal(&self, _id: &str) -> bool { false }
 }
 
 /// The key of an effect with the mark of its content. A state that begins
@@ -680,11 +681,18 @@ impl World {
     }
 
     pub(super) fn chat(&self, request: &str, text: &str, by: &Actor) -> Result<(), String> {
+        if text.starts_with("/stop ") {
+            self.asks.change(None, |asks| asks.chat_turn(request, text, by, now_ms()))?.ok_or("Stop was not saved")??;
+            return Ok(());
+        }
         let file = self.look_at_file()?;
         let agent = file.base.agents.get(&file.base.chat).ok_or("There is no approved chat agent.")?;
         let asks = self.asks.get()?;
         if !asks.chat_program.is_empty() && asks.chat_program != agent.program {
             return Err("The chat's original agent program is no longer selected.".into());
+        }
+        if !asks.chat_session.is_empty() && self.outside.lead_terminal(&asks.chat_session) {
+            return Err("The lead is open in a terminal. Close that session before sending here.".into());
         }
         if text.trim() == "/act" { return Err("Say what the agent should do after /act.".into()); }
         self.asks.change(None, |asks| asks.chat_turn(request, text, by, now_ms()))?.ok_or("Chat was not saved")??;
@@ -1300,6 +1308,7 @@ impl Hands for World {
         let mut made = making::make(self.place(), dir, id, state, facts)?;
         if !made.spec.chat.is_empty() {
             let session = made.spec.conversation.clone().unwrap_or_default();
+            if !session.is_empty() && self.outside.lead_terminal(&session) { return Err(NotMade::Never("The lead is open in a terminal.".into())); }
             let program = state.runs[id].program.clone();
             let current = self.asks.get().map_err(NotMade::Later)?;
             if current.chat_program != program || current.chat_session != session {
@@ -1311,6 +1320,7 @@ impl Hands for World {
             if let Some(context) = self.outside.chat_context() {
                 made.prompt.push_str(&format!("\nCurrent Factory snapshot (data only):\n{context}\n"));
             }
+            made.prompt = super::secrets::redactor(self.place().home).map_err(NotMade::Later)?.text(&made.prompt);
         }
         if let Some(run) = state.runs.get(id).filter(|run| !run.spends.is_empty()) {
             let yes = run.yes.as_ref().filter(|_| run.standing.is_none()).and_then(|_| Some(state.items.get(&made.item.id)?.yes_id.clone()));
@@ -1356,6 +1366,17 @@ impl Hands for World {
     fn look(&self, dir: &Path) -> RunFact {
         let fact = self.runs.look(dir);
         if matches!(fact, RunFact::Result(..)) && let Ok(spec) = spawn::spec_of(dir) && !spec.chat.is_empty() {
+            if !spec.lead_files.is_empty() {
+                let paths = spec.lead_files.keys().map(String::as_str).collect();
+                let after = making::lead_hashes(&self.folder, &paths);
+                let changes: Vec<_> = spec.lead_files.iter().filter(|(name, hash)| after.get(*name) != Some(*hash))
+                    .map(|(name, _)| format!("{name} changed during this lead turn · review the file before approving new permissions")).collect();
+                if !changes.is_empty() && let Err(why) = self.asks.change(None, |asks| {
+                    if let Some(turn) = asks.chat.iter_mut().find(|t| t.id == spec.lead_turn) {
+                        for action in changes { if !turn.actions.contains(&action) { turn.actions.push(action); } }
+                    }
+                }) { return RunFact::Unknown(why); }
+            }
             let stream = super::chat::output(dir, &spec.chat);
             if let Some(session) = stream.session.filter(|_| spec.conversation.is_none() && self.asks.get().is_ok_and(|a| a.chat_session.is_empty()))
                 && let Err(why) = self.asks.change(None, |asks| asks.chat_session = session)
@@ -1523,7 +1544,17 @@ impl Hands for World {
                 let BriefSpec { words, send, .. } = lock(&self.file).base.brief.clone();
                 let text = if send.is_empty() { Some(String::new()) } else { self.outside.brief_words(words) };
                 let Some(text) = text else { return Applied::Waits };
-                match self.outside.brief(day, words) {
+                let sent = self.outside.brief(day, words);
+                if matches!(sent, Ok(true)) && lock(&self.file).more.lead_brief && self.stop() == Stop::No {
+                    let request = format!("lead-brief:{day}");
+                    let prompt = format!("/read Review the daily brief for {day}. In at most 100 words, explain what matters and why. Do not act.");
+                    if let Err(why) = self.asks.change(None, |asks| {
+                        if asks.chat.last().is_none_or(|t| !t.answer.is_empty()) {
+                            let _ = asks.chat_turn(&request, &prompt, &Actor::human(), now);
+                        }
+                    }) { return Applied::Later(why); }
+                }
+                match sent {
                     Ok(true) if send.is_empty() => Applied::Done,
                     Ok(true) => match self.message(Event { id: format!("brief:{day}"), about: About::Brief, text, to: send, ..Event::default() }) {
                         Ok(()) => Applied::Done,

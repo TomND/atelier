@@ -33,6 +33,7 @@ data! {
 
     /// Settings beside the base file; agents, stages and loops by their id.
     pub struct EngineSpec {
+        pub lead_brief: bool,
         pub agents: BTreeMap<String, AgentMore>,
         pub stages: BTreeMap<String, StageMore>,
         pub loops: BTreeMap<String, LoopMore>,

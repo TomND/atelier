@@ -644,6 +644,9 @@ impl Agents {
         let kind = AgentKind::parse(&launch.agent).with_context(|| format!("unknown agent {:?}", launch.agent))?;
         let provider = kind.provider();
         let session = launch.native_id.clone().unwrap_or_else(|| id.to_owned());
+        if works::factories(self).list.iter().any(|v| v.facts.as_ref().is_some_and(|f| f.asks.chat_session == session && f.asks.chat.last().is_some_and(|t| t.answer.is_empty()))) {
+            anyhow::bail!("The factory lead is answering. Resume after this turn ends.");
+        }
         // Skill folders travel in the environment; they never reach the agent.
         let group_skills = canvas_model::launch::take_group_skills(&mut launch);
         // Never become a second writer for a session running elsewhere (who has it is named).

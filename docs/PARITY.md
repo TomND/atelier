@@ -248,6 +248,10 @@ fixed-size chips) have these checks, on a separate canvas of the sandbox
 
 ## Last run
 
+Factory lead: row 66b now checks a streamed Markdown table and Stop in the
+script-free GUI. The TUI shows text and shared controls. The GUI also renders
+links to work, runs and needs. Windows verification pending.
+
 The shared Factory working view and canvas use the same live state and
 transcript viewer. `working_view_uses_the_canvas_state_and_transcript_for_a_boxless_worker`
 checks a held worker, the factory key and run id, and that viewing starts nothing.

@@ -161,6 +161,10 @@ fn factory_chat_streams_and_resumes_without_creating_board_work() {
     let agent = json!({"program":program,"args":["-p","overview"]});
     let yaml = format!("name: Weekly digest\nagents:\n  writer: {agent}\nchat: writer\nrules: [guide.md]\n");
     std::fs::write(folder.join("guide.md"), "Review before sharing.").unwrap();
+    std::fs::create_dir_all(folder.join(".canvas/lead")).unwrap();
+    let memory = folder.join(".canvas/lead/MEMORY.md");
+    std::fs::write(&memory, "Use the short edition.").unwrap();
+    std::fs::write(folder.join(".canvas/lead/layout.md"), "Two columns.").unwrap();
     std::fs::write(folder.join(".canvas/factory.yaml"), yaml).unwrap();
     let starts = sandbox.root.join("starts");
     let release = sandbox.root.join("finish-turn");
@@ -180,8 +184,12 @@ fn factory_chat_streams_and_resumes_without_creating_board_work() {
     window.factory("live partial reply", |p| (p.chat.partial.contains("First paragraph") && p.chat.turns.len() == 1).then_some(()));
     let (ok, why) = window.op(turn("Overlap"));
     assert!(!ok && why.contains("still answering"), "{why}");
+    let config = folder.join(".canvas/factory.yaml");
+    let old = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{old}\n# new edition\n")).unwrap();
     std::fs::write(release, "finish").unwrap();
     window.factory("the first answer", |p| (p.chat.turns.first()?.answer == "Draft ready").then_some(()));
+    window.factory("file change recorded with the turn", |p| p.chat.turns.first()?.actions.iter().any(|a| a.contains("factory.yaml")).then_some(()));
     window.conn.tx.send(ClientMsg::Shutdown).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     while conn::service_answers(&sandbox.instance) {
@@ -192,6 +200,7 @@ fn factory_chat_streams_and_resumes_without_creating_board_work() {
     let mut window = sandbox.start(&worker);
     window.conn.tx.send(route()).unwrap();
     window.factory("history after restart", |p| (p.chat.turns.first()?.answer == "Draft ready").then_some(()));
+    std::fs::write(&memory, "Use the long edition.").unwrap();
     window.does(turn("Review that"));
     window.factory("second answer", |p| (p.chat.turns.get(1)?.answer == "Reviewed" && p.requests.is_empty() && p.queue.is_empty()).then_some(()));
     assert_eq!(std::fs::read_to_string(starts).unwrap().lines().count(), 2);
@@ -201,6 +210,10 @@ fn factory_chat_streams_and_resumes_without_creating_board_work() {
         let dir = run.path();
         let Ok(text) = std::fs::read_to_string(dir.join("prompt.md")) else { continue };
         assert!(text.contains("Review before sharing.") && text.contains("What is ready?"));
+        for required in ["factory lead", "chat: writer", "Two columns.", "\"brief\"", "\"health\"", "\"results\""] {
+            assert!(text.contains(required), "missing {required} in {text}");
+        }
+        assert!(text.contains(if text.contains("Review that") { "Use the long edition." } else { "Use the short edition." }));
         if text.contains("Review that") { assert!(text.contains("Draft ready")); }
         let spec: Value = serde_json::from_slice(&std::fs::read(dir.join("run.json")).unwrap()).unwrap();
         sessions.push(spec["conversation"].as_str().unwrap().to_owned());

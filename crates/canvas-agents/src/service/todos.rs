@@ -947,7 +947,7 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event, now: u6
         && let Some((reg, _)) = crate::works::chat::delegated(&super::works::factories(shared).list, &routing.canvas, &event.source)
     {
         chat_routing = routing.clone();
-        chat_routing.names.insert(event.source.clone(), "factory chat".into());
+        chat_routing.names.insert(event.source.clone(), "factory lead".into());
         chat_routing.members.insert(event.source.clone(), reg.group.clone());
         &chat_routing
     } else { routing };

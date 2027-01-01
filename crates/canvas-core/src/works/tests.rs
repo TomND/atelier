@@ -1020,6 +1020,46 @@ fn asks_show_once_in_the_inbox() {
 // ---------- the working view and tiles ----------
 
 #[test]
+fn one_resumable_lead_box_per_session_and_no_launch_on_refresh() {
+    let mut page = demo::paint_app();
+    page.chat.program = "opencode".into();
+    page.chat.agent = "writer".into();
+    page.chat.session = "ses_example123".into();
+    let (mut app, sent) = shown(vec![page.clone()]);
+    receive(&mut app, demo::of(vec![page.clone()]));
+    let nodes: Vec<_> = app.doc.nodes.iter().filter(|n| n.id == page.chat.session).collect();
+    assert_eq!(nodes.len(), 1);
+    assert!(!nodes[0].fresh && nodes[0].agent.as_deref() == Some("opencode"));
+    assert!(ops(&sent).is_empty() && app.launching.is_empty());
+}
+
+#[test]
+fn lead_attachments_stay_in_their_factory_and_do_not_send() {
+    let mut page = demo::paint_app();
+    page.chat.agent = "writer".into();
+    let key = page.id.clone();
+    let (mut app, sent) = shown(vec![page]);
+    run(&mut app, Action::Chat(true));
+    attach_lead(&mut app, "another", &["wrong.png".into()]);
+    attach_lead(&mut app, &key, &["draft image.png".into()]);
+    assert!(!app.works.tell.input.text.contains("wrong"));
+    assert!(app.works.tell.input.text.contains("draft image.png") && ops(&sent).is_empty());
+}
+
+#[test]
+fn lead_formats_tables_and_code_without_trusting_agent_markup() {
+    let mut page = demo::paint_app();
+    page.chat.agent = "writer".into();
+    page.chat.turns.push(canvas_model::works::ChatTurn { text: "Status?".into(), answer: "|Work|State|\n|---|---|\n|Draft|Ready|\n```html\n<script>bad()</script>\n```".into(), ..Default::default() });
+    let (mut app, sent) = shown(vec![page]);
+    assert!(preview_html(&app).contains("Talk to the lead"));
+    run(&mut app, Action::Chat(true));
+    let html = preview_html(&app);
+    assert!(html.contains("<table") && html.contains("<pre") && html.contains("&lt;script&gt;") && !html.contains("<script>"));
+    assert!(ops(&sent).is_empty());
+}
+
+#[test]
 fn chat_and_queued_requests_are_separate_explicit_sends() {
     let mut page = demo::paint_app();
     page.chat.agent = "writer".into();

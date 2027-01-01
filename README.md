@@ -1394,15 +1394,26 @@ program that reads it runs.
 
 ## Factories
 
-**Factory chat.** On an approved, managed factory's Overview, click **Chat**
-beside the input or press `C`. Opening it only reads. Send a message to discuss
-the current factory with its first declared agent, or select one with
-`chat: writer` in `factory.yaml`. The service resumes the conversation on
-follow-up turns, including after restart. The latest turns appear first.
-Use `/request Check the draft` to queue a board request, or `/act` followed by
-an explicit instruction to let the agent use the normal Atelier CLI for you.
-Tab switches between Chat and Task. Esc leaves the input, then the conversation.
-Turns share the Keeper's start limits, program budget and emergency stop.
+**Factory lead.** Choose **Talk to the lead** or press `C` on an approved,
+managed factory. **Side panel** keeps the lead beside other Factory screens.
+Opening either view costs nothing. The first agent declared in `factory.yaml`
+is the lead unless you name another with `chat: writer`. Copilot, Claude and
+OpenCode conversations also have a session box in the group. Use **Show box**
+and double-click to resume in a terminal. Close it before sending from Factory.
+
+The lead can act for you through Atelier. It receives current factory files,
+rules, work, recent results, health, brief and notes in `.canvas/lead/` each
+turn. It is instructed to keep `MEMORY.md` current and file ideas and problems
+with `atelier factory request @owner` (the service supplies your words).
+`atelier factory transcript RUN` reads the latest 128 KiB of a worker log.
+Use `/read Why is this waiting?` for discussion or `/request Check the draft`
+to queue work directly. Tab switches Chat/Task. Esc leaves input, then chat.
+Drop files or paste a screenshot with Ctrl+V in the chat input. **New topic**
+starts `/topic Title: message` in the same session. `/search words` filters
+recent turns, newest first; `/search` clears it. **Stop** targets only that turn.
+Turns share Keeper limits, budget and emergency stop. An approved
+`brief: { lead: true }` requests a short read-only review with the daily brief
+when the lead is idle. Otherwise it waits for you.
 
 To adapt the working view, add `page` to `.canvas/factory.yaml`. Both clients
 and `atelier factory preview DIR --working --format html` use the same order.

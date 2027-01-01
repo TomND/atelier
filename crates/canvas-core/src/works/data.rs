@@ -59,6 +59,9 @@ pub fn on_works(app: &mut App, json: &str) {
             app.works.link.elsewhere.get_or_insert(now);
         }
         Ok(Msg::Page(page)) => {
+            if !page.look_only {
+                for factory in &page.factories { lead_box(app, factory); }
+            }
             super::send::note_move(app, &page);
             super::send::settled(app);
             if app.works.page.as_ref().is_none_or(|old| old.factories != page.factories) {
@@ -78,6 +81,24 @@ pub fn on_works(app: &mut App, json: &str) {
     // The Reports view shows the questions too.
     app.side_rows_key = 0;
     app.needs_draw = true;
+}
+
+/// Use the provider's identity so a second window finds the same session.
+fn lead_box(app: &mut App, page: &FactoryPage) {
+    use canvas_model::doc::{Node, NodeKind};
+    let id = &page.chat.session;
+    let Some(agent) = canvas_model::agent::AgentKind::parse(&page.chat.program) else { return };
+    if !agent.is_session_id(id) || app.doc.group(&page.group).is_none() || app.doc.nodes.iter().any(|n| n.id == *id || n.agent_session.as_ref() == Some(id)) { return; }
+    let (_, (x, y)) = app.slot_or_overflow(&page.group);
+    app.doc.nodes.push(Node {
+        id: id.clone(), kind: NodeKind::Session, name: format!("Factory lead · {}", page.name), x, y,
+        cwd: Some(page.folder.clone()), parent: None, agent_key: None, source: Some("factory-lead".into()),
+        command: None, fresh: false, automation: None, synced_name: None, reviewed_ms: None, mcp_off: None,
+        passive: None, no_messages: true, agent: Some(agent.id().into()), agent_session: Some(id.clone()),
+        last_used_ms: None, accessed_ms: None, stacked: false, model: None, subagents_shown: None,
+        unplaced: false, hidden: false, placement: None,
+    });
+    app.mark_dirty();
 }
 
 /// The service's clock now (Unix ms).

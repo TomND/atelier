@@ -1026,6 +1026,7 @@ impl<'a> Core<'a> {
             let Some(run) = self.s.runs.get(&id) else { continue };
             if run.kill.is_none() {
                 let closed = match (&run.item, &run.loop_id) {
+                    (None, None) if matches!(run.whys.as_slice(), [PlanWhy::Question(id)] if id.starts_with("chat:") && self.f.asks.chat.iter().rev().any(|t| t.id == *id && t.answer == "■ Stopped by owner")) => true,
                     (Some(item), _) => self.s.items.get(item).is_none_or(|r| r.stage != run.stage || r.finished.is_some()),
                     (_, Some(id)) => self.file().loop_spec(id).is_none() || self.s.retired.contains(id),
                     _ => false,

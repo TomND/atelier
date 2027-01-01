@@ -132,6 +132,8 @@ pub struct State {
     pub working: bool,
     custom_view: String,
     chat_open: bool,
+    chat_side: bool,
+    chat_search: String,
     chat_drafts: forms::Texts,
     /// The selected line of each screen (its id).
     pub selected: HashMap<Screen, String>,
@@ -233,6 +235,8 @@ pub enum Action {
     Stage(usize),
     CustomView(String),
     Chat(bool),
+    LeadPanel(bool),
+    LeadInput(String),
     /// Views a place that a line leads to.
     Link(PageTarget),
     /// The box of a run on the canvas, else what is known of it.
@@ -475,7 +479,7 @@ pub fn run(app: &mut App, action: Action) {
         Action::Add => add(app),
         Action::Connect(group) => app.modals.push(Modal::Works(Box::new(Dialog::Connect(forms::Connect { group, top: 0, read: String::new(), sel: 1 })))),
         Action::View { working } => {
-            tell::chat_mode(app, false);
+            if !app.works.chat_side { tell::chat_mode(app, false); }
             app.works.working = working;
             app.works.custom_view.clear();
             app.works.native = false;
@@ -492,7 +496,22 @@ pub fn run(app: &mut App, action: Action) {
             app.works.selected.remove(&Screen::Overview);
             app.works.button = None;
         }
+        Action::LeadPanel(open) => {
+            app.works.chat_side = open;
+            tell::chat_mode(app, open);
+            app.works.tell.active = open;
+            app.works.button = None;
+        }
+        Action::LeadInput(prefix) => {
+            if app.works.tell.input.text.is_empty() {
+                app.works.tell.input.set(&prefix);
+                app.works.tell.kind = canvas_model::works::TellKind::Chat;
+                app.works.tell.active = true;
+                app.set_focus(Focus::Canvas);
+            } else { app.notify("Finish the current draft first.", false); }
+        }
         Action::Chat(open) => {
+            app.works.chat_side = false;
             if open && data::current(app).is_none_or(|f| f.chat.agent.is_empty()) { return; }
             tell::chat_mode(app, open);
             app.works.screen = Screen::Overview;
@@ -805,7 +824,10 @@ pub fn open(app: &mut App, target: NavTarget) {
             if !factory.is_empty() && app.works.page.is_some() && app.works.factory(&factory).is_none() {
                 return app.notify("That factory is not on this canvas any more.", false);
             }
-            tell::chat_mode(app, false);
+            if !app.works.chat_side || (!factory.is_empty() && factory != app.works.factory) {
+                app.works.chat_side = false;
+                tell::chat_mode(app, false);
+            }
             if !factory.is_empty() && factory != app.works.factory {
                 // Lines and scrolling of another factory mean nothing here,
                 // and what was typed for it stays with it.
@@ -883,10 +905,21 @@ pub fn text(app: &App, width: u16) -> Vec<String> {
 /// The screen shown: its first lines, then the rest, dimmed under "what it
 /// said" while that is not of now.
 fn page_rows(app: &App, width: u16) -> rows::Rows {
+    if app.works.chat_side && let Some(page) = data::current(app) {
+        let side = (width / 3).max(38).min(width);
+        let (mut head, body) = tell::conversation(app, page, side);
+        head.append(body);
+        if width < 100 { return head; }
+        return rows::columns(main_rows(app, width - side - 2), head, 2);
+    }
+    main_rows(app, width)
+}
+
+fn main_rows(app: &App, width: u16) -> rows::Rows {
     let Some(page) = data::current(app).filter(|_| data::condition(app) != data::Condition::NoFactory) else { return no_page(app, width) };
     let working = app.works.working;
     let (mut head, mut body) = match app.works.screen {
-        Screen::Overview if app.works.chat_open => tell::conversation(page, width),
+        Screen::Overview if app.works.chat_open && !app.works.chat_side => tell::conversation(app, page, width),
         Screen::Overview if working => (overview::working_head(app, page, width), overview::working(app, page, width)),
         Screen::Overview => (overview::calm_head(app, page, width), overview::calm(app, page, width)),
         Screen::Round => (round::head(app, page, width), round::rows(app, page, width)),
@@ -899,8 +932,8 @@ fn page_rows(app: &App, width: u16) -> rows::Rows {
         Screen::Health => (health::head(app, page, width), health::rows(app, page, width)),
     };
     let off = data::off(app, page);
-    if app.works.screen == Screen::Overview && !app.works.chat_open && !page.chat.agent.is_empty() {
-        head.buttons(vec![rows::Button::new("Factory chat", Action::Chat(true))]);
+    if !app.works.chat_open && !page.chat.agent.is_empty() {
+        head.buttons(vec![rows::Button::new("Talk to the lead", Action::Chat(true)), rows::Button::new("Factory chat · side panel", Action::LeadPanel(true))]);
     }
     if off.is_some() && app.works.screen != Screen::Overview {
         // The other screens say it too: none of them is of now.
@@ -1011,7 +1044,8 @@ fn page_key(app: &mut App, key: &KeyEvent) -> bool {
     let judges = matches!(screen, Screen::Round | Screen::Needs);
     match key.code {
         KeyCode::Char('h' | 'H') => app.works.native = !app.works.native,
-        KeyCode::Char('c' | 'C') if screen == Screen::Overview => run(app, Action::Chat(true)),
+        KeyCode::Char('c' | 'C') => run(app, Action::Chat(true)),
+        KeyCode::Esc if app.works.chat_side => run(app, Action::LeadPanel(false)),
         KeyCode::Esc if app.works.chat_open => run(app, Action::Chat(false)),
         KeyCode::Up => step(app, -1),
         KeyCode::Down => step(app, 1),
@@ -1119,6 +1153,21 @@ pub(crate) fn scroll(app: &mut App, x: u16, y: u16, rows: i32) {
         scroll_by(app, rows);
     }
     app.needs_draw = true;
+}
+
+/// A file upload belongs to the selected lead, never to a board draft.
+pub(crate) fn lead_target(app: &App) -> Option<String> {
+    if app.space != Space::Works || !app.works.chat_open || !app.modals.is_empty() || app.works.tell.kind != TellKind::Chat { return None; }
+    data::current(app).map(|f| f.id.clone())
+}
+
+pub(crate) fn attach_lead(app: &mut App, factory: &str, paths: &[String]) {
+    if lead_target(app).as_deref() != Some(factory) { return app.notify("The lead draft has changed. Attach again.", true); }
+    let attached = format!(" [attachments: {}]", serde_json::to_string(paths).unwrap_or_default());
+    if app.works.tell.input.text.chars().count() + attached.chars().count() > tell::LONGEST {
+        return app.notify("The attachment paths do not fit in this message.", true);
+    }
+    tell::text(app, &attached);
 }
 
 /// IME text or a paste while the module has the keyboard; false: not taken.

@@ -920,6 +920,7 @@ still subject to the named object's ownership, state and revision checks.
 | RPC `VmList`, `VmPool`, `VmImages`, `VmAction`, `VmImageBuild`, `VmBudget`, `VmPackStatus` | Inspect and manage VM sessions | Client |
 | RPC `Reports`, `ReportContent`, `SourceTickets`, `SourceTicket`, `SourceChat`, `ClosedTodos`, `ClosedTodo` | Read stored reports, sources and archives | Client |
 | RPC `FactoryRuns` | Read live runs or one transcript through the service. Factory chat has a roster row but no public log; only the owner's page receives the conversation. | Client |
+| Factory lead | `OverviewChat.program/session`, `ChatTurn.topic`, `EngineSpec.lead_brief` and run metadata `lead_turn/lead_files` default empty or off. Older readers ignore them. A current owner window places the session on the canvas through the normal document edit path. | Client and Keeper |
 | Bus `reports` (read, unread, read_all, wish, delete), `restore` (cancel) | Manage inbox or cancel restoration | Client |
 | Bus `run`, `pause`, `resume`, `stop`, `discard_mail`, `emit`, `effect_ack` | Passive sessions, mail, events and acknowledgements | Client; passive resume grants no factory rights |
 | Inbox `passive.status`, `passive.followup`, `message` | Update own status, schedule follow-up, send mail | Own passive session for the first two; command for mail |

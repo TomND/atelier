@@ -162,7 +162,18 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
             let (via, by) = sender(&event.source, &name);
             let data = &event.data;
             let verb = if event.kind == ASK_REQUEST { data["op"].as_str().unwrap_or_default() } else { event.kind.trim_start_matches(REQUESTS) };
-            let reply = if event.kind == ASK_REQUEST && verb == "answer" && data["id"].as_str().is_some_and(|id| id.starts_with("source:")) {
+            let reply = if event.kind == "works.request" && data["text"] == "@owner" {
+                let views = factories(shared);
+                let turn = crate::works::chat::delegated(&views.list, &canvas, &event.source).and_then(|(reg, turn)| {
+                    let message = views.list.iter().find(|v| v.reg.key == reg.key)?.facts.as_ref()?.asks.chat.last()?;
+                    Some((&reg.key, turn, &message.text))
+                });
+                if let Some((key, turn, text)) = turn {
+                    let mut request = data.clone();
+                    request["request"] = lead_request(&mut request, key, turn, text).into();
+                    host.request(verb, &request, &via, &by, &canvas, &group)
+                } else { Reply { ok: false, message: "Only an active factory lead can file the owner's words.".into(), data: None } }
+            } else if event.kind == ASK_REQUEST && verb == "answer" && data["id"].as_str().is_some_and(|id| id.starts_with("source:")) {
                 let answer = || {
                     if !by.is_agent() || !data["note"].as_str().unwrap_or_default().is_empty() { return Err("a source answer needs a session and takes no note".to_owned()); }
                     let rev = data["rev"].as_u64().ok_or("missing revision")?;
@@ -175,7 +186,10 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
                 board(shared, &canvas, data["group"].as_str().unwrap_or_default());
             }
             if by.is_agent() && !matches!(verb, "list" | "show" | "metrics" | "status") {
-                chat_receipt(shared, &canvas, &event.source, &format!("{} {verb}", event.kind), reply.ok);
+                let action = if verb == "answer" { format!("Answer {}", data["id"].as_str().unwrap_or_default()) }
+                    else if verb == "request" && reply.ok { reply.message.clone() }
+                    else { format!("Factory {verb}") };
+                chat_receipt(shared, &canvas, &event.source, &action, reply.ok);
                 log_action(shared, &format!("{} {verb}: {} ({})", event.kind, if reply.ok { by.for_owner().label() } else { format!("refused for {}", by.label()) }, event.source));
                 works_page::wake(shared);
             }
@@ -193,7 +207,7 @@ pub(super) fn chat_receipt(shared: &Shared, canvas: &str, source: &str, action: 
     if !source.starts_with("chat-") { return; }
     let views = factories(shared);
     if let Some((reg, turn)) = crate::works::chat::delegated(&views.list, canvas, source) {
-        let result = if ok { "done by the factory chat for the owner" } else { "refused for the factory chat" };
+        let result = if ok { "done by the factory lead for the owner" } else { "refused for the factory lead" };
         let text = format!("{}: {result}", canvas_model::reports::clean_line(action, 120));
         log_action(shared, &format!("{source}: {text}"));
         let _ = shared.works.jobs.send(Job::Receipt { factory: reg.key.clone(), turn: turn.to_owned(), text });
@@ -325,6 +339,22 @@ pub(super) fn is_request(event: &Event) -> bool {
     event.kind == ASK_REQUEST || event.kind.strip_prefix(REQUESTS).is_some_and(|verb| canvas_model::rights::command("works", verb) != canvas_model::rights::Right::Refused)
 }
 
+#[test]
+fn a_lead_request_uses_the_saved_words_and_one_key_per_turn() {
+    let mut data = json!({"text":"@owner", "request":"cli-1"});
+    let first = lead_request(&mut data, "paint", "chat:1", "Keep the margins.\nUse blue.");
+    assert_eq!(data["text"], "Keep the margins.\nUse blue.");
+    assert_eq!(data["factory"], "paint");
+    assert_eq!(first, lead_request(&mut json!({"text":"@owner", "request":"cli-2"}), "paint", "chat:1", "Keep the margins.\nUse blue."));
+}
+
+/// The CLI reply still goes to its unique mailbox. Only the ledger key is stable.
+fn lead_request(data: &mut serde_json::Value, factory: &str, turn: &str, words: &str) -> String {
+    data["factory"] = factory.into();
+    data["text"] = words.strip_prefix("/act ").unwrap_or(words).into();
+    format!("lead:{factory}:{turn}")
+}
+
 /// A command's or a session's request, from the bus inbox.
 pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event) {
     let passive = routing.passive_by_session(&event.source);
@@ -345,7 +375,7 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event) {
     let mut name = passive.map(|p| p.name.clone()).or_else(|| routing.names.get(&event.source).cloned()).unwrap_or_default();
     let mut group = group_of(routing, event);
     if let Some((reg, _)) = delegated {
-        name = "factory chat".into();
+        name = "factory lead".into();
         group.clone_from(&reg.group);
     }
     let mut command = event.clone();
@@ -566,9 +596,14 @@ impl Outside for Desk {
         self.page(now).map(|page| calm::brief_markdown(&page, now, words))
     }
 
+    fn lead_terminal(&self, id: &str) -> bool { super::prs::running(&self.shared, id) }
+
     fn chat_context(&self) -> Option<String> {
-        let page = self.page(now_ms())?;
+        let now = now_ms();
+        let page = self.page(now)?;
+        let brief = calm::brief_markdown(&page, now, 300);
         Some(serde_json::json!({"state":page.state,"summary":page.summary,"stages":page.stages,"runs":page.runs,
+            "brief":brief,"health":page.health,"failed":page.failed,"needs_total":page.needs_total,"queue_total":page.queue_total,
             "waits":page.waits,"loops":page.loops,"needs":page.needs,"goals":page.goals,"requests":page.requests}).to_string())
     }
 }

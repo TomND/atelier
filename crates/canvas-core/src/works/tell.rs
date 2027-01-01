@@ -37,7 +37,7 @@ fn meaning(kind: TellKind) -> &'static str {
         TellKind::Task => "Work that goes into the queue",
         TellKind::Question => "An agent answers it. Nothing is changed",
         TellKind::Rule => "It goes into the rules that all agents follow",
-        TellKind::Chat => "Discuss with the factory · /request queues a task · /act asks it to act",
+        TellKind::Chat => "Talk to the lead · /read for discussion only · /request to queue directly",
     }
 }
 
@@ -66,19 +66,41 @@ pub(super) fn chat_mode(app: &mut App, open: bool) {
     let before = std::mem::replace(&mut app.works.tell.input, TextInput::new(&draft));
     if !before.text.is_empty() { app.works.chat_drafts.insert(key, before.text); }
     app.works.chat_open = open;
+    app.works.chat_search.clear();
     app.works.tell.active = false;
     app.works.tell.kind = if open { TellKind::Chat } else { TellKind::Task };
 }
 
-pub(super) fn conversation(page: &canvas_model::works::FactoryPage, width: u16) -> (super::rows::Rows, super::rows::Rows) {
+pub(super) fn matches(turn: &canvas_model::works::ChatTurn, search: &str) -> bool {
+    search.is_empty() || [&turn.topic, &turn.text, &turn.answer].into_iter().chain(&turn.actions).any(|s| s.to_lowercase().contains(search))
+}
+
+pub(super) fn conversation(app: &App, page: &canvas_model::works::FactoryPage, width: u16) -> (super::rows::Rows, super::rows::Rows) {
     use super::rows::Rows;
     let mut head = Rows::new(width);
     let mut body = Rows::new(width);
-    head.title("Factory chat", vec![Button::new("Back to overview", Action::Chat(false))]);
+    let side = app.works.chat_side;
+    head.title("Factory chat · Lead", vec![if side { Button::new("Full screen", Action::Chat(true)) } else { Button::new("Side panel", Action::LeadPanel(true)) },
+        Button::new("Close", if side { Action::LeadPanel(false) } else { Action::Chat(false) })]);
+    let mut buttons = vec![Button::new("New topic", Action::LeadInput("/topic ".into())), Button::new("Search", Action::LeadInput("/search ".into()))];
+    if app.doc.node(&page.chat.session).is_some() { buttons.push(Button::new("Show box", Action::ViewNode(page.chat.session.clone()))); }
+    for answered in page.answered.iter().filter(|a| a.undo && data::off(app, page).is_none()) {
+        let receipt = format!("Answer {}: done by the factory lead for the owner", answered.id);
+        if page.chat.turns.iter().any(|t| t.actions.contains(&receipt)) {
+            buttons.push(Button::new(&format!("Undo answer · {}", answered.title), Action::Reopen(answered.id.clone())));
+        }
+    }
+    if let Some(turn) = page.chat.turns.last().filter(|t| t.answer.is_empty()) {
+        buttons.push(Button::new("Stop", Action::Send(Op::Tell { factory: page.id.clone(), kind: TellKind::Chat, text: format!("/stop {}", turn.id) })));
+    }
+    head.buttons(buttons);
     head.text(&format!("{} · {} · {}", page.name, page.chat.agent, page.chat.state), bold(ACCENT));
     head.text(meaning(TellKind::Chat), fg(GRAY));
+    if !app.works.chat_search.is_empty() { head.text(&format!("Search: {} · /search clears", app.works.chat_search), fg(GRAY)); }
     if page.chat.turns.is_empty() { body.text("Ask about a goal, a wait or the next decision. Sending starts a metered turn.", fg(TEXT)); }
     for (i, turn) in page.chat.turns.iter().rev().enumerate() {
+        if !matches(turn, &app.works.chat_search) { continue; }
+        if !turn.topic.is_empty() { body.text(&turn.topic, bold(ACCENT)); }
         body.heading("YOU", None, None);
         body.whole(&turn.text, fg(TEXT));
         body.heading("FACTORY", None, None);
@@ -153,6 +175,7 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
 /// Tab and Esc (and what the input does not know, such as F6).
 pub fn key(app: &mut App, key: &KeyEvent) -> bool {
     match key.code {
+        KeyCode::Char('v' | 'V') if key.modifiers.contains(crate::input::Modifiers::CONTROL) && app.platform.clipboard_has_image() && super::lead_target(app).is_some() => app.lead_upload(Vec::new()),
         KeyCode::Esc => app.works.tell.active = false,
         KeyCode::Enter => submit(app),
         KeyCode::Tab => turn(app, 1),
@@ -213,6 +236,12 @@ pub fn submit(app: &mut App) {
     let factory = page.id.clone();
     let mut text = text;
     if kind == TellKind::Chat {
+        if text == "/search" || text.starts_with("/search ") {
+            app.works.chat_search = text[7..].trim().to_lowercase();
+            app.works.tell.input = Default::default();
+            app.works.scroll.insert(app.works.screen, 0);
+            return;
+        }
         if !app.works.chat_open || page.chat.agent.is_empty() || data::off(app, page).is_some() || page.emergency {
             return app.notify("Factory chat is unavailable. Check Health.", true);
         }

@@ -338,6 +338,7 @@ FACTORIES (a group's work done by agents, from its .canvas/factory.yaml)
   atelier factory status         every connected factory: its state and what is wrong (--format json;
                                         `factory list` is the same)
   atelier factory request TEXT   a new request for the factory
+  atelier factory transcript RUN  latest 128 KiB of worker output (use --factory NAME outside a run)
   atelier factory pause|stop|resume|end-emergency
   atelier factory inspect GROUP · factory connect GROUP FINGERPRINT · factory approve FINGERPRINT
   atelier factory take-over FILE · factory pin|unpin TILE · factory loop-up|loop-down|loop-keep ID

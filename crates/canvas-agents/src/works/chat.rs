@@ -16,7 +16,7 @@ pub(crate) fn delegated<'a>(views: &'a [View], canvas: &str, source_id: &str) ->
     views.iter().filter(|v| v.reg.canvas == canvas).find_map(|v| {
         let state = v.keeper.as_ref()?;
         let turn = v.facts.as_ref()?.asks.chat.last()?;
-        if state.emergency || !turn.answer.is_empty() || !turn.text.starts_with("/act ") { return None; }
+        if state.emergency || !turn.answer.is_empty() || turn.text.starts_with("/read ") { return None; }
         let id = state.planner.run.as_ref()?;
         let run = state.runs.get(id)?;
         (run.active() && run.kill.is_none() && run.whys == [PlanWhy::Question(turn.id.clone())] && source_id == source(&v.reg.key, id)).then_some((&v.reg, turn.id.as_str()))
@@ -25,17 +25,29 @@ pub(crate) fn delegated<'a>(views: &'a [View], canvas: &str, source_id: &str) ->
 
 #[derive(Default)]
 pub(super) struct Stream {
+    pub tool: bool,
     pub session: Option<String>,
     pub text: String,
 }
 
-fn read(path: &Path, limit: u64, tail: bool) -> String {
+pub(super) fn read(path: &Path, limit: u64, tail: bool) -> String {
     let Ok(mut file) = std::fs::File::open(path) else { return String::new() };
     let Ok(meta) = file.metadata() else { return String::new() };
     if !meta.is_file() || (tail && file.seek(SeekFrom::Start(meta.len().saturating_sub(limit))).is_err()) { return String::new(); }
     let mut bytes = Vec::new();
     if file.take(limit).read_to_end(&mut bytes).is_err() { return String::new(); }
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+pub(super) fn results(home: &Path, key: &str, next: u64) -> Vec<String> {
+    let runs = dir(home, key).join("runs");
+    (1..=next).rev().take(48).filter_map(|n| {
+        let p = runs.join(format!("r{n}"));
+        let result = spawn::result_of(&p)?;
+        let report = serde_json::from_str::<serde_json::Value>(&read(&p.join(spawn::REPORT), 64 << 10, false)).unwrap_or_default();
+        let line = report["line"].as_str().unwrap_or_default();
+        Some(canvas_model::reports::clean_line(&format!("r{n} {:?}: {line}", result.outcome), 240))
+    }).take(12).collect()
 }
 
 pub(super) fn recent(home: &Path, key: &str) -> Vec<String> {
@@ -56,12 +68,18 @@ fn parse(program: &str, log: &str) -> Stream {
                 if out.session.is_none() {
                     out.session = v["sessionID"].as_str().filter(|s| canvas_model::agent::is_opencode_session_id(s)).map(str::to_owned);
                 }
-                if v["type"] == "text" && v["sessionID"].as_str() == out.session.as_deref() {
+                if v["sessionID"].as_str() != out.session.as_deref() { continue; }
+                out.tool = v["type"] == "tool_use";
+                if v["type"] == "text" {
                     out.text.push_str(v["part"]["text"].as_str().unwrap_or_default());
                 }
+            } else if v["event"]["content_block"]["type"] == "tool_use" {
+                out.tool = true;
             } else if v["type"] == "stream_event" && v["event"]["delta"]["type"] == "text_delta" {
+                out.tool = false;
                 out.text.push_str(v["event"]["delta"]["text"].as_str().unwrap_or_default());
             } else if v["type"] == "result" && let Some(text) = v["result"].as_str() {
+                out.tool = false;
                 out.text = text.to_owned();
             }
         }
@@ -82,6 +100,8 @@ pub(crate) fn view(home: &Path, view: &View) -> OverviewChat {
     if !facts.approved || !facts.file.base.agents.contains_key(agent) { return OverviewChat::default(); }
     let turns = &facts.asks.chat;
     let mut chat = OverviewChat { agent: agent.clone(), turns: turns[turns.len().saturating_sub(20)..].to_vec(), state: "○ Ready".into(), ..Default::default() };
+    chat.session.clone_from(&facts.asks.chat_session);
+    chat.program.clone_from(&facts.asks.chat_program);
     for t in &mut chat.turns { t.request.clear(); }
     let Some(last) = turns.last() else { return chat };
     if !last.answer.is_empty() {
@@ -90,8 +110,9 @@ pub(crate) fn view(home: &Path, view: &View) -> OverviewChat {
         chat.state = "■ Emergency stop".into();
     } else if let Some((id, run)) = state.runs.iter().find(|(_, run)| run.active() && run.whys == [PlanWhy::Question(last.id.clone())]) {
         let path = dir(home, &view.reg.key).join("runs").join(id);
-        chat.partial = output(&path, &run.program).text;
-        chat.state = if !chat.partial.is_empty() { "▶ Answering" } else if run.phase == Phase::Running { "◐ Thinking" } else { "⋯ Starting" }.into();
+        let stream = output(&path, &run.program);
+        chat.partial = stream.text;
+        chat.state = if stream.tool { "◆ Running a tool" } else if !chat.partial.is_empty() { "▶ Answering" } else if run.phase == Phase::Running { "◐ Thinking" } else { "⋯ Starting" }.into();
     } else {
         chat.state = format!("⋯ Waiting · {}", view.summary);
     }
@@ -105,4 +126,6 @@ fn assistant_deltas_exclude_tools_and_are_replaced_by_the_final_answer() {
     assert_eq!(parse("claude", &format!("{start}{{\"type\":\"result\",\"result\":\"Draft ready\"}}")).text, "Draft ready");
     let stream = parse("opencode", r#"{"sessionID":"ses_e7fbbd911ffeOynBIm3IrWFsUl","type":"tool_use","part":{"text":"hidden"}}"#);
     assert!(stream.session.is_some() && stream.text.is_empty());
+    assert!(stream.tool);
+    assert!(!parse("claude", start).tool);
 }

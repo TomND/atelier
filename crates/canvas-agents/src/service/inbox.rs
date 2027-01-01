@@ -59,6 +59,9 @@ pub(super) fn run(shared: Arc<Shared>) {
         // Only a factory's reports ask what the todo book says.
         let context = if factories.is_empty() { Context::default() } else { Context::of(factories, &super::todos::view(&shared, &routing).unwrap_or_default()) };
         let done = lock(&shared.reports).ingest(&routing, &context, now);
+        for report in &done.stored {
+            super::works::chat_receipt(&shared, &routing.canvas, &report.source, &format!("Publish report {}", report.id), true);
+        }
         tell(&shared, &done);
     }
 }
