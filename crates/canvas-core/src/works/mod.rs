@@ -125,6 +125,7 @@ pub struct State {
     /// What the queue shows.
     pub(crate) queue: queue::Filter,
     work_source: String,
+    expanded_need: Option<(String, u64)>,
     /// Which finished work shows.
     pub(crate) finished: queue::Filter,
     /// The group of what no user sees is open.
@@ -261,6 +262,7 @@ pub enum Action {
     /// The next thing that needs the person, over all factories.
     NextNeed,
     WorkSource(String),
+    NeedMore(String, u64),
     /// The keyboard to "tell the factory" (`None`: the kind as it is).
     TellStart(Option<TellKind>),
     /// Another kind (`None`: the next one).
@@ -506,6 +508,11 @@ pub fn run(app: &mut App, action: Action) {
             if open { app.set_focus(Focus::Canvas); }
         }
         Action::NextNeed => needs::next(app),
+        Action::NeedMore(id, rev) => {
+            let key = (id, rev);
+            app.works.expanded_need = (app.works.expanded_need.as_ref() != Some(&key)).then_some(key);
+            app.works.button = None;
+        }
         Action::WorkSource(source) => {
             app.works.work_source = source;
             app.works.target = None;
@@ -823,6 +830,7 @@ pub fn open(app: &mut App, target: NavTarget) {
                 // and what was typed for it stays with it.
                 app.works.selected.clear();
                 app.works.work_source.clear();
+                app.works.expanded_need = None;
                 app.works.custom_view.clear();
                 app.works.sel_at.clear();
                 app.works.chosen.clear();

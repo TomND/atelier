@@ -247,14 +247,23 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     if total > 0 && !(filtered && needs.is_empty()) {
         left.heading_in(Tone::Needs, "QUEUE", Some(if filtered { needs.len() as u32 } else { total }), None);
     }
-    for need in needs {
+    let grouped = total > 5 && !page.work_sources.is_empty();
+    if grouped { needs.sort_by_key(|n| n.kind.word()); }
+    let mut previous = None;
+    for need in &needs {
+        if grouped && previous != Some(need.kind) {
+            let count = needs.iter().filter(|n| n.kind == need.kind).count();
+            left.heading(need.kind.word(), Some(count as u32), None);
+            previous = Some(need.kind);
+        }
         // One line each: the word says what to do, the rest stands beside it.
         let mut own = line(app, need, left_w);
         if let Some(first) = need.lines.first().filter(|_| app.works.selected.get(&Screen::Needs).is_none_or(|on| *on == need.id) && chosen == need.id) {
             // It shows already: Enter goes to its lines.
             own.open = Some(show(Screen::Needs, &format!("line:{}", first.id)));
         }
-        left.item(Item { id: need.id.clone(), text: format!("{:<8}{}", need.kind.word(), clean(&need.title)), buttons: Vec::new(), busy: String::new(), right: data::busy(app, subject(need)), ..own });
+        let title = if grouped { clean(&need.title) } else { format!("{:<8}{}", need.kind.word(), clean(&need.title)) };
+        left.item(Item { id: need.id.clone(), text: title, buttons: Vec::new(), busy: String::new(), right: data::busy(app, subject(need)), ..own });
     }
     let unsent = total - page.needs.len() as u32;
     if unsent > 0 && !filtered {
@@ -406,16 +415,55 @@ fn list(app: &App, page: &FactoryPage, need: &NeedView, rows: &mut Rows) {
 fn detail(app: &App, page: &FactoryPage, need: &NeedView, rows: &mut Rows) {
     rows.text(need.kind.word(), bold(ATTENTION));
     rows.whole(&need.title, bold(TEXT));
-    if !need.reason.is_empty() {
+    let card = !page.work_sources.is_empty();
+    if card {
+        let reason = canvas_model::works::need_text(&need.reason);
+        let why = reason.split_inclusive(['.', '!', '?', '\n']).next().filter(|s| !s.trim().is_empty()).unwrap_or(match need.kind {
+            NeedKind::Proposal => "Only you can accept this proposed work.",
+            NeedKind::Review => "The result needs your verdict.",
+            NeedKind::Standing => "This would let the factory act again without asking.",
+            _ => "The factory needs your choice to continue.",
+        });
+        let consequence = if need.no_answer.is_empty() { "The decision stays open." } else { &need.no_answer };
+        let short = |s: &str, n| s.split_whitespace().take(n).collect::<Vec<_>>().join(" ");
+        rows.whole(&format!("Why you: {}", short(why, 24)), fg(TEXT));
+        rows.whole(&format!("If you do nothing: {}", short(consequence, 16)), fg(GRAY));
+        if let Some(goal) = page.goals.iter().find(|g| g.id == need.goal) {
+            rows.links(&format!("Goal: {}", short(&goal.title, 10)), vec![("open", show(Screen::Goals, &goal.id))]);
+        }
+        if !need.todo.is_empty() {
+            let title = crate::tasks::book(app).and_then(|b| b.todo(&need.todo)).map_or(need.todo.as_str(), |t| &t.title);
+            rows.links(&format!("Step: {}", short(title, 10)), vec![("open", Action::GoTasks(need.todo.clone()))]);
+        }
+        let expanded = app.works.expanded_need.as_ref().is_some_and(|(id, rev)| *id == need.id && *rev == need.rev);
+        let fold = short(why, 24) != reason || short(consequence, 16) != consequence || !need.talk.is_empty() || need.proof.len() > 2;
+        if fold {
+            rows.buttons(vec![Button::new(if expanded { "Less" } else { "More" }, Action::NeedMore(need.id.clone(), need.rev))]);
+            if expanded {
+                rows.quote(&reason, fg(GRAY));
+                if short(consequence, 16) != consequence { rows.quote(consequence, fg(GRAY)); }
+            }
+        }
+        for one in need.proof.iter().take(if expanded { usize::MAX } else { 2 }) {
+            let label = one.text.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or("Evidence");
+            if one.open.is_empty() { rows.text(&format!("Evidence: {}", clean(label)), fg(GRAY)); }
+            else { rows.buttons(vec![Button::new(&clean(label), Action::OpenProof(one.open.clone()))]); }
+        }
+        if fold && !expanded && (need.kind == NeedKind::Approve || !need.stakes.is_empty() || !need.undo) {
+            rows.text("Read More before deciding.", bold(ATTENTION));
+            return;
+        }
+        if expanded { for line in &need.talk { rows.quote(line, fg(TEXT)); } }
+    } else if !need.reason.is_empty() {
         rows.quote(&need.reason, fg(GRAY));
     }
     if !need.stakes.is_empty() {
         let words: Vec<&str> = need.stakes.iter().map(|s| s.word()).collect();
         rows.whole(&format!("! At stake: {}.", words.join(", ")), bold(ATTENTION));
     }
-    proof(&need.proof, rows);
-    for line in &need.talk {
-        rows.whole(line, fg(TEXT));
+    if !card {
+        proof(&need.proof, rows);
+        for line in &need.talk { rows.whole(line, fg(TEXT)); }
     }
     rows.gap();
     if !need.difference.is_empty() {
@@ -429,7 +477,7 @@ fn detail(app: &App, page: &FactoryPage, need: &NeedView, rows: &mut Rows) {
     press(app, subject(need), all, rows);
     if ask || need.kind == NeedKind::Standing {
         let undo = if need.undo { "You can undo this." } else { "This cannot be undone." };
-        rows.whole(&if need.no_answer.is_empty() { undo.to_owned() } else { format!("With no answer: \"{}\" {undo}", clean_all(&need.no_answer)) }, fg(MUTED));
+        rows.whole(&if card || need.no_answer.is_empty() { undo.to_owned() } else { format!("With no answer: \"{}\" {undo}", clean_all(&need.no_answer)) }, fg(MUTED));
     }
     if ask && !need.choices_only {
         rows.gap();
@@ -449,7 +497,7 @@ fn detail(app: &App, page: &FactoryPage, need: &NeedView, rows: &mut Rows) {
     if need.holds_up > 0 {
         rows.text(&format!("Holds up {} step{}", need.holds_up, if need.holds_up == 1 { "" } else { "s" }), fg(GRAY));
     }
-    if let Some(goal) = page.goals.iter().find(|g| g.id == need.goal) {
+    if !card && let Some(goal) = page.goals.iter().find(|g| g.id == need.goal) {
         rows.links(&format!("Goal: {}", clean(&goal.title)), vec![("open", show(Screen::Goals, &goal.id))]);
     }
     if !need.node.is_empty() && need.kind != NeedKind::Message {

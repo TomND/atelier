@@ -1576,6 +1576,18 @@ mod tests {
     }
 
     #[test]
+    fn visible_steps_of_a_goal_share_the_ready_list() {
+        let mut input = input();
+        input.todos.push(todo("G", Level::Goal, Status::Todo));
+        for id in ["A", "B"] {
+            input.todos.push(Todo { lane: Some(Lane::Show), parent: Some("G".into()), ..todo(id, Level::Step, Status::InReview) });
+        }
+        let page = project(&input, 100);
+        assert_eq!((page.ready_total, page.needs_total), (2, 0));
+        assert!(page.ready.iter().all(|r| r.goal == "G"));
+    }
+
+    #[test]
     fn only_accepted_goal_work_queues_and_owner_work_leads() {
         let step = |id, by| Todo { created_by: by, parent: Some("G".into()), ..todo(id, Level::Step, Status::Todo) };
         let mut input = input();

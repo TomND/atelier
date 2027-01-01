@@ -290,6 +290,22 @@ fn a_person_sees_what_shows_the_result() {
 }
 
 #[test]
+fn a_busy_page_groups_questions_and_keeps_the_full_context_one_press_away() {
+    let mut p = with_needs((0..6).map(|i| need(&format!("q{i}"), NeedKind::Decide)).collect());
+    p.work_sources = p.needs.iter().map(|n| (n.id.clone(), "factory".into())).collect();
+    p.needs[0].reason = format!("Choose the release date. {}Last detail.", "detail ".repeat(100));
+    p.needs[0].no_answer = "The release waits.".into();
+    let (mut app, sent) = shown(vec![p]);
+    go(&mut app, Screen::Needs, "q0");
+    let summary = text(&app, 150).join("\n");
+    for word in ["Why you", "If you do nothing", "The release waits.", "More", "DECIDE 6"] { assert!(summary.contains(word), "{summary}"); }
+    assert!(!summary.contains("Last detail."));
+    run(&mut app, Action::NeedMore("q0".into(), 1));
+    assert!(text(&app, 150).join("\n").contains("Last detail."));
+    assert!(ops(&sent).is_empty());
+}
+
+#[test]
 fn a_question_shows_its_whole_reason() {
     let mut ask = need("ask-1", NeedKind::Approve);
     ask.reason = format!("{}and then it deletes all of it.", "word ".repeat(150));

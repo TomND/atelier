@@ -1601,6 +1601,10 @@ stop` it does not.
    NEED CHOICE [--factory NAME]` reads the current revision and answers once.
    Choices start at 1. If the question changes during the command, read it again.
    To answer only a revision you already reviewed, use `atelier ask answer ID REV CHOICE`.
+   On **Needs you**, **Why you** and **If you do nothing** explain the decision.
+   **More** opens the full context. Above five questions the list groups them by
+   kind and the calm brief names the first. Visible results from checked goal work
+   appear together under **Ready for you**. Resource waits belong in Waiting and Health.
   Sessions can `resume`, `end-emergency`, `export FILE`, `take-over FILE`, `pin TILE`,
   `unpin TILE`, or change a loop with `loop-up ID`, `loop-down ID` and `loop-keep ID`.
   `factory decide JSON` takes a Factory page operation. Decisions are attributed as
