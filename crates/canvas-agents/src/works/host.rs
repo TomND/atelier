@@ -581,13 +581,13 @@ impl Host {
     }
 
     /// Use the same last good file as the page. Keep the registered group name as an alias.
-    fn factory_name(reg: &Registration, one: &One) -> String {
+    fn factory_name(&self, reg: &Registration, one: &One) -> String {
         let name = match one {
             One::Runs(open) => open.factory.facts().map(|f| f.file.base.name.clone()),
             One::Watches(watching) => watching.file.as_ref().map(|f| f.base.name.clone()),
             One::Held { .. } => None,
         };
-        name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| reg.name.clone())
+        name.filter(|n| !n.trim().is_empty()).or_else(|| super::named_file(&self.home, reg).ok().map(|file| file.base.name)).unwrap_or_else(|| reg.name.clone())
     }
 
     /// The factory that a request names by key or name, or that of its group.
@@ -599,9 +599,9 @@ impl Host {
         let hand = data["handover"]["factory"].as_str().unwrap_or_default().trim();
         let fits = |reg: &Registration, one: &One| {
             if !wanted.is_empty() {
-                reg.name.eq_ignore_ascii_case(wanted) || Self::factory_name(reg, one).eq_ignore_ascii_case(wanted)
+                reg.name.eq_ignore_ascii_case(wanted) || self.factory_name(reg, one).eq_ignore_ascii_case(wanted)
             } else if !hand.is_empty() {
-                reg.canvas == canvas && Self::factory_name(reg, one).eq_ignore_ascii_case(hand)
+                reg.canvas == canvas && self.factory_name(reg, one).eq_ignore_ascii_case(hand)
             } else {
                 group.is_empty() || reg.canvas == canvas && reg.group == group
             }
@@ -748,7 +748,14 @@ impl Host {
             return no(format!("this version does not know the ask operation {verb:?}"));
         }
         // A run of a factory is no session of the canvas: it names its factory.
-        let of = self.named(data, canvas, group).ok().filter(|_| data["factory"].is_string()).and_then(|key| self.factories.get(&key)).map(|(reg, _)| (reg.canvas.clone(), reg.group.clone()));
+        let of = if data["factory"].as_str().is_some_and(|name| !name.trim().is_empty()) {
+            let key = match self.named(data, canvas, group) {
+                Ok(key) => key,
+                Err(why) => return no(why),
+            };
+            let (reg, _) = &self.factories[&key];
+            Some((reg.canvas.clone(), reg.group.clone()))
+        } else { None };
         let (canvas, group) = of.as_ref().map_or((canvas, group), |(canvas, group)| (canvas.as_str(), group.as_str()));
         if canvas.is_empty() || group.is_empty() {
             return no("an ask needs a group of the canvas");
@@ -815,7 +822,7 @@ impl Host {
         views.retain_mut(|view| {
             let alias = view.reg.name.eq_ignore_ascii_case(wanted);
             if let Some((reg, one)) = self.factories.get(&view.reg.key) {
-                view.reg.name = Self::factory_name(reg, one);
+                view.reg.name = self.factory_name(reg, one);
             }
             wanted.is_empty() || view.reg.key == wanted || alias || view.reg.name.eq_ignore_ascii_case(wanted)
         });
@@ -1717,6 +1724,9 @@ mod tests {
         let show = json!({"op":"show", "id":id});
         let rev = send(&mut first, show.clone()).data.unwrap()["rev"].as_u64().unwrap();
         let answer = |request: &str, rev: u64| json!({"op":"answer", "request":request, "id":id, "rev":rev, "choice":1});
+        let mut other = answer("wrong-factory", rev);
+        other["factory"] = "missing".into();
+        assert!(!send(&mut first, other).ok, "a named factory must never fall back to the current group");
         assert!(!send(&mut first, answer("old", rev ^ 1)).ok);
         let yes = send(&mut first, answer("yes", rev));
         assert!(yes.ok, "{yes:?}");

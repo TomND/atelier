@@ -95,6 +95,15 @@ pub fn connected(home: &Path) -> io::Result<Vec<Registration>> {
     }
 }
 
+fn named_file(home: &Path, reg: &Registration) -> Result<canvas_model::works::keeper::spec::EngineFile, String> {
+    let read = |path: PathBuf| world::read_text(&path).and_then(|text| file::parse(&text).file.ok_or_else(|| "it has an error".to_owned()));
+    if !reg.folder.is_empty() {
+        read(Path::new(&reg.folder).join(".canvas").join(world::FILE)).or_else(|why| read(dir(home, &reg.key).join("good.yaml")).map_err(|_| why))
+    } else {
+        read(dir(home, &reg.key).join("good.yaml"))
+    }
+}
+
 /// The stages for work of the factories of a canvas, as their files are now (a
 /// file with an error: its last good version). What cannot be read says so.
 pub fn stages(home: &Path, canvas: &str) -> Vec<FactoryStages> {
@@ -104,9 +113,8 @@ pub fn stages(home: &Path, canvas: &str) -> Vec<FactoryStages> {
     };
     let of = |reg: &Registration| {
         let known = FactoryStages { group: reg.group.clone(), name: reg.name.clone(), ..FactoryStages::default() };
-        let read = |path: PathBuf| world::read_text(&path).and_then(|text| file::parse(&text).file.ok_or_else(|| "it has an error".to_owned()));
-        match read(Path::new(&reg.folder).join(".canvas").join(world::FILE)).or_else(|why| read(dir(home, &reg.key).join("good.yaml")).map_err(|_| why)) {
-            Ok(file) => FactoryStages { stages: file.base.stages.iter().filter(|s| s.checks.is_none()).map(|s| s.id.clone()).collect(), roles: file.more.roles, ..known },
+        match named_file(home, reg) {
+            Ok(file) => FactoryStages { name: file.base.name, stages: file.base.stages.iter().filter(|s| s.checks.is_none()).map(|s| s.id.clone()).collect(), roles: file.more.roles, ..known },
             Err(why) => FactoryStages { unread: Some(why), ..known },
         }
     };
@@ -145,7 +153,7 @@ pub(crate) fn chats(home: &Path, canvas: &str) -> Vec<Chats> {
         let live = read(Path::new(&reg.folder).join(".canvas").join(world::FILE)).or_else(|| read(own.join("good.yaml"))).unwrap_or_else(|| approval.file.clone());
         let file = canvas_model::works::keeper::trust::effective(&live, Some(&approval), &BTreeMap::new()).file;
         let live = file.more.may.iter().map(|(chat, ids)| (chat.clone(), ids.iter().filter(|(_, may)| may.contains(&May::Live)).map(|(id, _)| id.clone()).collect())).collect();
-        Some(Chats { live, board: file.base.board.unwrap_or_default(), owners: file.more.owners, at_once: file.more.at_once, ..known })
+        Some(Chats { name: file.base.name, live, board: file.base.board.unwrap_or_default(), owners: file.more.owners, at_once: file.more.at_once, ..known })
     };
     match connected(home) {
         Ok(all) => all.iter().filter(|reg| reg.canvas == canvas).filter_map(of).collect(),

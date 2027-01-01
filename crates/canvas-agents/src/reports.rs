@@ -835,10 +835,11 @@ impl Identity {
 /// what this session works on ([`crate::work_context`]). A goal that no todo
 /// book has is refused.
 pub fn work_refs(home: &Path, who: &Identity, goal: Option<&str>, loop_id: Option<&str>, round: Option<&str>) -> Result<WorkRefs> {
-    use canvas_model::works::{ENV_LOOP, ENV_STEP};
+    use canvas_model::works::{ENV_LOOP, ENV_STEP, ENV_WORKS};
     let given = |option: Option<&str>| option.map(str::trim).unwrap_or_default().to_owned();
     let env = |name: &str| match name {
         ENV_STEP => Some(who.step.clone()),
+        ENV_WORKS => Some(who.factory.clone()),
         ENV_LOOP => Some(who.loop_id.clone()),
         "ATELIER_SESSION" => Some(who.session.clone()),
         _ => None,
@@ -848,7 +849,10 @@ pub fn work_refs(home: &Path, who: &Identity, goal: Option<&str>, loop_id: Optio
     if work.round.is_empty() && round.is_empty() {
         work.round = who.round.clone();
     }
-    let books = || crate::todos_cli::stored_books(home);
+    let books = || {
+        if who.factory.is_empty() { return crate::todos_cli::stored_books(home); }
+        crate::work_context::registration(home, &who.factory).filter(|r| crate::doc::valid_canvas_id(&r.canvas)).map(|r| crate::todos_cli::load(home, &r.canvas)).into_iter().collect()
+    };
     if goal.is_empty() && work.goal.is_empty() && !(who.step.is_empty() && who.session.is_empty()) {
         // The step may be on another canvas than the one opened last.
         let claimed = |b: &TodoBook| b.claimed_by_session(&who.session).map(|t| t.id.clone());
@@ -1470,6 +1474,11 @@ mod tests {
         assert!(error.starts_with("--goal PA-99: there is no goal with this id"), "{error}");
         assert!(work_refs(&home, &on_step, Some("PA-2"), None, None).is_err(), "a step is no goal");
         assert_eq!(Context::of(BTreeMap::new(), &book).goals.get("box-1").map(String::as_str), Some("PA-1"));
+        let reg = crate::works::Registration { key: "paint".into(), canvas: "c2".into(), ..Default::default() };
+        crate::works::set_connected(&home, &[reg]).unwrap();
+        let worker = Identity { factory: "paint".into(), ..worker };
+        assert!(work_refs(&home, &worker, None, None, None).unwrap().goal.is_empty());
+        assert!(work_refs(&home, &worker, Some("PA-1"), None, None).is_err());
         let _ = std::fs::remove_dir_all(home);
     }
 

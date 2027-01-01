@@ -96,6 +96,7 @@ const MAX_LIST: usize = 1_000;
 #[derive(Clone, Debug, Default)]
 pub struct Caller {
     pub session: String,
+    pub factory: String,
     /// The session's agent from its marker (`ATELIER_SESSION_AGENT`;
     /// empty: as the routing names it). `ATELIER_AGENT` alone may be
     /// your choice of agent for new sessions, not the writer.
@@ -105,7 +106,7 @@ pub struct Caller {
 impl Caller {
     pub fn from_env() -> Self {
         let session = canvas_common::env::var("ATELIER_SESSION").map(|v| v.trim().to_owned()).unwrap_or_default();
-        Caller { session, agent: crate::agents::session_agent().map(|kind| kind.id().to_owned()).unwrap_or_default() }
+        Caller { session, factory: crate::work_context::env(canvas_model::works::ENV_WORKS).unwrap_or_default(), agent: crate::agents::session_agent().map(|kind| kind.id().to_owned()).unwrap_or_default() }
     }
 }
 
@@ -129,6 +130,12 @@ impl NoteDirs {
         let routing = crate::cli::routing(home);
         let absolute = |path: &str| notebook::checked_path(path.trim()).ok();
         let root = routing.notebook_root.as_deref().and_then(absolute).unwrap_or_else(|| notebook::root_of(None, home));
+        if !caller.factory.is_empty() {
+            let reg = crate::work_context::registration(home, &caller.factory);
+            let folder = reg.as_ref().and_then(|r| absolute(&r.folder));
+            let group = reg.filter(|_| folder.is_some()).map(|r| (r.group, r.name));
+            return NoteDirs { group, folder, root, agent: None };
+        }
         let agent = (!caller.session.is_empty()).then(|| routing.agent_of(&caller.session)).flatten();
         let group = (!caller.session.is_empty()).then(|| routing.group_of(&caller.session)).flatten().and_then(|id| routing.group(&id).cloned());
         match group.and_then(|g| g.folder.as_deref().and_then(absolute).map(|f| (g, f))) {
@@ -267,7 +274,11 @@ fn new_note(home: &Path, options: &[(String, String)], caller: &Caller, stdin: &
     let given = |name: &str| canvas_model::todos::WorkRefs::check(name, option(options, name).unwrap_or_default()).map_err(|e| anyhow::anyhow!(e));
     let given = canvas_model::todos::WorkRefs { goal: given("goal")?, round: given("round")?, loop_id: given("loop")? };
     // The session is the caller's; the step and the loop are the environment's.
-    let env = |name: &str| if name == "ATELIER_SESSION" { Some(caller.session.clone()) } else { crate::work_context::env(name) };
+    let env = |name: &str| match name {
+        "ATELIER_SESSION" => Some(caller.session.clone()),
+        canvas_model::works::ENV_WORKS => Some(caller.factory.clone()),
+        _ => crate::work_context::env(name),
+    };
     let work = crate::work_context::resolve(home, given, &env);
     let dirs = NoteDirs::of(home, caller);
     let note = NewNote {
@@ -391,7 +402,18 @@ mod tests {
     }
 
     fn session(id: &str) -> Caller {
-        Caller { session: id.into(), agent: "opencode".into() }
+        Caller { session: id.into(), agent: "opencode".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_worker_without_a_box_writes_to_the_registered_group() {
+        let home = temp("worker");
+        let folder = home.join("project");
+        let reg = crate::works::Registration { key: "paint".into(), group: "g2".into(), folder: folder.display().to_string(), name: "Paint".into(), ..Default::default() };
+        crate::works::set_connected(&home, &[reg]).unwrap();
+        let caller = Caller { factory: "paint".into(), ..session("r1") };
+        assert_eq!(NoteDirs::of(&home, &caller).folder, Some(folder));
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]
@@ -490,7 +512,7 @@ mod tests {
         // A relative group folder or notebook root (a broken routing) never writes relative to the working folder.
         routing.groups[1].folder = Some("relative\\loose".into());
         std::fs::write(home.join("bus").join("routing.json"), serde_json::to_string(&routing).unwrap()).unwrap();
-        let unmarked = Caller { session: "s1".into(), agent: String::new() };
+        let unmarked = Caller { session: "s1".into(), ..Default::default() };
         let path = PathBuf::from(run_as(&home, &unmarked, &["new"], &[("title", "From routing"), ("md", "-")], "x").unwrap());
         assert_eq!(notebook::markdown_meta(&std::fs::read_to_string(&path).unwrap()).get("agent"), Some("claude"));
         let marked = PathBuf::from(run_as(&home, &session("s1"), &["new"], &[("title", "Marked"), ("md", "-")], "x").unwrap());

@@ -10,11 +10,16 @@
 use std::path::Path;
 
 use canvas_model::todos::{TodoBook, WorkRefs};
-use canvas_model::works::{ENV_LOOP, ENV_STEP};
+use canvas_model::works::{ENV_LOOP, ENV_ROUND, ENV_STEP, ENV_WORKS};
 
 /// The process's environment, for [`resolve`].
 pub fn env(name: &str) -> Option<String> {
     canvas_common::env::var(name).ok()
+}
+
+pub(crate) fn registration(home: &Path, key: &str) -> Option<crate::works::Registration> {
+    if key.is_empty() { return None; }
+    crate::works::connected(home).ok()?.into_iter().find(|r| r.key == key)
 }
 
 /// The goal, round and loop of what is written now.
@@ -23,7 +28,10 @@ pub fn resolve(home: &Path, given: WorkRefs, env: &dyn Fn(&str) -> Option<String
     let mut found = WorkRefs { loop_id: env(ENV_LOOP).unwrap_or_default(), ..Default::default() };
     let (step, session) = (env(ENV_STEP), env("ATELIER_SESSION"));
     if (given.goal.is_empty() || given.round.is_empty()) && (step.is_some() || session.is_some()) {
-        let canvas = crate::cli::routing(home).canvas;
+        let canvas = match env(ENV_WORKS) {
+            Some(key) => registration(home, &key).map(|r| r.canvas).unwrap_or_default(),
+            None => crate::cli::routing(home).canvas,
+        };
         let book = if crate::doc::valid_canvas_id(&canvas) { crate::todos_cli::load(home, &canvas) } else { TodoBook::default() };
         let id = step.or_else(|| session.and_then(|s| book.claimed_by_session(&s).map(|t| t.id.clone())));
         if let Some(id) = id {
@@ -31,6 +39,7 @@ pub fn resolve(home: &Path, given: WorkRefs, env: &dyn Fn(&str) -> Option<String
             found.round = book.chain(&id).into_iter().find_map(|t| t.round.clone()).unwrap_or_default();
         }
     }
+    if found.round.is_empty() { found.round = env(ENV_ROUND).unwrap_or_default(); }
     let one = |given: String, found: String| match given.trim() {
         "" => WorkRefs::check("work", &found).unwrap_or_default(),
         none if none.eq_ignore_ascii_case("none") => String::new(),
@@ -62,6 +71,22 @@ mod tests {
         book.apply(TodoOp::Claim { id: "BRD-003".into(), force: false, session: None }, &Actor::agent("s1", "S1"), &ctx).unwrap();
         crate::paths::write_atomic(&crate::todos_cli::book_path(&home, "c1"), serde_json::to_string(&book).unwrap().as_bytes()).unwrap();
         home
+    }
+
+    #[test]
+    fn workers_resolve_their_own_canvas_even_with_another_one_in_front() {
+        let home = home_with_chain();
+        let reg = crate::works::Registration { key: "paint".into(), canvas: "c2".into(), group: "g2".into(), ..Default::default() };
+        crate::works::set_connected(&home, &[reg]).unwrap();
+        let env = |name: &str| match name {
+            ENV_STEP => Some("BRD-003".into()),
+            ENV_WORKS => Some("paint".into()),
+            ENV_ROUND => Some("r9".into()),
+            _ => None,
+        };
+        let refs = resolve(&home, WorkRefs::default(), &env);
+        assert_eq!((refs.goal.as_str(), refs.round.as_str()), ("", "r9"));
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]
