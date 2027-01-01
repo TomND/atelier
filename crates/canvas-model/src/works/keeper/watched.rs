@@ -15,7 +15,7 @@ use super::{MIN, cut};
 /// A status older than this says nothing about now.
 pub const OLD_MS: u64 = 15 * MIN;
 /// A time so far ahead means that the clocks differ.
-const AHEAD_MS: u64 = 5 * MIN;
+pub const AHEAD_MS: u64 = MIN;
 /// Entries read from each list.
 const MAX_LIST: usize = 200;
 
@@ -167,6 +167,7 @@ mod tests {
         let v = view(Some(&status(NOW + 6 * MIN)), None, NOW);
         assert_eq!((v.state, v.headline.as_str()), (RunState::Unknown, "The clocks differ"));
         assert_eq!(view(Some(&status(NOW + MIN)), None, NOW).state, RunState::Running);
+        assert_eq!(view(Some(&status(NOW + MIN + 1)), None, NOW).state, RunState::Unknown);
     }
 
     #[test]
