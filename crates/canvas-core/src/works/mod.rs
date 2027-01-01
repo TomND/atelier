@@ -135,7 +135,7 @@ pub struct State {
     chat_open: bool,
     chat_side: bool,
     chat_search: String,
-    chat_drafts: forms::Texts,
+    uploads: HashMap<String, usize>,
     /// The selected line of each screen (its id).
     pub selected: HashMap<Screen, String>,
     pub scroll: HashMap<Screen, usize>,
@@ -145,7 +145,7 @@ pub struct State {
     pub(crate) link: data::Link,
     /// "Tell the factory", and what was typed for the factories not shown.
     pub tell: tell::Tell,
-    drafts: forms::Texts,
+    drafts: HashMap<(String, &'static str), crate::dialogs::TextInput>,
     /// Requests on their way (their ids).
     pub(crate) pending: BTreeMap<String, send::Pending>,
     /// Operations without an answer yet: request → the operation. They stay
@@ -501,9 +501,11 @@ pub fn run(app: &mut App, action: Action) {
             app.works.chat_side = open;
             tell::chat_mode(app, open);
             app.works.tell.active = open;
+            if open { app.set_focus(Focus::Canvas); }
             app.works.button = None;
         }
         Action::LeadInput(prefix) => {
+            tell::destination(app, TellKind::Chat);
             if app.works.tell.input.text.is_empty() {
                 app.works.tell.input.set(&prefix);
                 app.works.tell.kind = canvas_model::works::TellKind::Chat;
@@ -530,9 +532,9 @@ pub fn run(app: &mut App, action: Action) {
             }
             app.set_focus(Focus::Canvas);
             app.works.tell.active = true;
-            app.works.tell.kind = kind.unwrap_or(app.works.tell.kind);
+            if let Some(kind) = kind { tell::destination(app, kind); }
         }
-        Action::TellKind(Some(kind)) => app.works.tell.kind = kind,
+        Action::TellKind(Some(kind)) => tell::destination(app, kind),
         Action::TellKind(None) => tell::turn(app, 1),
         Action::TellSend => tell::submit(app),
         Action::Answer { need, rev, choice, sure } => needs::give(app, &need, rev, choice, sure),
@@ -840,17 +842,7 @@ pub fn open(app: &mut App, target: NavTarget) {
                 app.works.queue = queue::Filter::default();
                 app.works.finished = queue::Filter::default();
                 app.works.quiet_open = false;
-                let before = data::current(app).map(|f| f.id.clone()).unwrap_or_default();
-                if before != factory {
-                    let draft = app.works.drafts.remove(&factory).unwrap_or_default();
-                    let typed = std::mem::replace(&mut app.works.tell.input, crate::dialogs::TextInput::new(&draft));
-                    if !typed.text.is_empty() {
-                        app.works.drafts.insert(before, typed.text);
-                    }
-                    app.works.tell.active = false;
-                }
-                app.works.factory = factory;
-                tell::default_kind(app);
+                tell::switch_factory(app, factory);
             }
             app.works.screen = screen;
             app.works.native = false;
@@ -1187,6 +1179,13 @@ pub(crate) fn attach_lead(app: &mut App, factory: &str, paths: &[String]) {
         return app.notify("The attachment paths do not fit in this message.", true);
     }
     tell::text(app, &attached);
+}
+
+pub(crate) fn uploading(app: &mut App, factory: &str, started: bool) {
+    let count = app.works.uploads.entry(factory.into()).or_default();
+    if started { *count += 1; } else { *count = count.saturating_sub(1); }
+    if *count == 0 { app.works.uploads.remove(factory); }
+    app.needs_draw = true;
 }
 
 /// IME text or a paste while the module has the keyboard; false: not taken.

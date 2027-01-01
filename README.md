@@ -1413,7 +1413,9 @@ The input grows to eight rows. Click the state and last reply to expand the
 side panel. Type `@` and part of a title or ID, then Tab to insert the match.
 Use `@todo:`, `@need:`, `@run:` or `@report:` to narrow it. The lead gets
 the screen, selected item and referenced summaries separately from your words.
-Tab on an empty input switches destinations. Esc leaves input, then
+Tab on an empty input switches destinations. Drafts stay with their factory
+and destination. While **Attaching** is shown, Send waits for another press
+after the upload finishes. Esc leaves input, then
 chat. Drop files or paste a screenshot or copied Windows files with Ctrl+V. **New topic**
 starts `/topic Title: message` in the same session. `/search words` filters
 recent turns, newest first; `/search` clears it. **Stop** targets only that turn.

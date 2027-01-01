@@ -1020,6 +1020,27 @@ fn asks_show_once_in_the_inbox() {
 // ---------- the working view and tiles ----------
 
 #[test]
+fn quick_lead_never_relabels_a_rule_or_sends_before_an_upload_finishes() {
+    let mut page = demo::paint_app();
+    page.chat.agent = "writer".into();
+    let (mut app, sent) = shown(vec![page.clone(), demo::todo_bot()]);
+    tell::text(&mut app, "Why is this waiting?");
+    run(&mut app, Action::TellStart(Some(TellKind::Rule)));
+    assert!(app.works.tell.input.text.is_empty());
+    tell::text(&mut app, "Use short headings");
+    app.on_key(KeyEvent::new(KeyCode::Char('l'), Modifiers::CONTROL));
+    assert_eq!(app.works.tell.input.text, "Why is this waiting?");
+    app.works.uploads.insert(page.id.clone(), 1);
+    key(&mut app, KeyCode::Enter);
+    assert!(ops(&sent).is_empty());
+    run(&mut app, Action::Show { factory: demo::todo_bot().id, screen: Screen::Overview, item: String::new() });
+    run(&mut app, Action::Show { factory: page.id, screen: Screen::Overview, item: String::new() });
+    assert_eq!(app.works.tell.input.text, "Why is this waiting?");
+    run(&mut app, Action::TellStart(Some(TellKind::Rule)));
+    assert_eq!(app.works.tell.input.text, "Use short headings");
+}
+
+#[test]
 fn quick_lead_sends_selection_and_mentions_separately_from_owner_words() {
     let mut page = demo::paint_app();
     page.chat.agent = "writer".into();

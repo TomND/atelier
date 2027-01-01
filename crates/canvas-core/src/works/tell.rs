@@ -65,26 +65,45 @@ pub(super) fn available(app: &App) -> bool {
 }
 
 pub(super) fn default_kind(app: &mut App) {
-    let lead = available(app);
+    destination(app, if available(app) { TellKind::Chat } else { TellKind::Live });
+}
+
+fn park(app: &mut App) {
     let tell = &mut app.works.tell;
     tell.history = 0;
     tell.saved.clear();
-    tell.kind = if lead { TellKind::Chat } else { TellKind::Live };
+    if !tell.input.text.is_empty() {
+        app.works.drafts.insert((app.works.factory.clone(), kind_name(tell.kind)), std::mem::take(&mut tell.input));
+    }
+}
+
+pub(super) fn switch_factory(app: &mut App, factory: String) {
+    park(app);
+    app.works.factory = factory;
+    app.works.tell.active = false;
+    app.works.tell.kind = if available(app) { TellKind::Chat } else { TellKind::Live };
+    restore(app);
+}
+
+fn restore(app: &mut App) {
+    let key = (app.works.factory.clone(), kind_name(app.works.tell.kind));
+    app.works.tell.input = app.works.drafts.remove(&key).unwrap_or_default();
+}
+
+pub(super) fn destination(app: &mut App, kind: TellKind) {
+    if app.works.tell.kind == kind { return; }
+    park(app);
+    app.works.tell.kind = kind;
+    restore(app);
 }
 
 /// A discussion draft must never become a live work order on navigation.
 pub(super) fn chat_mode(app: &mut App, open: bool) {
+    if open { destination(app, TellKind::Chat); }
     if app.works.chat_open == open { return; }
-    if app.works.tell.kind != TellKind::Chat && open {
-        let key = app.works.factory.clone();
-        let draft = app.works.chat_drafts.remove(&key).unwrap_or_default();
-        let before = std::mem::replace(&mut app.works.tell.input, TextInput::new(&draft));
-        if !before.text.is_empty() { app.works.chat_drafts.insert(key, before.text); }
-    }
     app.works.chat_open = open;
     app.works.chat_search.clear();
     app.works.tell.active = false;
-    if open { app.works.tell.kind = TellKind::Chat; }
 }
 
 pub(super) fn matches(turn: &canvas_model::works::ChatTurn, search: &str) -> bool {
@@ -153,7 +172,7 @@ fn quick(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
     let page = data::current(app)?;
     let chat = &page.chat;
     let busy = !data::busy(app, SUBJECT).is_empty();
-    let status = if busy { "⋯ Sending" } else if page.emergency { "■ Emergency stop" } else if chat.state.is_empty() { "○ Ready" } else { chat.state.as_str() };
+    let status = if app.works.uploads.contains_key(&page.id) { "⋯ Attaching" } else if busy { "⋯ Sending" } else if page.emergency { "■ Emergency stop" } else if chat.state.is_empty() { "○ Ready" } else { chat.state.as_str() };
     let latest = if chat.partial.is_empty() { chat.turns.iter().rev().find(|t| !t.answer.is_empty()).map_or("", |t| t.answer.as_str()) } else { &chat.partial };
     let fold = if app.works.chat_side { "▾" } else { "▸" };
     let preview = super::mentions::suggestion(app).map_or_else(|| super::rows::clean(latest), |(_, id, label)| format!("Tab: {id}  {label}"));
@@ -289,7 +308,7 @@ pub(crate) fn turn(app: &mut App, by: usize) {
         if !app.works.tell.input.text.is_empty() { return app.notify("Finish the draft before changing its destination.", false); }
         let kinds = [TellKind::Chat, TellKind::Live, TellKind::Task, TellKind::Question, TellKind::Rule];
         let at = kinds.iter().position(|k| *k == app.works.tell.kind).unwrap_or(0);
-        app.works.tell.kind = kinds[(at + if by == 1 { 1 } else { kinds.len() - 1 }) % kinds.len()];
+        destination(app, kinds[(at + if by == 1 { 1 } else { kinds.len() - 1 }) % kinds.len()]);
         return;
     }
     let at = KINDS.iter().position(|k| *k == app.works.tell.kind).unwrap_or(0);
@@ -340,6 +359,7 @@ pub fn submit(app: &mut App) {
     let factory = page.id.clone();
     let mut text = text;
     if kind == TellKind::Chat {
+        if app.works.uploads.contains_key(&factory) { return app.notify("Wait for the attachment before sending.", false); }
         if text == "/search" || text.starts_with("/search ") {
             app.works.chat_search = text[7..].trim().to_lowercase();
             app.works.tell.input = Default::default();

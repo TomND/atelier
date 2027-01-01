@@ -75,7 +75,7 @@ pub fn on_works(app: &mut App, json: &str) {
             app.works.arrived = Some(Instant::now());
             app.works.link = Link { shown: app.works.link.shown, ..Link::default() };
             bind(app, name);
-            if had_lead != super::tell::available(app) && app.works.tell.input.text.is_empty() {
+            if had_lead != super::tell::available(app) {
                 super::tell::default_kind(app);
             }
         }
@@ -190,13 +190,6 @@ fn bind(app: &mut App, name: Option<String>) {
     }
     let Some(first) = ids.first().cloned() else { return };
     if gone {
-        let draft = app.works.drafts.remove(&first).unwrap_or_default();
-        let typed = std::mem::replace(&mut app.works.tell.input, crate::dialogs::TextInput::new(&draft));
-        let old = std::mem::take(&mut app.works.factory);
-        if !typed.text.is_empty() {
-            app.works.drafts.insert(old, typed.text);
-        }
-        app.works.tell.active = false;
         super::open(app, crate::spaces::NavTarget::Works { factory: first, screen: super::Screen::Overview, item: String::new() });
     } else if app.works.factory.is_empty() {
         app.works.factory = first;
