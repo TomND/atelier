@@ -27,6 +27,18 @@ check differs by OS:
 
 - **7b, V3** count presented frames: a locked or covered Mac presents
   nothing (CI's runners do).
+  In [run 52246631917](https://github.com/TomND/atelier/actions/runs/52246631917)
+  row 7b passed the PNG and clock checks but presented 17 and 19 frames,
+  zero loop-only, on attempts 1 and 2. Attempt 3 on the same commit had
+  43 presents, 34 loop-only. At 50 ms the row requires at least 26 presents
+  and at least one loop-only frame. V3 and 51 passed both failed attempts.
+  Use `gh run view 52246631917 --attempt 2 --log` to see the original failure.
+  A full redraw also paints the dot and resets its deadline; terminal damage
+  can share a paint too. Neither counts as loop-only (`Win::frame` in
+  `canvas-gui/src/shell.rs`). The old totals cannot distinguish these from
+  skipped presents or a loop that stopped moving. Row 7b now reports frame
+  kinds, skips, window redraw requests and p95 costs for the same two seconds,
+  plus the arc's moving state at both ends on failure.
 - **17, G2**: the Dock tile (badge and status dot; macOS) or the launcher
   entry (Linux) mirror the taskbar button; attention bounces the Dock icon
   or sets the urgency hint. macOS shows notifications only for the app
