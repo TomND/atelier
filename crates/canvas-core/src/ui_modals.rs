@@ -62,7 +62,7 @@ const TRACKPAD_HELP: &[(&str, &str)] = &[
     ("Shift + scroll", "history even in programs"),
     ("Click · two-finger click", "select · context menu"),
     ("Force click", "open a link · box details"),
-    ("⌘ + · ⌘ − · ⌘ 0 (terminal)", "text size · default size"),
+    ("⌘ + · ⌘ − · ⌘ 0", "window zoom · reset"),
     ("Keys on a Mac", ""),
     ("⌘ (Command)", "the Ctrl of the list on the left"),
     ("⌃⌘ (Control+Command)", "its Alt: ⌃⌘1…9 views, ⌃⌘N quick note"),
@@ -249,7 +249,10 @@ pub fn draw_modals(app: &mut App, buf: &mut Buffer, screen: Rect) -> Option<(u16
 fn draw_modal(app: &mut App, buf: &mut Buffer, screen: Rect, modal: &Modal, ctx: &mut Ctx) -> (Rect, Option<(u16, u16)>) {
     match modal {
         Modal::Help => {
-            let rows = help_rows(app.space);
+            let mut rows = help_rows(app.space);
+            if app.render_mode == crate::view::RenderMode::Gpu {
+                rows.insert(1, ("Ctrl+= or Ctrl++ · Ctrl+- · Ctrl+0", "window zoom in · out · reset"));
+            }
             let trackpad = app.pointer_policy == crate::input::PointerPolicy::Precise;
             let rect = centered(screen, if trackpad { 136 } else { 78 }, rows.len().max(TRACKPAD_HELP.len()) as u16 + 4);
             let title = match app.space {

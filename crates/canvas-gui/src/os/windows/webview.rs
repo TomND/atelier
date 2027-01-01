@@ -372,7 +372,7 @@ impl ReportWeb {
     /// origin, in the scripts view when its scripts may run (in the plain
     /// one, without them, if that view could not start). The views are
     /// created when first needed; `backend` reads the notes' files.
-    pub fn sync(&mut self, hwnd: isize, pane: Option<&HtmlPane>, backend: &Arc<dyn Backend>, cell_w: f32, cell_h: f32) {
+    pub fn sync(&mut self, hwnd: isize, pane: Option<&HtmlPane>, backend: &Arc<dyn Backend>, cell_w: f32, cell_h: f32, zoom: f32) {
         self.hwnd = hwnd;
         self.state.borrow_mut().backend = Some(backend.clone());
         let Some(pane) = pane else {
@@ -394,7 +394,7 @@ impl ReportWeb {
             // The plain view comes with the environment; the scripts view when first needed.
             Phase::Idle => create_controller(&self.state, role, hwnd),
             Phase::Creating | Phase::Failed(_) => {}
-            Phase::Ready => self.show(role, pane, page, cell_w, cell_h),
+            Phase::Ready => self.show(role, pane, page, cell_w, cell_h, zoom),
         }
     }
 
@@ -418,13 +418,20 @@ impl ReportWeb {
 
     /// Places a ready view over the pane, loads its page when it changed
     /// (or still names an app link it followed) and shows it.
-    fn show(&mut self, role: Role, pane: &HtmlPane, page: Page, cell_w: f32, cell_h: f32) {
+    fn show(&mut self, role: Role, pane: &HtmlPane, page: Page, cell_w: f32, cell_h: f32, zoom: f32) {
         let (controller, webview) = {
             let s = self.state.borrow();
             let slot = &s.slots[role as usize];
             (slot.controller.clone(), slot.webview.clone())
         };
         let (Some(controller), Some(webview)) = (controller, webview) else { return };
+        // SAFETY: the live controller belongs to this thread. WebView2 applies monitor DPI.
+        unsafe {
+            let mut current = 1.0;
+            if controller.ZoomFactor(&mut current).is_ok() && (current - f64::from(zoom)).abs() > 1e-6 {
+                let _ = controller.SetZoomFactor(f64::from(zoom));
+            }
+        }
         let r = pane.rect;
         let bounds = [
             (r.x as f32 * cell_w).round() as i32,

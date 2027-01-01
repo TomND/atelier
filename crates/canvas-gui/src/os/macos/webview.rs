@@ -449,7 +449,7 @@ fn forwarded(key: &KeyEvent) -> bool {
         KeyCode::Char('n') if app && m == Modifiers::ALT => true,
         // ⇧⌘[ / ⇧⌘] the tabs.
         KeyCode::Tab | KeyCode::BackTab if app && ctrl => true,
-        KeyCode::Char('1' | '2' | '3' | '4' | 'p' | 'e' | 'w' | 's' | 'f' | 'n') if app && ctrl => true,
+        KeyCode::Char('0' | '+' | '=' | '-' | '1' | '2' | '3' | '4' | 'p' | 'e' | 'w' | 's' | 'f' | 'n') if app && ctrl => true,
         _ => false,
     }
 }
@@ -895,7 +895,7 @@ impl ReportWeb {
     /// may run (in the plain one, without them, if that view could not
     /// start). The views are created when first needed; `backend` reads the
     /// notes' files.
-    pub fn sync(&mut self, parent: isize, pane: Option<&HtmlPane>, backend: &Arc<dyn Backend>, cell_w: f32, cell_h: f32) {
+    pub fn sync(&mut self, parent: isize, pane: Option<&HtmlPane>, backend: &Arc<dyn Backend>, cell_w: f32, cell_h: f32, zoom: f32) {
         self.parent.set(parent);
         self.state.borrow_mut().backend = Some(backend.clone());
         let Some(pane) = pane else {
@@ -921,7 +921,7 @@ impl ReportWeb {
                 }
             }
             Phase::Creating | Phase::Failed(_) => {}
-            Phase::Ready => self.show(role, pane, page, cell_w, cell_h),
+            Phase::Ready => self.show(role, pane, page, cell_w, cell_h, zoom),
         }
     }
 
@@ -945,8 +945,15 @@ impl ReportWeb {
 
     /// Places a ready view over the pane, loads its page when it changed
     /// (or still names an app link it followed) and shows it.
-    fn show(&mut self, role: Role, pane: &HtmlPane, page: Page, cell_w: f32, cell_h: f32) {
+    fn show(&mut self, role: Role, pane: &HtmlPane, page: Page, cell_w: f32, cell_h: f32, zoom: f32) {
         let Some(view) = self.view(role) else { return };
+        // SAFETY: a live WKWebView on its main thread. AppKit applies Retina scale separately.
+        unsafe {
+            let current: f64 = msg_send![&*view, pageZoom];
+            if (current - f64::from(zoom)).abs() > 1e-6 {
+                let _: () = msg_send![&*view, setPageZoom: f64::from(zoom)];
+            }
+        }
         let scale = view.window().map(|w| w.backingScaleFactor()).unwrap_or(1.0).max(0.5);
         let r = pane.rect;
         let bounds = [

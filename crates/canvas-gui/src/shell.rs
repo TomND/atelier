@@ -321,11 +321,12 @@ impl Shell {
         }
         let advance = self.fonts.as_ref().map(|f| f.advance).unwrap_or(0.6);
         let monitor_scale = event_loop.primary_monitor().map(|m| m.scale_factor()).unwrap_or(1.0) as f32;
-        let grid = Grid::new(advance, monitor_scale);
         let index = opened.index;
         let client = if index == 0 { self.options.instance.clone() } else { format!("{}-window{}", self.options.instance, index + 1) };
         let placement_path = crate::placement::path(&self.options.home, &client);
         let saved = crate::placement::load(&placement_path).map(|p| crate::placement::clamp(p, &crate::placement::monitors(event_loop)));
+        let zoom = saved.as_ref().map_or(1.0, Placement::scale);
+        let grid = Grid::new(advance, monitor_scale * zoom);
         // Invisible until the accessibility adapter is attached.
         let mut attrs = Window::default_attributes()
             .with_title(if index == 0 { "Atelier".to_owned() } else { format!("Atelier · window {}", index + 1) })
@@ -362,7 +363,7 @@ impl Shell {
         }
         window.set_ime_allowed(true);
         opened.platform.set_window(hwnd_of(&window));
-        let grid = Grid::new(advance, window.scale_factor() as f32);
+        let grid = Grid::new(advance, window.scale_factor() as f32 * zoom);
         trace("window");
         let surface = match &self.gpu {
             Some(gpu) => gpu.surface(window.clone())?,
@@ -380,6 +381,7 @@ impl Shell {
         win.web = crate::os::webview::ReportWeb::new(&self.options.home);
         win.placement_path = placement_path;
         win.placement = saved.unwrap_or_default();
+        win.text_zoom = zoom;
         win.track_placement();
         win.placement_dirty = None;
         if self.gpu.as_ref().is_some_and(|g| g.software) {
@@ -943,6 +945,16 @@ impl Win {
     /// terminal's own paste, with images, is the core's; pasting an image
     /// also shows what was attached).
     fn gui_key(&mut self, key: &KeyEvent, proxy: &EventLoopProxy<UserEvent>) -> bool {
+        if let Some(step) = zoom_step(key, self.typing()) {
+            if step == 0 {
+                self.app.text_zoom_steps = 0;
+                self.app.text_zoom_reset = true;
+            } else {
+                self.app.text_zoom_steps += step;
+            }
+            self.input_waiting = true;
+            return true;
+        }
         // macOS: ⌘N is a new note in the Notebook and a new window elsewhere.
         let command_n = crate::os::KEY_POLICY == canvas_core::input::KeyPolicy::CommandApp
             && key.source == canvas_core::input::KeySource::App
@@ -1156,7 +1168,7 @@ impl Win {
             // area, unless a dialog or menu other than its own covers it (or the view hides).
             let pane = self.view.html.as_ref().or(self.web_probe.as_ref()).filter(|pane| crate::webpane::pane_clear(pane.rect, self.view.modal));
             let updated = self.dashboard.sync(&mut self.web, pane);
-            self.web.sync(hwnd_of(&self.window), updated.as_ref().or(pane), &self.app.backend, self.grid.cell_w, self.grid.cell_h);
+            self.web.sync(hwnd_of(&self.window), updated.as_ref().or(pane), &self.app.backend, self.grid.cell_w, self.grid.cell_h, self.text_zoom);
             if self.view.html_print && pane.is_some() {
                 self.web.print();
             }
@@ -1464,7 +1476,7 @@ impl Win {
                 for spec in command["keys"].as_array().into_iter().flatten() {
                     let Some(key) = hook_key(spec, parse_mods(&spec["mods"])) else { return Some(json!({ "ok": false, "error": format!("unknown key {spec}") })) };
                     let key = self.hook_source(key);
-                    if is_paste_key(&key) || is_alt_v(&key) || is_new_window_key(&key) {
+                    if is_paste_key(&key) || is_alt_v(&key) || is_new_window_key(&key) || zoom_step(&key, self.typing()).is_some() {
                         if !batch.is_empty() {
                             self.raw_input(std::mem::take(&mut batch));
                         }
@@ -1912,13 +1924,16 @@ impl Win {
         }
         self.flush_dropped();
         if self.dashboard.poll(&mut self.web) { self.app.needs_draw = true; }
-        // Text size steps (pinching over terminals, Command+plus and minus, Command+0): the whole grid.
+        // Window zoom is independent of canvas and board navigation.
         if self.app.text_zoom_steps != 0 || self.app.text_zoom_reset {
             let steps = std::mem::take(&mut self.app.text_zoom_steps);
             if std::mem::take(&mut self.app.text_zoom_reset) {
                 self.text_zoom = 1.0;
             }
             self.text_zoom = (self.text_zoom * 1.1f32.powi(steps)).clamp(0.5, 3.0);
+            self.placement.zoom = (self.text_zoom != 1.0).then_some(self.text_zoom);
+            self.placement_dirty = Some(Instant::now());
+            self.app.notify(format!("Window zoom: {:.0}%", self.text_zoom * 100.0), false);
             let advance = fonts.as_ref().map(|f| f.advance).unwrap_or(0.6);
             self.rescale(self.window.scale_factor() as f32, advance, gpu.as_deref(), options);
         }
@@ -2032,6 +2047,21 @@ fn cursor_cell(window: &Window, grid: &Grid) -> Option<(f32, f32)> {
     crate::os::cursor_position(window).map(|(x, y)| (x / grid.cell_w, y / grid.cell_h))
 }
 
+
+/// Command is an app shortcut even in a terminal. Ctrl there belongs to the PTY.
+fn zoom_step(key: &KeyEvent, terminal: bool) -> Option<i32> {
+    use canvas_core::input::KeySource;
+    if key.source == KeySource::Program || (terminal && key.source != KeySource::App)
+        || key.modifiers.difference(Modifiers::SHIFT) != Modifiers::CONTROL {
+        return None;
+    }
+    match key.code {
+        KeyCode::Char('=' | '+') => Some(1),
+        KeyCode::Char('-') => Some(-1),
+        KeyCode::Char('0') if !key.modifiers.contains(Modifiers::SHIFT) => Some(0),
+        _ => None,
+    }
+}
 
 /// Ctrl+V or Shift+Insert (macOS: Command+V; a Control+V is the program's).
 fn is_paste_key(key: &KeyEvent) -> bool {
@@ -2499,6 +2529,23 @@ impl ApplicationHandler<UserEvent> for Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_zoom_leaves_program_keys_and_canvas_zoom_alone() {
+        use canvas_core::input::{KeySource, KeyPolicy};
+        let key = |c, mods| KeyEvent::new(KeyCode::Char(c), mods);
+        for (c, step) in [('=', 1), ('+', 1), ('-', -1), ('0', 0)] {
+            let ctrl = key(c, Modifiers::CONTROL);
+            assert_eq!(zoom_step(&ctrl, false), Some(step));
+            assert_eq!(zoom_step(&ctrl, true), None);
+            assert_eq!(zoom_step(&key(c, Modifiers::NONE), false), None);
+            assert_eq!(zoom_step(&key(c, Modifiers::CONTROL | Modifiers::ALT), false), None);
+            assert_eq!(zoom_step(&ctrl.from(KeySource::Program), false), None);
+            let command = KeyPolicy::CommandApp.key(key(c, Modifiers::SUPER));
+            assert_eq!(zoom_step(&command, true), Some(step));
+        }
+        assert_eq!(zoom_step(&key('+', Modifiers::CONTROL | Modifiers::SHIFT), false), Some(1));
+    }
 
     /// The forwarder: queue, then post a wake-up when one is due.
     fn forward(tx: &Sender<u32>, pending: &AtomicBool, posts: &mut u32, message: u32) {

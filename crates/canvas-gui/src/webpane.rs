@@ -409,6 +409,10 @@ pub fn web_key(vk: u32, ch: Option<char>, ctrl: bool, shift: bool, alt: bool) ->
     let ctrl_only = ctrl && !alt;
     match vk {
         VK_ESCAPE => Some(WebKey::Escape),
+        0x30 | 0x60 if ctrl_only && !shift => forward(KeyCode::Char('0')),
+        0x6B if ctrl_only => forward(KeyCode::Char('+')),
+        0x6D if ctrl_only => forward(KeyCode::Char('-')),
+        _ if ctrl_only && matches!(ch, Some('=' | '+' | '-')) => forward(KeyCode::Char(ch?)),
         VK_F6 if !alt => forward(KeyCode::F(6)),
         VK_TAB if ctrl_only => forward(if shift { KeyCode::BackTab } else { KeyCode::Tab }),
         VK_LEFT if alt && !ctrl && !shift => forward(KeyCode::Left),

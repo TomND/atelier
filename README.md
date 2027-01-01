@@ -535,6 +535,7 @@ behaviour, shortcuts, and agent-specific details.
 | Todo canvas: pan, zoom, every board | drag the background, wheel; Alt+wheel; corner **− + Fit** | Ctrl+arrows; `+` `-`; `F` |
 | Factory: next question · answer · Good / Not right · calm or working view · tell the factory | the buttons on the page | `N` · `1`-`4` · `G` / `B` · `V` · `/` |
 | Factory: filter the queue or the finished results | **Filter** | `F` |
+| GUI: zoom the whole window, including HTML, or reset to 100%. Saved per window. With terminal focus Ctrl stays with the program; Command still zooms on macOS. | Canvas wheel zoom and plain `+` / `-` remain separate | `Ctrl+=` or `Ctrl++` · `Ctrl+-` · `Ctrl+0` (Command on macOS) |
 | Factory: switch the GUI between the HTML dashboard and text | The working view includes stage details, decision buttons, request progress, unread threads and goal evidence. Arrows and paging in the app use the text grid. | `H` |
 | Help | toolbar `?` | `?` |
 

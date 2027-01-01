@@ -55,6 +55,15 @@ pub(super) fn rows(sb: &Sandbox, gui: &mut Gui, rows: &mut Vec<Row>) {
         let result = screens(gui).and_then(|()| gui.wait("the file that waits", 15, |t| t.contains("approve")));
         gui.chord('1', &["ctrl"])?;
         result?;
+        let base = gui.tree()?;
+        gui.chord('=', &["ctrl"])?;
+        let bigger = gui.wait_tree("window zoom in", 5, |t| t["text_zoom"].as_f64().is_some_and(|s| s > 1.0))?;
+        anyhow::ensure!(bigger["canvas"]["scale"] == base["canvas"]["scale"], "window zoom changed canvas scale");
+        gui.chord('-', &["ctrl"])?;
+        gui.chord('-', &["ctrl"])?;
+        gui.wait_tree("window zoom out", 5, |t| t["text_zoom"].as_f64().is_some_and(|s| s < 1.0))?;
+        gui.chord('0', &["ctrl"])?;
+        gui.wait_tree("window zoom reset", 5, |t| t["text_zoom"] == 1.0 && t["cell"] == base["cell"])?;
         std::thread::sleep(Duration::from_millis(500));
         anyhow::ensure!(launches(sb) == before, "the Factory space started something");
         Ok("nine screens, both views, the file offered, nothing launched".into())

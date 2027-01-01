@@ -18,6 +18,15 @@ pub struct Placement {
     pub maximized: bool,
     /// The monitor's device name (`\\.\DISPLAY1`).
     pub monitor: Option<String>,
+    /// UI scale relative to this monitor's DPI. Missing means 100%.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<f32>,
+}
+
+impl Placement {
+    pub fn scale(&self) -> f32 {
+        self.zoom.filter(|n| n.is_finite()).unwrap_or(1.0).clamp(0.5, 3.0)
+    }
 }
 
 /// A monitor's name and work area (x0, y0, x1, y1; physical px).
@@ -112,17 +121,33 @@ mod tests {
     }
 
     #[test]
+    fn zoom_survives_restart_and_old_windows_open_at_normal_size() {
+        let old: Placement = serde_json::from_str(r#"{"x":0,"y":0,"width":800,"height":600,"maximized":false}"#).unwrap();
+        assert_eq!(old.scale(), 1.0);
+        assert!(serde_json::to_value(&old).unwrap().get("zoom").is_none());
+        let dir = std::env::temp_dir().join(format!("atelier-zoom-{}", std::process::id()));
+        let file = path(&dir, "second");
+        let mut placement = old;
+        placement.zoom = Some(1.5);
+        save(&file, &placement).unwrap();
+        assert_eq!(load(&file).unwrap().scale(), 1.5);
+        placement.zoom = Some(100.0);
+        assert_eq!(placement.scale(), 3.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn placements_stay_on_a_visible_monitor() {
-        let on_second = Placement { x: 2700, y: 100, width: 1500, height: 900, maximized: false, monitor: Some(r"\\.\DISPLAY2".into()) };
+        let on_second = Placement { x: 2700, y: 100, width: 1500, height: 900, maximized: false, monitor: Some(r"\\.\DISPLAY2".into()), zoom: None };
         assert_eq!(clamp(on_second.clone(), &monitors()), on_second, "kept where it was");
         // Its monitor is gone: centred on the primary one.
         let gone = clamp(on_second.clone(), &monitors()[..1]);
         assert_eq!((gone.x, gone.y, gone.width, gone.height, gone.monitor.as_deref()), (530, 250, 1500, 900, Some(r"\\.\DISPLAY1")));
         // Far off screen with an unknown monitor.
-        let lost = clamp(Placement { x: -40000, y: -40000, width: 5000, height: 3000, maximized: true, monitor: Some(r"\\.\DISPLAY9".into()) }, &monitors());
+        let lost = clamp(Placement { x: -40000, y: -40000, width: 5000, height: 3000, maximized: true, monitor: Some(r"\\.\DISPLAY9".into()), zoom: None }, &monitors());
         assert_eq!((lost.x, lost.y, lost.width, lost.height, lost.maximized), (0, 0, 2560, 1400, true));
         // Partly below the work area: pulled up into it.
-        let low = clamp(Placement { x: 100, y: 1300, width: 800, height: 600, maximized: false, monitor: Some(r"\\.\DISPLAY1".into()) }, &monitors());
+        let low = clamp(Placement { x: 100, y: 1300, width: 800, height: 600, maximized: false, monitor: Some(r"\\.\DISPLAY1".into()), zoom: None }, &monitors());
         assert_eq!((low.x, low.y), (100, 800));
         assert_eq!(clamp(low.clone(), &[]), low, "no monitor information: unchanged");
     }
@@ -131,7 +156,7 @@ mod tests {
     fn placements_round_trip() {
         let dir = std::env::temp_dir().join(format!("cc-place-{}", std::process::id()));
         let file = path(&dir, "default");
-        let p = Placement { x: 10, y: 20, width: 800, height: 600, maximized: true, monitor: Some("M".into()) };
+        let p = Placement { x: 10, y: 20, width: 800, height: 600, maximized: true, monitor: Some("M".into()), zoom: None };
         save(&file, &p).unwrap();
         assert_eq!(load(&file), Some(p));
         let _ = std::fs::remove_dir_all(dir);

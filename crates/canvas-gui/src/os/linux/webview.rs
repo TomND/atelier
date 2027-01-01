@@ -385,7 +385,7 @@ impl ReportWeb {
     /// scheme, in the scripts view when its scripts may run (in the plain
     /// one, without them, if that view could not start). The helper starts
     /// the first time a pane is shown; `backend` reads the notes' files.
-    pub fn sync(&mut self, _window: isize, pane: Option<&HtmlPane>, backend: &Arc<dyn Backend>, cell_w: f32, cell_h: f32) {
+    pub fn sync(&mut self, _window: isize, pane: Option<&HtmlPane>, backend: &Arc<dyn Backend>, cell_w: f32, cell_h: f32, zoom: f32) {
         lock(&self.shared).backend = Some(backend.clone());
         let Some(pane) = pane else {
             lock(&self.shared).print = false;
@@ -399,7 +399,7 @@ impl ReportWeb {
         match phase {
             Phase::Idle => self.start(),
             Phase::Starting | Phase::Failed(_) => {}
-            Phase::Ready => self.show(role, pane, page, cell_w, cell_h),
+            Phase::Ready => self.show(role, pane, page, cell_w, cell_h, zoom),
         }
     }
 
@@ -422,11 +422,11 @@ impl ReportWeb {
     }
 
     /// Places the view over the pane, loads its page when it changed and shows it.
-    fn show(&mut self, role: Role, pane: &HtmlPane, page: Page, cell_w: f32, cell_h: f32) {
+    fn show(&mut self, role: Role, pane: &HtmlPane, page: Page, cell_w: f32, cell_h: f32, zoom: f32) {
         let r = pane.rect;
         let rect = [r.x as f32 * cell_w, r.y as f32 * cell_h, r.width as f32 * cell_w, r.height as f32 * cell_h];
         // The page's CSS pixels follow the window's scale (cells are 18.2 px at 100 %).
-        let zoom = ((cell_h / 18.2) * 4.0).round().max(4.0) / 4.0;
+        let zoom = ((cell_h / (18.2 * zoom)) * 4.0).round().max(4.0) / 4.0 * zoom;
         if self.rect.map(|o| (o[2], o[3])) != Some((rect[2], rect[3])) || self.zoom != zoom {
             self.send(json!({ "cmd": "size", "w": rect[2].round(), "h": rect[3].round(), "zoom": zoom }));
         }
