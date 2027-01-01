@@ -167,6 +167,12 @@ Use `factory resume`, `end-emergency`, `export FILE`, `take-over FILE`, `pin TIL
 `unpin TILE`, `loop-up ID`, `loop-down ID` or `loop-keep ID`. For other page
 operations use `factory decide JSON` with the page operation and `--factory NAME`.
 Read `atelier ask show ID` before `ask answer ID REV CHOICE` (choices start at 1).
+`atelier factory needs --factory NAME --format json` lists open questions and revisions.
+`atelier factory answer NEED CHOICE --factory NAME` answers the current revision once.
+If the answer depends on the exact revision you read, use `ask answer` instead.
+Only put actionable work in the `steps` array of a report. Keep section headings,
+files and checks in the report itself. Give the reason and consequence of a decision
+in plain words; leave out imported metadata and internal comments.
 Money, publishing, deletion and rights need explicit decisions, never a timeout.
 Use `todo verdict ID good|not-right` for finished work. Decisions name the session.
 

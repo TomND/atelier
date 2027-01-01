@@ -1594,7 +1594,12 @@ stop` it does not.
   GROUP is the group id or a unique name on the canvas. `factory status` lists the
   name from the factory file and the stable key. `take-over FILE` uses the factory
   name in the handover on this canvas unless a factory is already specified.
-  When names repeat, pass `--factory KEY`.
+   When names repeat, pass `--factory KEY`.
+   `atelier factory needs [--factory NAME] [--format json]` lists open questions,
+   their IDs, revisions and choices. In a named session, `atelier factory answer
+   NEED CHOICE [--factory NAME]` reads the current revision and answers once.
+   Choices start at 1. If the question changes during the command, read it again.
+   To answer only a revision you already reviewed, use `atelier ask answer ID REV CHOICE`.
   Sessions can `resume`, `end-emergency`, `export FILE`, `take-over FILE`, `pin TILE`,
   `unpin TILE`, or change a loop with `loop-up ID`, `loop-down ID` and `loop-keep ID`.
   `factory decide JSON` takes a Factory page operation. Decisions are attributed as

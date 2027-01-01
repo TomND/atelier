@@ -118,6 +118,41 @@ pub struct AskBack {
     pub answered_ms: u64,
 }
 
+/// Presentation only: keep the original text for revision and approval checks.
+pub fn need_text(mut text: &str) -> String {
+    let mut out = String::new();
+    while let Some(at) = text.find(['<', '{', '[']) {
+        out.push_str(&text[..at]);
+        text = &text[at..];
+        if text.starts_with("<!--") {
+            let Some((_, rest)) = text.split_once("-->") else { break };
+            text = rest;
+        } else if (text.starts_with('{') && text[1..].trim_start().starts_with(['"', '}']))
+            || (text.starts_with('[') && text[1..].trim_start().starts_with(['{', '"', '[', ']']))
+        {
+            let mut stream = serde_json::Deserializer::from_str(text).into_iter::<serde::de::IgnoredAny>();
+            if !matches!(stream.next(), Some(Ok(_))) { break; }
+            text = &text[stream.byte_offset()..];
+        } else {
+            out.push(text.as_bytes()[0] as char);
+            text = &text[1..];
+            continue;
+        }
+        out.push(' ');
+    }
+    if !text.starts_with(['<', '{', '[']) { out.push_str(text); }
+    out.lines().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n").trim().to_owned()
+}
+
+#[test]
+fn need_text_hides_import_metadata_even_when_cut_short() {
+    assert_eq!(need_text("A <!-- old task: {\n\"title\":1} --> B <!-- the brief -->"), "A B");
+    assert_eq!(need_text("Check {\"list\":[{\"a\":\"}\"}]} now"), "Check now");
+    assert_eq!(need_text("First <!-- unfinished"), "First");
+    assert_eq!(need_text("Why?\n{\"raw\": 123"), "Why?");
+    assert_eq!(need_text("[Review](https://example.org)"), "[Review](https://example.org)");
+}
+
 impl NewAsk {
     /// Whether it can be shown as it is; refusals say what to change.
     pub fn validate(&self) -> Result<(), String> {

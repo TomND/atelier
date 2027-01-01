@@ -1050,8 +1050,9 @@ fn openable(folder: &Path, target: &str) -> String {
 /// Marks what a person does not see in the texts that the person decides on.
 fn see_through(need: &mut NeedView) {
     for text in [&mut need.title, &mut need.reason, &mut need.no_answer].into_iter().chain(&mut need.choices).chain(&mut need.difference).chain(&mut need.talk) {
-        *text = show_hidden(text);
+        *text = show_hidden(&canvas_model::works::need_text(text));
     }
+    need.title = need.title.lines().collect::<Vec<_>>().join(" ");
     need.lines.iter_mut().for_each(see_through);
 }
 

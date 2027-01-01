@@ -526,7 +526,9 @@ fn brief(page: &FactoryPage, calm: &Calm, news: News, cut: Cut) -> String {
         let choices: Vec<String> = n.choices.iter().enumerate().map(|(i, c)| format!("{} {}", i + 1, clean_line(c, 60))).collect();
         if choices.is_empty() { n.title.clone() } else { format!("{} [{}]", n.title, choices.join(" / ")) }
     });
-    list("Needs you", needs.collect(), calm.needs.len() as u32 + calm.needs_more, cut.needs, "", if calm.needs_unknown { "not known" } else { "nothing" });
+    let total = calm.needs.len() as u32 + calm.needs_more;
+    let most = if total > 5 { cut.needs.min(1) } else { cut.needs };
+    list("Needs you", needs.collect(), total, most, "", if calm.needs_unknown { "not known" } else { "nothing" });
     // What could not be read is said at every length.
     let unread = match calm.gaps.len() {
         0 => String::new(),
@@ -732,6 +734,13 @@ mod tests {
         let p = FactoryPage { fresh: Fresh::At { ms: 0, old_after_ms: 900_000 }, rounds: vec![round("Monday", 1, 3)], ..page() };
         assert_eq!(calm(&p, 900_001).headline, "? Status is old. The last news is 15m old.");
         assert_eq!(calm(&p, 900_000).headline, "3 of your notes are ready to try.");
+    }
+
+    #[test]
+    fn a_busy_brief_names_only_the_first_decision() {
+        let p = FactoryPage { needs: needs(6), ..page() };
+        let text = brief_markdown(&p, 0, 300);
+        assert!(text.contains("Question 0") && !text.contains("Question 1") && text.contains("and 5 more"), "{text}");
     }
 
     #[test]
