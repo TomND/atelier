@@ -59,6 +59,7 @@ pub fn on_works(app: &mut App, json: &str) {
             app.works.link.elsewhere.get_or_insert(now);
         }
         Ok(Msg::Page(page)) => {
+            let had_lead = super::tell::available(app);
             if !page.look_only {
                 for factory in &page.factories { lead_box(app, factory); }
             }
@@ -74,6 +75,9 @@ pub fn on_works(app: &mut App, json: &str) {
             app.works.arrived = Some(Instant::now());
             app.works.link = Link { shown: app.works.link.shown, ..Link::default() };
             bind(app, name);
+            if had_lead != super::tell::available(app) && app.works.tell.input.text.is_empty() {
+                super::tell::default_kind(app);
+            }
         }
         Ok(Msg::Answer { request, ok, message }) => super::send::on_answer(app, &request, ok, &message),
         Ok(Msg::Unknown) | Err(_) => return,

@@ -849,6 +849,7 @@ pub fn open(app: &mut App, target: NavTarget) {
                     app.works.tell.active = false;
                 }
                 app.works.factory = factory;
+                tell::default_kind(app);
             }
             app.works.screen = screen;
             app.works.native = false;
@@ -882,7 +883,7 @@ const CALM: u16 = 100;
 
 /// The main area: the page, and "tell the factory" in its last two rows.
 pub fn draw_main(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
-    let tell = if area.height >= 8 { 2 } else { 0 };
+    let tell = tell::height(app, area);
     let page = Rect { height: area.height - tell, ..area };
     let calm = app.works.screen == Screen::Queue || app.works.screen == Screen::Overview && !app.works.working;
     let width = if calm { page.width.min(CALM) } else { page.width };
@@ -1018,6 +1019,11 @@ pub fn dialog_text(app: &mut App, dialog: &mut Dialog, text: &str) {
 pub fn on_key(app: &mut App, key: KeyEvent) -> bool {
     if key.kind == crate::input::KeyEventKind::Release {
         return false;
+    }
+    if matches!(key.code, KeyCode::Char('l' | 'L')) && key.modifiers == Modifiers::CONTROL && tell::available(app) {
+        run(app, Action::TellStart(Some(TellKind::Chat)));
+        app.needs_draw = true;
+        return true;
     }
     let handled = match app.focus {
         // A click in the sidebar gives it the keyboard; the page beside it still
@@ -1157,8 +1163,20 @@ pub(crate) fn scroll(app: &mut App, x: u16, y: u16, rows: i32) {
 
 /// A file upload belongs to the selected lead, never to a board draft.
 pub(crate) fn lead_target(app: &App) -> Option<String> {
-    if app.space != Space::Works || !app.works.chat_open || !app.modals.is_empty() || app.works.tell.kind != TellKind::Chat { return None; }
+    if app.space != Space::Works || !app.modals.is_empty() || app.works.tell.kind != TellKind::Chat { return None; }
     data::current(app).map(|f| f.id.clone())
+}
+
+pub fn paste_attachment(app: &mut App) -> bool {
+    if !app.works.tell.active || app.focus != Focus::Canvas || lead_target(app).is_none() { return false; }
+    #[cfg(windows)]
+    if let Ok(paths) = crate::clipboard::files() && !paths.is_empty() {
+        app.lead_upload(paths);
+        return true;
+    }
+    if !app.platform.clipboard_has_image() { return false; }
+    app.lead_upload(Vec::new());
+    true
 }
 
 pub(crate) fn attach_lead(app: &mut App, factory: &str, paths: &[String]) {

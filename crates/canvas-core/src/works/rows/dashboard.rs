@@ -53,7 +53,7 @@ pub fn dashboard_pane(app: &mut App) -> Option<HtmlPane> {
         return None;
     }
     let mut rect = app.layout.canvas;
-    rect.height -= 2; // native composer
+    rect.height -= tell::height(app, rect);
     let mut token = app.works.dashboard.as_ref().map(|d| d.token.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let mut frame = render(app, Some(&token));
     if app.works.dashboard.as_ref().is_none_or(|d| d.frame != frame) {

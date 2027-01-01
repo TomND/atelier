@@ -1407,8 +1407,11 @@ turn. It is instructed to keep `MEMORY.md` current and file ideas and problems
 with `atelier factory request @owner` (the service supplies your words).
 `atelier factory transcript RUN` reads the latest 128 KiB of a worker log.
 Use `/read Why is this waiting?` for discussion or `/request Check the draft`
-to queue work directly. Tab switches Chat/Task. Esc leaves input, then chat.
-Drop files or paste a screenshot with Ctrl+V in the chat input. **New topic**
+to queue work directly. On every screen, Ctrl+L focuses the lead. Shift+Enter
+adds a line, Enter sends, Up recalls messages and Down restores your draft.
+The input grows to eight rows. Click the state and last reply to expand the
+side panel. Tab on an empty input switches destinations. Esc leaves input, then
+chat. Drop files or paste a screenshot or copied Windows files with Ctrl+V. **New topic**
 starts `/topic Title: message` in the same session. `/search words` filters
 recent turns, newest first; `/search` clears it. **Stop** targets only that turn.
 Turns share Keeper limits, budget and emergency stop. An approved

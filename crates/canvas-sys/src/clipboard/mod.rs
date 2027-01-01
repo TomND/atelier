@@ -9,7 +9,7 @@ mod windows;
 #[cfg(windows)]
 mod windows_image;
 #[cfg(windows)]
-pub use windows::{get_image_png, get_text, has_image, has_text, set_text};
+pub use windows::{files, get_image_png, get_text, has_image, has_text, set_text};
 #[cfg(windows)]
 pub use windows_image::set_image_png;
 

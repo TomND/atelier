@@ -1020,6 +1020,49 @@ fn asks_show_once_in_the_inbox() {
 // ---------- the working view and tiles ----------
 
 #[test]
+fn quick_lead_keeps_paragraphs_history_and_the_screen() {
+    let mut page = demo::paint_app();
+    page.chat.agent = "writer".into();
+    page.chat.state = "✓ Ready".into();
+    page.chat.turns.push(canvas_model::works::ChatTurn { text: "Previous message".into(), answer: "Two drafts ready".into(), ..Default::default() });
+    let (mut app, sent) = shown(vec![page]);
+    app.works.screen = Screen::Health;
+    let view = screen(&mut app, 150, 40);
+    assert!(view.contains("Two drafts ready") && view.contains("✓ Ready"));
+    app.on_key(KeyEvent::new(KeyCode::Char('l'), Modifiers::CONTROL));
+    assert!(app.works.tell.active && !app.works.chat_open);
+    key(&mut app, KeyCode::Up);
+    assert_eq!(app.works.tell.input.text, "Previous message");
+    key(&mut app, KeyCode::Down);
+    tell::text(&mut app, "Look here");
+    app.on_key(KeyEvent::new(KeyCode::Enter, Modifiers::SHIFT));
+    tell::text(&mut app, "First line\r\nSecond line");
+    assert_eq!(tell::height(&app, Rect::new(0, 0, 100, 40)), 4);
+    run(&mut app, Action::LeadPanel(true));
+    assert_eq!(app.works.screen, Screen::Health);
+    assert!(ops(&sent).is_empty());
+    key(&mut app, KeyCode::Enter);
+    let out = ops(&sent);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].0["kind"], "chat");
+    assert_eq!(out[0].0["text"], "Look here\nFirst line\nSecond line");
+}
+
+#[test]
+fn quick_lead_grows_to_eight_rows_and_never_sends_a_draft_as_a_task() {
+    let mut page = demo::paint_app();
+    page.chat.agent = "writer".into();
+    let (mut app, sent) = shown(vec![page]);
+    run(&mut app, Action::TellStart(None));
+    tell::text(&mut app, &"line\n".repeat(10));
+    assert_eq!(tell::height(&app, Rect::new(0, 0, 100, 40)), 9);
+    key(&mut app, KeyCode::Tab);
+    assert_eq!(app.works.tell.kind, TellKind::Chat);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(ops(&sent)[0].0["kind"], "chat");
+}
+
+#[test]
 fn one_resumable_lead_box_per_session_and_no_launch_on_refresh() {
     let mut page = demo::paint_app();
     page.chat.program = "opencode".into();

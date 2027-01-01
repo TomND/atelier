@@ -199,11 +199,15 @@ pub(crate) fn on_answer(app: &mut App, request: &str, ok: bool, message: &str) {
         return;
     }
     let shown = data::current(app).map(|f| f.id.clone()).unwrap_or_default();
+    let has_lead = super::tell::available(app);
     let Some(pending) = app.works.pending.get_mut(request) else { return };
     app.needs_draw = true;
     let (whole, message) = (message.to_owned(), super::rows::clean(message));
     if ok {
         pending.done = Some(Instant::now());
+        if matches!(&pending.what, What::Works(Op::Tell { .. })) && pending.factory == shown && has_lead {
+            app.works.tell.kind = canvas_model::works::TellKind::Chat;
+        }
         match &pending.what {
             // The words of a factory that is not shown now wait in its draft.
             What::Works(Op::Tell { text, .. }) if pending.factory != shown => {
