@@ -27,6 +27,16 @@ The pin lives in one place: the header of
 `# zig-version:`). The xtask, the sys crate's build script and its tests all
 read it.
 
+`translate-c` needs one package from Codeberg. We keep the unmodified
+[arocc source archive](https://codeberg.org/ziglang/arocc/archive/d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b.tar.gz)
+including its licenses in `crates/ghostty-vt-sys/vendor/arocc-d0c8c4d9.tar.gz`.
+Before `zig build`, xtask uses `zig fetch --save` with a scratch manifest
+to install `aro` under its Zig package hash in Ghostty's `zig-pkg` directory.
+Other dependencies still need their upstream hosts. On a Ghostty
+update, check `build.zig.zon.json` for Codeberg URLs, refresh the archive
+and `ARO_ARCHIVE`/`ARO_HASH` in `crates/xtask/src/ghostty.rs` as needed,
+and regenerate the checksums with `cargo xtask vendor-ghostty`.
+
 ## Build
 
 ```powershell
