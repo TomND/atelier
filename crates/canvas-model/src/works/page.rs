@@ -6,6 +6,13 @@
 use serde::{Deserialize, Serialize};
 
 #[test]
+fn old_factory_pages_omit_the_optional_source_index() {
+    let old: FactoryPage = serde_json::from_str(r#"{"id":"older"}"#).unwrap();
+    let json = serde_json::to_value(old).unwrap();
+    for key in ["queue_counts", "need_counts", "work_sources", "backlog_total"] { assert!(json.get(key).is_none()); }
+}
+
+#[test]
 fn requests_without_a_goal_keep_the_old_json() {
     let old: RequestView = serde_json::from_str(r#"{"id":"weekly"}"#).unwrap();
     assert!(old.goal.is_empty());
@@ -134,6 +141,8 @@ data! {
         pub queue_total: u32,
         /// Origin of displayed work, keyed by todo or question id. Never a permission.
         pub work_sources: std::collections::BTreeMap<String, String>,
+        pub queue_counts: std::collections::BTreeMap<String, u32>,
+        pub need_counts: std::collections::BTreeMap<String, u32>,
         pub backlog_total: u32,
         /// The todos on hold or put aside, those with one reason together,
         /// most first (50; the last one has all other reasons).

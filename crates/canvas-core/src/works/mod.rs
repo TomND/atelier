@@ -927,7 +927,16 @@ fn page_rows(app: &App, width: u16) -> rows::Rows {
             _ => page.queue.iter().map(String::as_str).collect(),
         };
         let buttons = [("", "All"), ("owner", "Owner"), ("factory", "Factory"), ("imported", "Imported")].into_iter().map(|(key, name)| {
-            let count = ids.iter().filter(|id| key.is_empty() || page.work_sources.get(**id).is_some_and(|s| s == key)).count();
+            let counts = match app.works.screen {
+                Screen::Queue => Some(&page.queue_counts),
+                Screen::Needs => Some(&page.need_counts),
+                _ => None,
+            };
+            let count = match counts.filter(|c| !c.is_empty()) {
+                Some(c) if key.is_empty() => c.values().sum::<u32>() as usize,
+                Some(c) => c.get(key).copied().unwrap_or_default() as usize,
+                None => ids.iter().filter(|id| key.is_empty() || page.work_sources.get(**id).is_some_and(|s| s == key)).count(),
+            };
             let mark = if app.works.work_source == key { "• " } else { "" };
             rows::Button::new(&format!("{mark}{name} {count}"), Action::WorkSource(key.into()))
         }).collect();

@@ -611,7 +611,7 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize) -> FactoryPage {
     let mut backlog: HashSet<&str> = input.held.iter().filter(|h| h.aside).flat_map(|h| h.ids.iter().map(String::as_str)).collect();
     let held_ids: HashSet<&str> = input.held.iter().flat_map(|h| h.ids.iter().map(String::as_str)).collect();
     for (todo, request, goal) in &places {
-        if todo.level == Level::Step && todo.status.open() && (todo.status == Status::Backlog || !by_id.get(goal.as_str()).is_some_and(|g| g.status.open() && g.archived_ms.is_none())) {
+        if todo.level == Level::Step && matches!(todo.status, Status::Backlog | Status::Todo) && (todo.status == Status::Backlog || !by_id.get(goal.as_str()).is_some_and(|g| g.status.open() && g.archived_ms.is_none())) {
             backlog.insert(&todo.id);
         }
         let source = if todo.made.as_ref().is_some_and(|m| m.by == "planner") && !request.is_empty() {
@@ -789,7 +789,7 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize) -> FactoryPage {
         .collect();
     requests.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
 
-    let goals = places
+    let goals: Vec<GoalView> = places
         .iter()
         .filter(|(t, ..)| t.level == Level::Goal && !t.status.closed() && t.status != Status::Proposed)
         .map(|(goal, ..)| {
@@ -840,6 +840,13 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize) -> FactoryPage {
         .max()
         .unwrap_or(0);
 
+    let counts = |ids: Vec<&str>| {
+        let mut counts = BTreeMap::new();
+        for source in ids.into_iter().filter_map(|id| work_sources.get(id)) { *counts.entry(source.clone()).or_insert(0u32) += 1; }
+        counts
+    };
+    let queue_counts = counts(queue.iter().map(String::as_str).collect());
+    let need_counts = counts(needs.iter().map(|n| n.id.as_str()).collect());
     let (needs, needs_total) = cut(&needs, max_needs);
     let (ready, ready_total) = cut(&ready, MAX_LONG);
     let (quiet, quiet_total) = cut(&quiet, MAX_LONG);
@@ -849,6 +856,9 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize) -> FactoryPage {
     let (runs, runs_total) = cut(&input.runs, MAX_LONG);
     let (failed, failed_total) = cut(&input.failed, MAX_SHORT);
     let (waits, waits_total) = cut(&input.waits, MAX_LONG);
+    let displayed: HashSet<_> = queue.iter().take(MAX_QUEUE).chain(goals.iter().map(|g| &g.id)).chain(needs.iter().map(|n| &n.id))
+        .chain(ready.iter().chain(&quiet).map(|r| &r.id)).collect();
+    work_sources.retain(|id, _| displayed.contains(id) || held_ids.contains(id.as_str()));
     let mut health = input.health.clone();
     health.repairs.truncate(MAX_SHORT);
     if input.source == PageSource::Engine && !health.links.iter().any(|l| l.name == "keeper") {
@@ -910,6 +920,8 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize) -> FactoryPage {
         queue: cut(&queue, MAX_QUEUE).0,
         queue_total: queue.len() as u32,
         work_sources,
+        queue_counts,
+        need_counts,
         backlog_total: backlog.len() as u32,
         held: held(&input.held),
         held_total: input.held.iter().map(|one| one.ids.len() as u32).sum(),
@@ -1593,6 +1605,22 @@ mod tests {
         let page = project(&input, 100);
         assert_eq!((page.ready_total, page.needs_total), (2, 0));
         assert!(page.ready.iter().all(|r| r.goal == "G"));
+    }
+
+    #[test]
+    fn a_large_queue_counts_each_origin_before_the_page_cut() {
+        let mut input = input();
+        input.todos.push(todo("G", Level::Goal, Status::Todo));
+        for i in 0..301 {
+            let id = format!("S-{i}");
+            input.queue.push(id.clone());
+            input.todos.push(Todo { parent: Some("G".into()), created_by: if i == 300 { Actor::human() } else { Actor::bot("worker") }, ..todo(&id, Level::Step, Status::Todo) });
+        }
+        let page = project(&input, 100);
+        assert_eq!((page.queue_total, page.queue.len(), page.queue[0].as_str()), (301, 200, "S-300"));
+        assert_eq!(page.queue_counts["factory"], 300);
+        assert_eq!(page.queue_counts["owner"], 1);
+        assert!(page.work_sources.len() <= 201);
     }
 
     #[test]
