@@ -792,6 +792,9 @@ impl Core<'_> {
         // first. Not when the state had lost that run: then a person is asked.
         let why = if let Some((_, said, _)) = ran.filter(|_| rec.ran_said.is_empty() || approval.is_none() || !limits.is_empty()) {
             return Some(said.clone());
+        } else if self.file().stage(&rec.stage).is_some_and(|s| s.checks.is_some()) && super::decide::local_goal(self.f, item, rec) {
+            // This agent checks what the maker did; it does not repeat the action.
+            return None;
         } else if !limits.is_empty() {
             return Some(limits.join(", and "));
         } else if rec.logged.as_ref().is_some_and(|(by, ..)| approval.is_some_and(|a| a.id == *by)) {

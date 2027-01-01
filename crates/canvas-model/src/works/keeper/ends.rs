@@ -765,6 +765,15 @@ impl<'a> Core<'a> {
         if happened {
             lane = if sees && !open_request { Lane::Show } else { Lane::Do };
         }
+        // A completed merge is evidence, not another permission to publish.
+        // The checker has already had its turn. Only visible results go to review.
+        let maintenance = todo.made_by.starts_with(super::live::CLEAN_UP) || matches!(todo.kind.as_str(), "turbo" | "pace" | "cleanup" | "clean-up");
+        if (maintenance || super::decide::local_goal(facts, todo, rec))
+            && stakes(&[&all], &rec.seen, approval).iter().all(|s| *s == crate::works::Stake::Publish)
+        {
+            let visible = for_round || all.visible == Some(true) || todo.class == super::queue::ItemClass::RoundNote;
+            lane = if visible && !maintenance && !open_request { Lane::Show } else { Lane::Do };
+        }
         let in_round = |lane: Lane, said: &str| if for_round && lane == Lane::Show { format!("{NEW_PART}{said}") } else { said.to_owned() };
         let (said, proofs, yes_ends) = (super::cut(&rec.said, 300), rec.proofs.clone(), rec.yes.is_some() && rec.yes_ends);
         let (kind, limits) = (rec.hint.kind.clone(), !stakes(&[&all], &rec.seen, approval).is_empty());

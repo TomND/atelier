@@ -3134,6 +3134,35 @@ fn at_the_forge(s: &mut Sim, id: &str, is: PullIs) {
 }
 
 #[test]
+fn imported_work_under_an_open_goal_runs_locally_but_not_past_a_limit() {
+    for (goal, money) in [(true, false), (false, false), (true, true)] {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        if goal { s.unit("AIM", Level::Goal); }
+        s.state.items.entry("A".into()).or_default().hint = LaneHint { money, action: Some(StandingAction::Unknown), ..Default::default() };
+        s.wait(MIN);
+        if goal && !money {
+            assert_eq!((s.active().len(), s.asks().len()), (1, 0));
+        } else {
+            assert_eq!((s.active().len(), s.asks()), (0, vec!["Start this? A".to_owned()]));
+        }
+    }
+}
+
+#[test]
+fn a_checked_merge_under_a_goal_is_not_a_second_decision() {
+    let mut s = sim().no_planner().stage("build", 1).check("review", "build").step("A");
+    s.unit("AIM", Level::Goal);
+    let mut report = good();
+    report.hint.publishes = true;
+    report.hint.visible = Some(false);
+    s.play_report(report);
+    assert_eq!(s.started_at("review"), ["A"]);
+    s.play_report(good());
+    s.wait(MIN);
+    assert_eq!((s.asks().len(), s.has("A")), (0, false));
+}
+
+#[test]
 fn an_unnamed_merge_into_the_tracked_branch_is_already_done() {
     let mut s = asked_merge();
     let before = questions(&s);

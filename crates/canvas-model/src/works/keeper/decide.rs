@@ -441,6 +441,21 @@ impl<'a> Core<'a> {
                     new_stage(rec);
                 }
             }
+            // Imported descriptions can lack an action. Only the approved local
+            // stage of a still-open goal supplies that missing context. Never
+            // reinterpret a used yes, an interrupted action or an explicit ask.
+            if rec.hint.action == Some(StandingAction::Unknown) && rec.ran.is_none() && rec.used.is_none() && rec.yes.is_none()
+                && !matches!(item.lane, Some(crate::works::Lane::Ask | crate::works::Lane::Unknown))
+                && local_goal(facts, item, rec) && !super::fast::careful(&item.title) && !super::fast::careful(&item.text)
+            {
+                rec.hint.action = None;
+                if stakes(&[&rec.hint], &rec.seen, None).is_empty() {
+                    rec.suggested = Some(crate::works::Lane::Do);
+                    if let Some(key) = rec.asked.clone().filter(|key| self.s.asked.get(key).is_some_and(|a| a.why == AskWhy::Start && a.new.stakes == [Stake::Unknown])) {
+                        self.take_question_back(key, "the approved stage does local work");
+                    }
+                }
+            }
         }
     }
 
@@ -1398,6 +1413,16 @@ impl<'a> Core<'a> {
 /// The name of a taken default in the log of its standing approval.
 fn away_run(ask: &str) -> String {
     format!("away:{ask}")
+}
+
+pub(super) fn local_goal(facts: &Facts, item: &WorkItem, rec: &ItemRec) -> bool {
+    let Some(goal) = &item.goal else { return false };
+    let Some(stage) = facts.file.stage(&rec.stage) else { return false };
+    facts.approved && item.level == Level::Step && !item.outside
+        && facts.file.base.agents.contains_key(&stage.agent)
+        && rec.settings.agent.as_ref().is_none_or(|agent| facts.file.base.agents.contains_key(agent))
+        && rec.settings.folder.as_ref().is_none_or(|folder| facts.file.more.folders.contains(folder))
+        && facts.items.iter().any(|one| one.id == *goal && one.level == Level::Goal && !one.in_review)
 }
 
 /// Nobody can say what the work does: it is asked first.
