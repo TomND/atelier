@@ -395,6 +395,8 @@ pub(crate) fn accept_steps(steps: &[PlannedStep], open: &[WorkItem], file: &Engi
         let title = cut(&step.title.replace(|c: char| c.is_control(), " "), 200);
         let refuse = if title.is_empty() {
             Some("it has no title".to_owned())
+        } else if title.trim_start().starts_with('#') && title.trim_start().trim_start_matches('#').starts_with(' ') {
+            Some("a report heading is not a step".to_owned())
         } else if n >= most {
             Some(format!("a plan has at most {most} steps, and this one has {}", steps.len()))
         } else if too_many.contains(&step.parent) {
@@ -625,6 +627,13 @@ mod tests {
         let open = [WorkItem { id: "APP-1".into(), ..WorkItem::default() }, WorkItem { id: "APP-2".into(), title: "Old  Step".into(), parent: Some("APP-1".into()), ..WorkItem::default() }];
         let (good, said) = accept_plan(&Report { steps, ..Report::default() }, &open, &file());
         (good.iter().map(|s| format!("{}{}", s.title, s.needs.concat())).collect(), said.len())
+    }
+
+    #[test]
+    fn a_report_section_is_not_a_step() {
+        let parsed = report(Role::Planner, Some(r###"{"result":"done","line":"## Topics of the day","sections":["Files for the post"],"steps":[{"title":"## What was checked","parent":"A"},{"title":"Fix the brush","parent":"A"}]}"###)).unwrap();
+        let (accepted, _) = accept_plan(&parsed, &[WorkItem { id: "A".into(), ..Default::default() }], &file());
+        assert_eq!(accepted.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Fix the brush"]);
     }
 
     #[test]
