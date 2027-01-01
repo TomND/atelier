@@ -319,6 +319,22 @@ fn worker_review_loop_and_session_have_independent_live_targets_at_every_level()
 }
 
 #[test]
+fn a_low_factory_with_no_free_row_keeps_a_live_run_target_in_its_title() {
+    use canvas_core::dialogs::{Action, Hit};
+    for gpu in [false, true] {
+        let mut canvas = doc();
+        canvas.groups.truncate(1);
+        canvas.groups[0].h = 9;
+        let (mut app, _) = open(canvas, gpu, Some(factory(12)));
+        at(&mut app, LEVELS[2]);
+        says(&mut app, gpu, &["▶12"]);
+        assert!(app.layout.hits.iter().any(|(r, hit)| r.y == 0 && matches!(hit, Hit::Toolbar(Action::FactoryRuns { factory, offset: 0 }) if factory == "f")));
+        app.works.page.as_mut().unwrap().factories[0].fresh = Fresh::Unknown;
+        assert!(!app.group_chips(&app.doc.groups[0], true).iter().any(|c| matches!(c.action, Action::FactoryRuns { .. })));
+    }
+}
+
+#[test]
 fn a_short_group_opens_the_roster_and_nested_workers_keep_their_own_factory() {
     use canvas_core::dialogs::Action;
     for gpu in [false, true] {

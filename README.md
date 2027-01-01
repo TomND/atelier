@@ -1396,8 +1396,8 @@ program that reads it runs.
 workers, reviews and loops. Each row shows the state (`▶ Running`, `⋯ Held` or `? Unknown`),
 elapsed time, stage, step or run id, agent and title, shortened to fit. Click a
 row to view the latest output, or the existing session when it has a box. Use
-`▶ +N live runs` or the group's **Live runs** menu for the full list, including
-on small tiles. Viewing starts nothing. Rows follow status updates and never
+`▶ +N live runs`, the `▶N` chip on short tiles, or the group's **Live runs**
+menu for the full list. Viewing starts nothing. Rows follow status updates and never
 become saved boxes. Watched factories can supply a `transcript` path relative
 to the group folder on each run. The read-only viewer opens the last 128 KiB;
 choose **Refresh** to fetch the latest output.

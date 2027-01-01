@@ -43,16 +43,21 @@ fn label(run: &RunView, now: u64, cols: usize) -> String {
 }
 
 impl App {
+    pub(crate) fn live_count(&self, factory: &FactoryPage) -> usize {
+        let Some(page) = self.works.page.as_ref() else { return 0 };
+        let facts = Facts { now: self.works.service_now(), sent_ms: page.sent_ms, connected: self.connected && (self.demo || crate::works::data::is_now(self)), ..Facts::default() };
+        if facts.news_of(factory) == News::Fresh { factory.runs.len().max(factory.runs_total as usize) } else { 0 }
+    }
+
     pub(crate) fn live_rows(&self, cards: &[GroupCard], area: Rect) -> Vec<LiveRow> {
         let Some(page) = self.works.page.as_ref() else { return Vec::new() };
         let level = self.canvas_level();
         let now = self.works.service_now();
         let mut out = Vec::new();
         for factory in &page.factories {
-            let total = factory.runs.len().max(factory.runs_total as usize);
-            if total == 0 || !self.is_factory(&factory.group) { continue; }
-            let facts = Facts { now, sent_ms: page.sent_ms, connected: self.connected && (self.demo || crate::works::data::is_now(self)), ..Facts::default() };
-            if facts.news_of(factory) != News::Fresh { continue; }
+            if !matches!(factory.source, canvas_model::works::PageSource::Engine | canvas_model::works::PageSource::Watched) { continue; }
+            let total = self.live_count(factory);
+            if total == 0 { continue; }
             let Some(group) = self.doc.group(&factory.group) else { continue };
             let frame = if level == Level::Middle { self.factory_around(group).unwrap_or(group) } else { group };
             let (x, y, w, h) = self.group_screen(frame);
