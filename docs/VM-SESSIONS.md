@@ -377,7 +377,8 @@ Phase by phase; the details and the log are in [VM-STATUS.md](VM-STATUS.md).
   server of the machine it runs on). **Resume on a new VM**: after a VM is lost or deleted, a resumed launch (or
   *Start again on a new VM*) puts the hub's mirror of the conversation into the new guest and moves the mirror with
   it; refused when nothing was mirrored. **The delete barrier** checks the boxes' workspaces the hub knows as well as
-  the satellite's terminals'. **Shared MCP processes** (`mode: shared` per server) are tested: one initialize, each
+  the satellite's terminals'. **Shared MCP processes** (`mode: shared` per server) are tested: one `initialize`
+  and one `notifications/initialized` before the first tool call, each
   session's ids, progress, cancellations and identity kept apart, the server's requests to the session that asked
   last. The new-session dialog picks the VM's **MCP preset**. **The owner's checks**: `atelier vm spike s1` (a guest
   reaches the hub through the tunnel) and `s7` (freeze, resume, no auto-suspend while working), and `atelier

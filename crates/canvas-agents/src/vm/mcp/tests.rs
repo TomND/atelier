@@ -489,9 +489,6 @@ fn shared_mode_one_process_for_every_session_with_answers_kept_apart() {
     let running = h.gateway.running();
     assert_eq!(running.len(), 1, "{running:?}");
     assert_eq!(running[0].r#box, "", "a shared server is no box's");
-    let logged = h.logged();
-    assert_eq!(logged.iter().filter(|m| m["method"] == "initialize").count(), 1, "the server is initialized once");
-    assert_eq!(logged.iter().filter(|m| m["method"] == "notifications/initialized").count(), 1);
     // Progress with the same token on two sessions: each gets its own.
     for (sandbox, stream) in [(A, 1), (A, 2), (B, 1)] {
         h.send(sandbox, stream, &jsonrpc::request(json!(5), "tools/call", json!({ "name": "list_pull_requests", "arguments": { "progress": true }, "_meta": { "progressToken": "t" } })));
@@ -505,6 +502,12 @@ fn shared_mode_one_process_for_every_session_with_answers_kept_apart() {
         assert_eq!(answer["id"], 5);
         assert!(text(&answer).contains("credential: present"), "the hub's credential serves every session: {answer}");
     }
+    // Guest initialization only queues the notification. The tool replies prove
+    // the stand-in has read and logged the preceding messages on the same pipe.
+    let logged = h.logged();
+    assert_eq!(logged.iter().filter(|m| m["method"] == "initialize").count(), 1, "the server is initialized once");
+    assert_eq!(logged.iter().filter(|m| m["method"] == "notifications/initialized").count(), 1);
+    assert!(logged.iter().take_while(|m| m["method"] != "tools/call").any(|m| m["method"] == "notifications/initialized"), "initialized before the first call");
     let tokens: std::collections::HashSet<String> = h.calls().iter().map(|c| c["params"]["_meta"]["progressToken"].to_string()).collect();
     assert_eq!(tokens.len(), 3, "the server saw three tokens");
     // Two held calls with the same id: a cancellation on one reaches only its own.
