@@ -117,16 +117,19 @@ impl Eyes {
     }
 }
 
-/// Moves the page until `label` is on the screen.
-fn reveal<U: Ui>(ui: &mut U, label: &str) -> Result<(u16, u16)> {
+/// On a retry the previous press can take effect while we look for the button.
+fn reveal<U: Ui>(ui: &mut U, label: &str, after_press: Option<&dyn Fn(&str) -> bool>) -> Result<Option<(u16, u16)>> {
     let end = Instant::now() + SECS;
     loop {
         // From the top to the end, one page at a time.
         for key in [b"".as_slice(), b"\x1b[H", b"\x1b[6~", b"\x1b[6~", b"\x1b[6~"] {
             ui.send(key)?;
             std::thread::sleep(Duration::from_millis(250));
+            if after_press.is_some_and(|check| check(&ui.text())) {
+                return Ok(None);
+            }
             if let Some(at) = ui.find_in(label, PAGE.0, PAGE.1) {
-                return Ok(at);
+                return Ok(Some(at));
             }
         }
         ensure!(Instant::now() < end, "{label:?} is not on the page\n--- screen ---\n{}", ui.text());
@@ -136,24 +139,62 @@ fn reveal<U: Ui>(ui: &mut U, label: &str) -> Result<(u16, u16)> {
 /// Presses `label` until `done`. The page does not count a press right after it
 /// moved, so the press comes again.
 fn press<U: Ui>(ui: &mut U, label: &str, done: impl Fn(&str) -> bool) -> Result<()> {
+    press_until(ui, label, Some(&done))
+}
+
+fn press_until<U: Ui>(ui: &mut U, label: &str, effect: Option<&dyn Fn(&str) -> bool>) -> Result<()> {
     let end = Instant::now() + SECS;
-    loop {
-        let (x, y) = reveal(ui, label)?;
+    let mut after_press = None;
+    while let Some((x, y)) = reveal(ui, label, after_press)? {
         ui.click(x + 2, y)?;
+        // Scrolling can hide a button, so only look for positive evidence in reveal.
+        after_press = effect;
         let look = Instant::now() + Duration::from_millis(1_200);
         while Instant::now() < look {
-            if done(&ui.text()) {
+            let text = ui.text();
+            if effect.map_or_else(|| !text.contains(label), |done| done(&text)) {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(50));
         }
         ensure!(Instant::now() < end, "nothing came after {label:?}\n--- screen ---\n{}", ui.text());
     }
+    Ok(())
+}
+
+#[test]
+fn release_arrives_as_the_driver_looks_for_a_second_press() {
+    #[derive(Default)]
+    struct Port {
+        pressed: bool,
+        free: bool,
+    }
+    impl Ui for Port {
+        fn send(&mut self, bytes: &[u8]) -> Result<()> {
+            assert!(bytes.is_empty(), "the port is on the first screen");
+            self.free = self.pressed;
+            Ok(())
+        }
+        fn click(&mut self, _: u16, _: u16) -> Result<()> {
+            assert!(!self.pressed, "already released");
+            self.pressed = true;
+            Ok(())
+        }
+        fn text(&self) -> String {
+            let label = if self.free { "Take it for yourself" } else { "Give it back" };
+            format!("{:34}[{label}]", "")
+        }
+        fn paste(&mut self, _: &str) -> Result<()> { unreachable!() }
+        fn wait_exit(&mut self, _: Duration) -> Result<u32> { unreachable!() }
+    }
+    let mut port = Port::default();
+    press(&mut port, "Give it back", |t| t.contains("Take it for yourself")).unwrap();
+    assert!(port.free);
 }
 
 /// Presses a button that asks nothing: what it did, the service says.
 fn at_once<U: Ui>(ui: &mut U, label: &str) -> Result<()> {
-    press(ui, label, |t| !t.contains(label))
+    press_until(ui, label, None)
 }
 
 /// Yes to a question that has Cancel selected.

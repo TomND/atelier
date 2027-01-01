@@ -754,6 +754,10 @@ generic over the `Ui` trait (`send` bytes, `paste`, `clipboard`, `text`,
   `review_steps`, `todo_cli_steps`) and, without `--remote`, an instance of
   its own (`legacy_service_steps`: a stand-in service of the build before
   the rename on its old endpoint is found and replaced). It ends with `PASS in … s`.
+- **Factory controls** (`src/selftest_controls.rs`): after a click, keep
+  checking for its effect while looking for the button again. A late release
+  replaces “Give it back” with “Take it for yourself”; the old button will
+  never reappear while the port is free. The service must also confirm the release.
 - **Adding a step**: write it against `U: Ui` only (no hook commands), so it
   runs in the TUI, the GUI and both over loopback; wait for screen text
   rather than sleeping; then update the step count, now 46 (45 with
