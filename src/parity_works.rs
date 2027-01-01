@@ -177,7 +177,7 @@ fn queue_window(gui: &Gui, original: &Value) -> Result<()> {
         }
     };
     check(&page, "(()=>{const b=document.querySelector('.viewport[data-mounted]');if(!b||b.querySelector('a')?.getAttribute('aria-setsize')!=='10000')return 'loading';b.scrollTop=b.scrollHeight;return 'yes'})()")?;
-    let before = check(&page, "(()=>{const b=document.querySelector('.viewport');return b?.innerText.includes('work-9999')&&b.children.length<100?'yes':'waiting'})()")?;
+    let before = check(&page, "(()=>{const b=document.querySelector('.viewport');return b?.innerText.includes('work-9999')&&b.children.length<100?'yes':JSON.stringify([b?.scrollTop,b?.scrollHeight,b?.clientHeight,b?.children.length,b?.lastElementChild?.previousElementSibling?.textContent,document.visibilityState,typeof b?.refreshWindow])})()")?;
     page["factories"][0]["queue_total"] = json!(123);
     let after = check(&page, "(()=>{const b=document.querySelector('.viewport');return document.body.innerText.includes('123 waiting to start')&&b?.innerText.includes('work-9999')&&b.children.length<100?'yes':'waiting'})()")?;
     anyhow::ensure!(before["loads"] == after["loads"], "updating the queue reloaded the document");

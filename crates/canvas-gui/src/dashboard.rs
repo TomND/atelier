@@ -52,11 +52,25 @@ pub struct Surface {
     shown: Option<Document>,
     pending: Option<Pending>,
     mount: Option<Instant>,
+    refresh: Option<Instant>,
+    refreshing: Option<Receiver<Value>>,
 }
 
 impl Surface {
-    pub fn poll(&mut self) -> bool {
+    pub fn poll(&mut self, web: &mut ReportWeb) -> bool {
         if self.mount.is_some() { return true; }
+        // Some script-disabled hosts suppress DOM listeners. Refresh the
+        // visible window there too, without redrawing the grid or navigating.
+        if self.pending.is_none() && self.refresh.is_some_and(|at| at.elapsed() >= Duration::from_millis(100))
+            && self.refreshing.as_ref().is_none_or(|rx| !matches!(rx.try_recv(), Err(crossbeam_channel::TryRecvError::Empty)))
+            && let Some(shown) = &self.shown
+        {
+            let (send, reply) = crossbeam_channel::bounded(1);
+            let script = format!("document.querySelector('main[data-frame=\"{}\"] .viewport')?.refreshWindow?.()", shown.token);
+            web.eval(&script, send);
+            self.refreshing = Some(reply);
+            self.refresh = Some(Instant::now());
+        }
         let Some(pending) = &self.pending else { return false };
         let result = match pending.reply.try_recv() {
             Ok(result) => result["result"] == "applied",
@@ -64,6 +78,7 @@ impl Surface {
             _ => false,
         };
         self.shown = self.pending.take().filter(|_| result).map(|p| p.next);
+        self.refresh = self.shown.as_ref().filter(|d| d.source.contains("<section data-window=")).map(|_| Instant::now());
         true
     }
 

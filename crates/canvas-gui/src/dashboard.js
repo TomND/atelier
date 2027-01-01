@@ -32,9 +32,8 @@ function applyFactoryPatch(change) {
         const labels = JSON.parse(section.querySelector('template').content.textContent);
         const first = Number(section.dataset.window);
         const height = 36;
-        let scheduled = false, start = -1, end = -1;
+        let start = -1, end = -1;
         function paint() {
-            scheduled = false;
             const from = Math.max(0, Math.floor(box.scrollTop / height) - 6);
             const to = Math.min(labels.length, Math.ceil((box.scrollTop + box.clientHeight) / height) + 6);
             if (from === start && to === end) return;
@@ -60,9 +59,11 @@ function applyFactoryPatch(change) {
             box.replaceChildren(fragment);
             if (selected != null) (box.querySelector(`[data-index="${selected}"]`) || box).focus({preventScroll:true});
         }
-        box.addEventListener('scroll', () => {
-            if (!scheduled) { scheduled = true; requestAnimationFrame(paint); }
-        }, {passive:true});
+        // Scroll events are coalesced by the browser. An extra animation-frame
+        // callback can be suspended indefinitely in a background web view.
+        box.addEventListener('scroll', paint, {passive:true});
+        box.refreshWindow = paint;
+        new ResizeObserver(paint).observe(box);
         box.addEventListener('keydown', e => {
             const i = Number(e.target.dataset.index ?? start);
             const target = {ArrowDown:i+1, ArrowUp:i-1, Home:0, End:labels.length-1}[e.key];

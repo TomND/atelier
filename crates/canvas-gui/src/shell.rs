@@ -1911,7 +1911,7 @@ impl Win {
             }
         }
         self.flush_dropped();
-        if self.dashboard.poll() { self.app.needs_draw = true; }
+        if self.dashboard.poll(&mut self.web) { self.app.needs_draw = true; }
         // Text size steps (pinching over terminals, Command+plus and minus, Command+0): the whole grid.
         if self.app.text_zoom_steps != 0 || self.app.text_zoom_reset {
             let steps = std::mem::take(&mut self.app.text_zoom_steps);
