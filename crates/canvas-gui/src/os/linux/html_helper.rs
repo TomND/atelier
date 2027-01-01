@@ -686,8 +686,10 @@ fn run(out: Sender<Out>) -> Result<(), String> {
         views: [None, None],
         active: Role::Plain,
         out: out.clone(),
-        width: 800,
-        height: 600,
+        // GtkOffscreenWindow treats its default as a minimum allocation.
+        // Wait for the actual pane size instead of clipping a desktop viewport.
+        width: 16,
+        height: 16,
         zoom: 1.0,
         loads: 0,
         evals: Vec::new(),
@@ -878,6 +880,7 @@ fn command_of(state: &'static RefCell<State>, command: &Value, next_eval: &mut u
                         (g.cairo_surface_destroy)(old);
                     }
                     (g.gtk_widget_set_size_request)(view, w, h);
+                    (g.gtk_window_set_default_size)(window, w, h);
                     (g.gtk_window_resize)(window, w, h);
                 }
             }

@@ -458,8 +458,10 @@ fn dashboard_capture(ui: &GuiDriver, dir: &Path, class: &str) -> Result<()> {
             if cfg!(target_os = "linux") {
                 let bounds = &state["bounds"];
                 let extent = |i: usize| (bounds[i + 2].as_f64().unwrap_or(0.0) - bounds[i].as_f64().unwrap_or(0.0)).round() as i64;
-                if result["width"] != extent(0) || result["height"] != extent(1) {
-                    anyhow::ensure!(Instant::now() < deadline, "wrong Factory frame size: {bounds}, {result}");
+                let viewport = ui.request(json!({"cmd":"webview", "eval":"JSON.stringify([innerWidth,innerHeight,document.documentElement.scrollWidth])"}))?;
+                let viewport: Vec<i64> = serde_json::from_str(viewport["result"].as_str().context("Factory viewport")?)?;
+                if result["width"] != extent(0) || result["height"] != extent(1) || viewport != [extent(0), extent(1), extent(0)] {
+                    anyhow::ensure!(Instant::now() < deadline, "wrong Factory frame size: {bounds}, {result}, DOM {viewport:?}");
                     std::thread::sleep(Duration::from_millis(150));
                     continue;
                 }
