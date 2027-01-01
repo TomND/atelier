@@ -6,35 +6,35 @@
     + Add a factory              │
  ⧉                               │ ┌ Plan ──────────────────────┐ ┌ Build ─────────────────────┐ ┏ Check ◆ full ━━━━━━━━━━━━━━┓ ┌ Done ──────────────────────┐
     THIS FACTORY                 │ │ 0 of 2 run                 │→│ 1 of 2 run                 │→┃ 2 of 2 run                 ┃→│ 10 today                   │
- ⌁ ▎Overview                     │ │ 4 wait                     │ │ 1 wait                     │ ┃ 6 wait, 1 failed           ┃ │                            │
+ ⌁ ▎Overview                     │ │ 4 wait, 6 today            │ │ 1 wait, 12 today           │ ┃ 6 wait, 1 failed, 9 today  ┃ │                            │
     Feedback round            ▷3 │ └────────────────────────────┘ └────────────────────────────┘ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ └────────────────────────────┘
  ✦  Needs you                 ◆1 │ LOOPS ✓ 1 on time · △ 1 late · ✗ 1 missed · Ⅱ 1 paused · ○ 1 new                                                                                      open
     Goals                        │
- ◈  Queue              4 on hold │ NEEDS YOU 1                                 open  │ RUNNING NOW 3                                     │ WAITING, AND WHY 7                            open
-    Loops                     ✗1 │ ◆ Export format: PNG only, or also SVG?           │ ▶ The dark theme hides the grid       Build · 9m  │ ⋯ Export to SVG                    needs an answer
- ⇄  Rules & skills               │                                                   │ ▶ The color picker closes too early  Check · 12m  │ ⋯ Zoom with the wheel                Check is full
-    Outbox                       │ YOUR REQUESTS 2                                   │ ▶ Broken links                        Check · 2m  │ ⋯ Faster start: measure              Check is full
- ≡  Health                       │ ▷ Undo works after a save  ready to try · 4 of 4  │                                                   │ and 4 more
-                                 │ ◐ The dark theme hides the grid                   │                                                   │
- ✉  MADE FROM                    │   in Build · 1 of 4                               │                                                   │
-     factory.yaml                │
+ ◈  Queue              4 on hold │ NEEDS YOU 1                                 open  │ RUNNING NOW 3                                     │ YOUR REQUESTS 2
+    Loops                     ✗1 │ ◆ Export format: PNG only, or also SVG?           │ ▶ The dark theme hides the grid       Build · 9m  │ ▷ Undo works after a save    ready to try · 4 of 4
+ ⇄  Rules & skills               │   [PNG only] [Both]                               │ ▶ The color picker closes too early  Check · 12m  │ ◐ The dark theme hides the grid  in Build · 1 of 4
+    Outbox                       │                                                   │ ▶ Broken links                        Check · 2m  │
+ ≡  Health                       │                                                   │                                                   │ OUTBOX                                        open
+                                 │                                                   │ WAITING, AND WHY 7                          open  │ The inbox has not come yet.
+ ✉  MADE FROM                    │                                                   │ ⋯ Export to SVG                  needs an answer  │
+     factory.yaml                │                                                   │ ⋯ Zoom with the wheel              Check is full  │
+                                 │                                                   │ ⋯ Faster start: measure            Check is full  │
+                                 │                                                   │ and 4 more                                        │
+                                 │
+                                 │ GOALS                                                                                                                                                 open
+                                 │ ▶ Paint app 2.0                                                                                                                 2 of 5 proven · 5 requests
+                                 │   ✓✓◐○○ 2 in work · 1 blocked
+                                 │ ▶ Faster start                                                                                                                   0 of 1 proven · 1 request
+                                 │   ○ 0 in work · 0 blocked
+                                 │ ○ Help pages                                                                                                                                         rests
+                                 │   0 in work · 0 blocked
+                                 │
                                  │ TILES OF THIS FACTORY
                                  │ ┌ "Frame time" from this factory ─────────────────────────────────────────┐  ┌ "Release 2.0" from this factory ────────────────────────────────────────┐
                                  │ │ 25.4 ms   limit 28                                                      │  │ ▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇░░░░░░░░░░░░  3 of 5                                  │
                                  │ │ ▂▃▁▃▄▃▄▆▆▇                                                              │  │ parts are ready                                                         │
                                  │ │ [Show on the calm view]                                                 │  │ [Show on the calm view]                                                 │
                                  │ └───────────────────────────────────────────────────────────────── 2h ago ┘  └───────────────────────────────────────────────────────────────── 1h ago ┘
-                                 │
-                                 │
-                                 │
-                                 │
-                                 │
-                                 │
-                                 │
-                                 │
-                                 │
-                                 │
-                                 │
                                  │
                                  │
                                  │

@@ -16,28 +16,28 @@
     Outbox                       │ ✓ Usage limit: waited 22m         6h ago  │ ▇▇▇▇▇▇░░░░ 55 % used, 5 % kept for you
  ≡ ▎Health                       │                                           │ [Change the budget of claude]
                                  │ RUNS THAT FAILED 2                        │
- ✉  MADE FROM                    │ 2 of 410 runs                             │ GUARDS
-     factory.yaml                │ ✗ Dark theme          Build · try 2 of 3  │ ✓ disk             120 GB free, needs 25
-                                 │   The test "dark grid" fails.             │ ! memory
+ ✉  MADE FROM                    │ 2 of 410 runs                             │ HOW FREE IS EACH LOOP?
+     factory.yaml                │ ✗ Dark theme          Build · try 2 of 3  │ Nightly check          1 · proposes only
+                                 │   The test "dark grid" fails.             │ Broken links    2 · works with a checker
+                                 │                                           │ Dead code       2 · works with a checker
+                                 │ RUNNING NOW 3                             │ Weekly summary           3 · works alone
+                                 │ ▶ The dark theme hides the grid           │ Unused icons           1 · proposes only
+                                 │   Build · 9m                              │
+                                 │ ▶ The color picker closes too early       │ GUARDS
+                                 │   Check · 12m                             │ ✓ disk             120 GB free, needs 25
+                                 │ ▶ Broken links                Check · 2m  │ ! memory
                                  │                                           │   3 GB free, needs 4 · new work waits
-                                 │ RUNNING NOW 3                             │
-                                 │ ▶ The dark theme hides the grid           │ SHARED: ONE AT A TIME
-                                 │   Build · 9m                              │ ■ The test tablet
-                                 │ ▶ The color picker closes too early       │   you have it for 12m, 48m left
-                                 │   Check · 12m                             │   [Give it back]
-                                 │ ▶ Broken links                Check · 2m  │ ○ The printer                       free
-                                 │                                           │   [Take it for yourself]
                                  │ CONNECTION                                │
-                                 │ Did another engine run this factory       │ YOU WORK ALONG
-                                 │ before?                                   │ Long work waits for 25m more.
-                                 │ [Take over]                               │ [I am away: end this now]
-                                 │                                           │
-                                 │ This page follows the file                │
-                                 │ .canvas/factory.yaml of the group.        │
+                                 │ Did another engine run this factory       │ SHARED: ONE AT A TIME
+                                 │ before?                                   │ ■ The test tablet
+                                 │ [Take over]                               │   you have it for 12m, 48m left
+                                 │                                           │   [Give it back]
+                                 │ This page follows the file                │ ○ The printer                       free
+                                 │ .canvas/factory.yaml of the group.        │   [Take it for yourself]
                                  │ [Disconnect this factory]                 │
-                                 │
-                                 │
-                                 │
+                                 │                                           │ YOU WORK ALONG
+                                 │                                           │ Long work waits for 25m more.
+                                 │                                           │ [I am away: end this now]
                                  │
                                  │
                                  │

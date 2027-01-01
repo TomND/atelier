@@ -16,17 +16,17 @@
     Outbox                       │ ✓ Usage limit: waited 22m         6h ago  │ ▇▇▇▇▇▇░░░░ 55 % used, 5 % kept for you
  ≡ ▎Health                       │                                           │ [Change the budget of claude]
                                  │ RUNS THAT FAILED 2                        │
- ✉  MADE FROM                    │ 2 of 410 runs                             │ GUARDS
-     factory.yaml                │ ✗ Dark theme          Build · try 2 of 3  │ ✓ disk             120 GB free, needs 25
-                                 │   The test "dark grid" fails.             │ ! memory
-                                 │                                           │   3 GB free, needs 4 · new work waits
-                                 │ RUNNING NOW 3                             │
-                                 │ ▶ The dark theme hides the grid           │
+ ✉  MADE FROM                    │ 2 of 410 runs                             │ HOW FREE IS EACH LOOP?
+     factory.yaml                │ ✗ Dark theme          Build · try 2 of 3  │ Nightly check          1 · proposes only
+                                 │   The test "dark grid" fails.             │ Broken links    2 · works with a checker
+                                 │                                           │ Dead code       2 · works with a checker
+                                 │ RUNNING NOW 3                             │ Weekly summary           3 · works alone
+                                 │ ▶ The dark theme hides the grid           │ Unused icons           1 · proposes only
                                  │   Build · 9m                              │
-                                 │ ▶ The color picker closes too early       │
-                                 │   Check · 12m                             │
-                                 │ ▶ Broken links                Check · 2m  │
-                                 │                                           │
+                                 │ ▶ The color picker closes too early       │ GUARDS
+                                 │   Check · 12m                             │ ✓ disk             120 GB free, needs 25
+                                 │ ▶ Broken links                Check · 2m  │ ! memory
+                                 │                                           │   3 GB free, needs 4 · new work waits
                                  │ CONNECTION                                │
                                  │ Did another engine run this factory       │
                                  │ before?                                   │

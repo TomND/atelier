@@ -5,9 +5,9 @@
  ◷  ▶ Weekly digest    │ Check is full: 6 wait and the limit is 2. New work
     + Add a factory    │ waits for it.
  ⧉                     │
-    THIS FACTORY       │ ○ Plan  0 of 2 run · 4 wait
- ⌁ ▎Overview           │ ▶ Build  1 of 2 run · 1 wait
-    Feedback round  ▷3 │ ▶ Check  ◆ full  2 of 2 run · 6 wait, 1 failed
+    THIS FACTORY       │ ○ Plan  0 of 2 run · 4 wait, 6 today
+ ⌁ ▎Overview           │ ▶ Build  1 of 2 run · 1 wait, 12 today
+    Feedback round  ▷3 │ ▶ Check  ◆ full  2 of 2 run · 6 wait, 1 failed, 9 tod…
  ✦  Needs you       ◆1 │ ○ Done  10 today
     Goals              │ LOOPS ✓ 1 on time · △ 1 late · ✗ 1 missed ·
  ◈  Queue    4 on hold │ Ⅱ 1 paused · ○ 1 new                              open
@@ -23,9 +23,20 @@
                        │ and 4 more
                        │ NEEDS YOU 1                                       open
                        │ ◆ Export format: PNG only, or also SVG?
+                       │   [PNG only] [Both]
                        │ YOUR REQUESTS 2
                        │ ▷ Undo works after a save        ready to try · 4 of 4
                        │ ◐ The dark theme hides the grid      in Build · 1 of 4
+                       │ OUTBOX                                            open
+                       │ The inbox has not come yet.
+                       │
+                       │ GOALS                                             open
+                       │ ▶ Paint app 2.0             2 of 5 proven · 5 requests
+                       │   ✓✓◐○○ 2 in work · 1 blocked
+                       │ ▶ Faster start               0 of 1 proven · 1 request
+                       │   ○ 0 in work · 0 blocked
+                       │ ○ Help pages                                     rests
+                       │   0 in work · 0 blocked
                        │
                        │ TILES OF THIS FACTORY
                        │ ┌ "Frame time" from this factory ────────────────────┐
@@ -97,17 +108,6 @@
                        │ │ ! broken.json: It is not JSON (line 1).            │
                        │ │ [Show on the calm view]                            │
                        │ └──────────────────────────────────────────── 1h ago ┘
-                       │
-                       │
-                       │
-                       │
-                       │
-                       │
-                       │
-                       │
-                       │
-                       │
-                       │
                        │
                        │
                        │

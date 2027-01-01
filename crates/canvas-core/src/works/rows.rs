@@ -687,7 +687,9 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect, rows: &Rows) {
     let height = area.height as usize;
     let selected = settle(app, rows);
     let mut top = app.works.scroll.get(&screen).copied().unwrap_or(0).min(rows.lines.len().saturating_sub(height));
-    if std::mem::take(&mut app.works.reveal)
+    // A restored selection can be below the first viewport. Reveal it once,
+    // before deciding which visible tile documents to load.
+    if (std::mem::take(&mut app.works.reveal) || (screen == super::Screen::Overview && app.works.drawn.height == 0))
         && let Some(place) = selected.map(|i| &rows.places[i])
     {
         // The first items bring the title above them along.
