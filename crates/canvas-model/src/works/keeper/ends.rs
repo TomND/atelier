@@ -531,7 +531,15 @@ impl<'a> Core<'a> {
         let Some(rec) = self.s.items.get_mut(item) else { return };
         // A person's yes was for what was known then: `yes` holds what that was.
         let before = rec.hint.proof;
-        rec.hint = join(&rec.hint, &report.hint);
+        let mut result = report.hint.clone();
+        // A past publication reported as evidence is not a request to publish
+        // in the next stage. Keep every declared action and pre-existing limit.
+        if result.publishes && result.action.is_none() && !report.proof.is_empty()
+            && facts.items.iter().find(|i| i.id == item).is_some_and(|i| super::decide::local_goal(facts, i, rec))
+        {
+            result.publishes = false;
+        }
+        rec.hint = join(&rec.hint, &result);
         if report.hint.visible.is_none() && !words_only {
             // An earlier "no user sees it" was not about this work.
             rec.hint.visible = rec.hint.visible.filter(|sees| *sees);
@@ -768,7 +776,7 @@ impl<'a> Core<'a> {
         // A completed merge is evidence, not another permission to publish.
         // The checker has already had its turn. Only visible results go to review.
         let maintenance = todo.made_by.starts_with(super::live::CLEAN_UP) || matches!(todo.kind.as_str(), "turbo" | "pace" | "cleanup" | "clean-up");
-        if (maintenance || super::decide::local_goal(facts, todo, rec))
+        if (maintenance || (checker.is_some() || all.publishes) && all.proof && all.undo.is_some() && super::decide::local_goal(facts, todo, rec))
             && stakes(&[&all], &rec.seen, approval).iter().all(|s| *s == crate::works::Stake::Publish)
         {
             let visible = for_round || all.visible == Some(true) || todo.class == super::queue::ItemClass::RoundNote;
