@@ -35,7 +35,7 @@ data! {
 fn machine(word: &str) -> bool {
     let word = word.trim_matches(['(', ')', ',', '.', ':', ';']);
     word.contains(['/', '\\', '{', '}', '`', '<', '>', '[', ']', '_']) || word.starts_with('#')
-        || word.split_once('-').is_some_and(|(prefix, n)| !prefix.is_empty() && prefix.chars().all(|c| c.is_ascii_uppercase()) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        || word.split_once('-').is_some_and(|(prefix, n)| !prefix.is_empty() && (matches!(prefix, "run" | "task" | "step" | "todo" | "ask") || prefix.chars().all(|c| c.is_ascii_uppercase())) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
         || (word.len() >= 12 && word.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
         || word.chars().count() > 48
 }
@@ -49,15 +49,29 @@ pub fn lint(line: &str) -> Option<&'static str> {
 
 pub fn plain(source: &str, fallback: &str) -> String {
     for line in source.lines().take(12) {
+        let line = line.trim();
+        if line.starts_with(['{', '}']) || line.starts_with("```") || matches!(line.trim_start_matches('#').trim().trim_end_matches(':'), "Summary" | "Status" | "Why" | "Evidence" | "Next" | "What was done") { continue; }
+        let labels;
+        let line = if line.contains("](") {
+            use pulldown_cmark::{Event, Parser};
+            labels = Parser::new(line).fold(String::new(), |mut out, event| {
+                if let Event::Text(text) = event { out.push_str(&text); }
+                out
+            });
+            &labels
+        } else { line };
         let mut words = Vec::new();
         let mut length = 0;
+        let mut removed = false;
         for word in line.split_whitespace().take(48) {
             let word = word.trim_matches(['*', '•', '|']);
-            if word.is_empty() || machine(word) || matches!(word, "-" | "+" | "–") { continue; }
+            removed = word.is_empty() || machine(word) || matches!(word, "-" | "+" | "–");
+            if removed { continue; }
             length += word.chars().count() + 1;
             if length > 140 || words.len() == 15 { break; }
             words.push(word);
         }
+        if removed && matches!(words.last().copied(), Some("in" | "at" | "from" | "to" | "for" | "on" | "see")) { words.pop(); }
         if !words.is_empty() { return crate::reports::clean_line(&words.join(" "), 140); }
     }
     fallback.to_owned()
@@ -137,6 +151,13 @@ pub fn markdown(text: &str) -> String {
     let events = Parser::new(text).filter_map(|e| match e {
         Event::Start(Tag::Link { .. } | Tag::Image { .. }) | Event::End(TagEnd::Link | TagEnd::Image) => None,
         Event::Html(s) | Event::InlineHtml(s) => Some(Event::Text(s)),
+        Event::Text(s) | Event::Code(s) if s.split_whitespace().any(machine) => {
+            let mut readable = String::new();
+            if s.starts_with(char::is_whitespace) { readable.push(' '); }
+            readable.push_str(&plain(&s, ""));
+            if s.ends_with(char::is_whitespace) { readable.push(' '); }
+            Some(Event::Text(readable.into()))
+        }
         Event::Start(Tag::Heading { .. }) => Some(Event::Start(Tag::Strong)),
         Event::End(TagEnd::Heading(_)) => Some(Event::End(TagEnd::Strong)),
         _ => Some(e),
@@ -152,6 +173,13 @@ mod tests {
     use crate::works::FactoryPage;
 
     #[test]
+    fn legacy_summaries_drop_machine_lines_and_dangling_words() {
+        assert_eq!(plain("## Summary\n{\"key\": \"not a summary\"}\nCheck links in docs/index.md", "empty"), "Check links");
+        assert_eq!(plain("See [the audit](logs/a.md) for details", "empty"), "See the audit for details");
+        assert_eq!(plain("run-380 checked the guide", "empty"), "checked the guide");
+    }
+
+    #[test]
     fn old_pages_and_noisy_lines() {
         let old: FactoryPage = serde_json::from_str("{}").unwrap();
         assert!(serde_json::to_value(old).unwrap().get("reading").is_none());
@@ -160,7 +188,7 @@ mod tests {
         }
         assert_eq!(lint("Found 42 faults; none fixed yet."), None);
         let item = Reading::new("PA-123 **Check links** in docs/index.md", "Checking links");
-        assert_eq!(item.summary, "Check links in");
+        assert_eq!(item.summary, "Check links");
         assert!(!item.warning.is_empty());
         let html = markdown("**Proof** <script>bad()</script> [click](https://example.org) ![image](file:///a)");
         assert!(html.contains("<strong>Proof</strong>"));

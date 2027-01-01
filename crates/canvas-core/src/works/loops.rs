@@ -139,12 +139,15 @@ fn detail(app: &App, page: &FactoryPage, l: &LoopView, rows: &mut Rows) {
     let now = data::now(app);
     if page.reading.is_some() {
         let proof = (!l.report.is_empty()).then(|| ("Latest report", Action::OpenReport(l.report.clone())));
-        super::reading::detail(rows, &canvas_model::works::reading::Reading::recurring(l), &l.why, &l.last, &l.schedule, proof);
-    }
-    rows.text(&format!("{}  {} {}", clean(&l.name), l.state.glyph(), state(l, now)), bold(TEXT));
-    match l.why.trim() {
-        "" => rows.text("! Nobody wrote why this loop exists.", bold(ATTENTION)),
-        why => rows.whole(&format!("Why: {why}"), fg(GRAY)),
+        let mut reading = canvas_model::works::reading::Reading::recurring(l);
+        reading.status = state(l, now);
+        super::reading::detail(rows, &reading, &l.why, &l.last, &l.schedule, proof);
+    } else {
+        rows.text(&format!("{}  {} {}", clean(&l.name), l.state.glyph(), state(l, now)), bold(TEXT));
+        match l.why.trim() {
+            "" => rows.text("! Nobody wrote why this loop exists.", bold(ATTENTION)),
+            why => rows.whole(&format!("Why: {why}"), fg(GRAY)),
+        }
     }
     let mut times = vec![clean(&l.schedule)];
     if l.grace_ms > 0 {
@@ -186,11 +189,13 @@ fn detail(app: &App, page: &FactoryPage, l: &LoopView, rows: &mut Rows) {
         }
         rows.gap();
     }
-    rows.heading("LAST RESULT", None, (!l.report.is_empty()).then(|| ("open", Action::OpenReport(l.report.clone()))));
-    if l.last.trim().is_empty() {
-        rows.text("none yet", fg(TEXT));
-    } else {
-        rows.quote(&l.last, fg(TEXT));
+    if page.reading.is_none() {
+        rows.heading("LAST RESULT", None, (!l.report.is_empty()).then(|| ("open", Action::OpenReport(l.report.clone()))));
+        if l.last.trim().is_empty() {
+            rows.text("none yet", fg(TEXT));
+        } else {
+            rows.quote(&l.last, fg(TEXT));
+        }
     }
     if let Some(last) = l.numbers.iter().rev().find(|n| n.is_finite()) {
         rows.gap();

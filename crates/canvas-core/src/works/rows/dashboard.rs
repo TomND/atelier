@@ -256,8 +256,8 @@ impl Writer<'_> {
                 let book = crate::tasks::book(self.app);
                 let todo = book.and_then(|b| b.todos.iter().find(|t| t.id == id));
                 let body = todo.filter(|t| !t.body.is_empty()).map_or(r.words.as_str(), |t| t.body.as_str());
-                let done = if r.of > 0 { format!("{} of {} steps done", r.done, r.of) } else { String::new() };
-                self.card(Reading::request(r), body, &done, &r.stage, Some(("Request record", Action::GoTasks(id.into()))));
+                let done = page.ready.iter().find(|item| item.id == id).map_or("", |item| item.said.as_str());
+                self.card(Reading::request(r), body, done, &r.stage, Some(("Request record", Action::GoTasks(id.into()))));
                 let mut steps: Vec<_> = book.into_iter().flat_map(|b| &b.todos).filter(|t| t.level == Level::Step && t.parent.as_deref() == Some(id) && t.archived_ms.is_none() && t.status != Status::Canceled)
                     .filter(|t| self.app.works.show_history || t.origin.is_none() && !page.held.iter().any(|h| h.aside && h.ids.contains(&t.id))).collect();
                 steps.sort_by_key(|t| (t.status != Status::InProgress, t.status.closed(), std::cmp::Reverse(t.updated_ms)));
@@ -324,7 +324,22 @@ impl Writer<'_> {
     }
 
     fn card(&mut self, reading: Reading, body: &str, done: &str, next: &str, evidence: Option<(&str, Action)>) {
-        let evidence = evidence.map(|(name, action)| format!("<a{}>{}</a>", self.link(&action), escape(name))).unwrap_or_else(|| "None recorded".into());
+        let mut links = Vec::new();
+        if let Some((name, action)) = evidence {
+            if let Action::GoTasks(id) = &action && let Some(page) = self.page {
+                let ready = page.ready.iter().filter(|item| item.id == *id).flat_map(|item| &item.proof);
+                let reviews = page.needs.iter().filter(|n| n.todo == *id).flat_map(|n| &n.proof);
+                for (i, proof) in ready.chain(reviews).filter(|p| !p.open.is_empty()).take(5).enumerate() {
+                    let kind = match proof.text.split_once(": ").map(|p| p.0) {
+                        Some("file") => "file", Some("picture") => "picture", Some("test") => "test result", Some("link") => "link", _ => "proof",
+                    };
+                    let href = self.link(&Action::OpenProof(proof.open.clone()));
+                    links.push(format!("<a{href}>Open {kind} {}</a>", i + 1));
+                }
+            }
+            links.push(format!("<a{}>{}</a>", self.link(&action), escape(name)));
+        }
+        let evidence = if links.is_empty() { "None recorded".into() } else { links.join(" · ") };
         let limit = if self.frame.body.len() < 480_000 { 4000 } else { 240 };
         let source = |text: &str| {
             let mut s: String = text.chars().take(limit).collect();
@@ -455,6 +470,24 @@ fn chart(out: &mut String, values: &[f64], limit: Option<f64>) {
 mod tests {
     use super::*;
     use crate::works::{demo, tests::{screen, shown}};
+
+    #[test]
+    fn a_request_opens_only_validated_proof_and_folds_machine_text() {
+        use canvas_model::works::{ProofView, ReadyView};
+        let mut page = demo::handover();
+        let r = &mut page.requests[0];
+        r.words = "## Why\nA moved page broke the guide.\n## Evidence\nlogs/archive/check.json\n## Next\nCheck the new address.".into();
+        let proof = vec![ProofView { text: "file: logs/archive/check.json".into(), open: "https://example.org/results".into() }, ProofView { text: "file: missing".into(), open: String::new() }];
+        page.ready.push(ReadyView { id: r.id.clone(), proof, said: "Fixed two links".into(), ..Default::default() });
+        let (mut app, _) = shown(vec![page]);
+        app.works.working = true;
+        let frame = render(&app, Some("view"));
+        let card = frame.body.split("Request and steps</summary>").nth(1).unwrap().split("<summary>Raw text").next().unwrap();
+        assert!(card.contains("Fixed two links") && card.contains("Open file") && card.contains("Check the new address."), "{card}");
+        assert!(!card.contains("logs/archive") && !card.contains("https://example.org"));
+        assert_eq!(frame.actions.iter().filter(|a| matches!(a, Action::OpenProof(_))).count(), 1);
+        assert!(frame.body.contains("logs/archive/check.json"));
+    }
 
     #[test]
     fn every_screen_has_a_title_and_an_inert_preview() {
