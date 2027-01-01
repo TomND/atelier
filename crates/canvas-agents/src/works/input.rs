@@ -428,6 +428,25 @@ pub fn summary(view: &View) -> String {
     }
 }
 
+/// Share the run projection with a second Atelier watching status.json.
+/// Count stages directly: do not simulate a second queue on every tick.
+pub(super) fn fill_status(status: &mut canvas_model::works::WatchedStatus, state: &KeeperState, facts: &Facts, clock: Clock) {
+    let seen = Seen { state, facts, clock, waits: Vec::new() };
+    status.runs = seen.runs();
+    let working: BTreeSet<_> = status.runs.iter().map(|r| r.todo.as_str()).collect();
+    let mut queued = BTreeMap::<&str, u32>::new();
+    for (id, item) in &state.items {
+        if item.queued_ms.is_some() && item.finished.is_none() && !working.contains(id.as_str()) {
+            *queued.entry(&item.stage).or_default() += 1;
+        }
+    }
+    status.stages = facts.file.base.stages.iter().map(|stage| {
+        let running = seen.active().filter(|(_, run)| run.stage == stage.id).count() as u32;
+        let waiting = queued.get(stage.id.as_str()).copied().unwrap_or_default();
+        StageView { id: stage.id.clone(), name: named(&stage.name, &stage.id), running, waiting, limit: stage.limit, full: running >= stage.limit && waiting > 0, ..Default::default() }
+    }).collect();
+}
+
 /// The same runs as the page, before the summary's length limit.
 pub fn live_runs(view: &View) -> Vec<RunView> {
     if let (Some(state), Some(facts)) = (&view.keeper, &view.facts) {
@@ -608,9 +627,14 @@ impl Seen<'_> {
                 Phase::Running => RunState::Running,
                 Phase::Ended(_) => RunState::Failed,
             }),
-            transcript: String::new(),
+            transcript: format!("runs/{id}/{}", super::spawn::LOG),
             title: self.title(id, run),
-            stage: self.facts.file.stage(&run.stage).map_or_else(|| run.stage.clone(), |stage| named(&stage.name, &stage.id)),
+            stage: self.facts.file.stage(&run.stage).map_or_else(|| match run.role {
+                Role::Loop => "Loop".into(),
+                Role::Planner => "Planner".into(),
+                Role::Probe => "Probe".into(),
+                _ => run.stage.clone(),
+            }, |stage| named(&stage.name, &stage.id)),
             agent: if run.agent.is_empty() { run.program.clone() } else { run.agent.clone() },
             since_ms: run.started_ms,
             seen_ms: self.clock.wall_ms.saturating_sub(quiet).max(run.started_ms),
@@ -1235,6 +1259,23 @@ mod tests {
         assert_eq!(old.machine, canvas_model::works::MachineView::default());
         assert!(serde_json::to_value(old).unwrap().get("machine").is_none());
         assert!(watched.controls[0].on && watched.health == HealthView::default());
+    }
+
+    #[test]
+    fn the_status_file_names_the_same_live_workers_as_the_page() {
+        use canvas_model::works::keeper::watched;
+        let (view, ..) = busy();
+        let state = view.keeper.as_deref().unwrap();
+        let facts = view.facts.as_deref().unwrap();
+        let mut status = WatchedStatus::default();
+        fill_status(&mut status, state, facts, view.clock);
+        let read = watched::read(&watched::write(&status)).unwrap();
+        let page = plain(&view);
+        assert_eq!(read.runs, page.runs);
+        assert_eq!(read.stages.iter().find(|s| s.id == "build").unwrap().running, 1);
+        assert_eq!(read.runs[0].transcript, "runs/r1/out.log");
+        assert_eq!(read.runs[0].todo, "PNT-1");
+        assert_eq!(read.runs[0].stage, "Build");
     }
 
     #[test]

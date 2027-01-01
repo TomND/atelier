@@ -17,7 +17,7 @@ pub const OLD_MS: u64 = 15 * MIN;
 /// A time so far ahead means that the clocks differ.
 pub const AHEAD_MS: u64 = MIN;
 /// Entries read from each list.
-const MAX_LIST: usize = 200;
+pub const MAX_LIST: usize = 200;
 
 /// Reads a status file. Unknown fields are ignored; an entry of a list that is
 /// not readable is left out and counted.

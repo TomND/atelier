@@ -1079,7 +1079,11 @@ fn step(home: &Path, exe: &Path, reg: &Registration, open: &mut Open, clock: &Cl
     }
     let (state, summary) = words(open.factory.state(), &open.tick);
     let word = serde_json::to_value(state).ok().and_then(|word| word.as_str().map(str::to_owned)).unwrap_or_default();
-    if let Err(e) = open.status.write(&WatchedStatus { state: word, summary, ..WatchedStatus::default() }, clock.wall_ms) {
+    let mut status = WatchedStatus { state: word, summary, ..WatchedStatus::default() };
+    if let Some(facts) = open.factory.facts() {
+        super::input::fill_status(&mut status, open.factory.state(), &facts, *clock);
+    }
+    if let Err(e) = open.status.write(&status, clock.wall_ms) {
         open.tick.health.push(format!("The status file cannot be written: {e}"));
     }
     help(home, exe, reg, open);

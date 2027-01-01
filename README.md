@@ -1401,6 +1401,11 @@ on small tiles. Viewing starts nothing. Rows follow status updates and never
 become saved boxes. Watched factories can supply a `transcript` path relative
 to the group folder on each run. The read-only viewer opens the last 128 KiB;
 choose **Refresh** to fetch the latest output.
+The Keeper also publishes active runs and stage counts in
+`<home>/works/<factory key>/status.json`. The file updates on changes and at
+least once a minute while ticking. `more` counts omitted entries when the
+roster exceeds the watched file's limits. Use **Live runs** for all workers
+on the originating service.
 
 A **factory** is a canvas group whose work goes on without you. You write what
 you want. Agents plan it, do it and check it, one step after the other, also

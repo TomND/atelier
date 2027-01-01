@@ -976,6 +976,11 @@ time limit counts for it, and it waits until the other run has ended or is two
 minutes over its own limit. When a step is closed before a person judged such a
 change, one alert names the files (`Seen::rule_files`).
 
+`works/<key>/status.json` carries the Keeper's active run rows and stage counts.
+Run output paths in that file are relative to the factory store. The writer
+refreshes the time every minute, suppresses heartbeat-only changes and counts
+omitted rows in `more` to stay within the watched reader's size and list limits.
+
 **One yes, one start** (`works/engine.rs::Starts.spent`): each yes has an identity
 (key and revision of its question, and how often it certainly did not start;
 never a refund based on a worker's report; not the stage, so a second
