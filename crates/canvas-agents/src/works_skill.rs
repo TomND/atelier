@@ -161,6 +161,8 @@ never publish it again as an alert.
 
 Named sessions can decide. Use `atelier factory inspect GROUP`, review the file
 and programs, then `factory connect GROUP FINGERPRINT` or `factory approve FINGERPRINT`.
+GROUP is an id or a unique group name. `factory status` lists factory names and keys.
+`take-over FILE` matches the factory name in the handover; use `--factory KEY` to disambiguate.
 Use `factory resume`, `end-emergency`, `export FILE`, `take-over FILE`, `pin TILE`,
 `unpin TILE`, `loop-up ID`, `loop-down ID` or `loop-keep ID`. For other page
 operations use `factory decide JSON` with the page operation and `--factory NAME`.

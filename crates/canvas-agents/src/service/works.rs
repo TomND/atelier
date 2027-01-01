@@ -306,7 +306,38 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event) {
         return;
     }
     let name = passive.map(|p| p.name.clone()).or_else(|| routing.names.get(&event.source).cloned()).unwrap_or_default();
-    let _ = shared.works.jobs.send(Job::Request { event: Box::new(event.clone()), name, canvas: routing.canvas.clone(), group: group_of(routing, event) });
+    let mut command = event.clone();
+    if matches!(event.kind.as_str(), "works.inspect" | "works.connect") {
+        match command_group(routing, event.data["group"].as_str().unwrap_or_default()) {
+            Ok(id) => command.data["group"] = id.into(),
+            Err(message) => {
+                let refused = Answer { ok: false, message, state: "refused".into(), data: None };
+                write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &refused);
+                return;
+            }
+        }
+    }
+    let _ = shared.works.jobs.send(Job::Request { event: Box::new(command), name, canvas: routing.canvas.clone(), group: group_of(routing, event) });
+}
+
+/// Resolve once: the engine and the new board must use the same stable id.
+fn command_group(routing: &Routing, text: &str) -> Result<String, String> {
+    let text = text.trim();
+    let group = if let Some(group) = routing.group(text) {
+        group
+    } else {
+        let name = text.to_lowercase();
+        let mut groups = routing.groups.iter().filter(|g| !name.is_empty() && g.name.to_lowercase() == name);
+        let first = groups.next().ok_or_else(|| format!("no group {text:?} on this canvas: check the name or use its id"))?;
+        if let Some(next) = groups.next() {
+            return Err(format!("more than one group named {text:?}: use a group id such as {} or {}", first.id, next.id));
+        }
+        first
+    };
+    if group.folder.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        return Err(format!("group {:?} has no folder: set one from the group's menu", group.name));
+    }
+    Ok(group.id.clone())
 }
 
 fn group_of(routing: &Routing, event: &Event) -> String {
@@ -549,6 +580,21 @@ fn brief(key: &str, name: &str, day: &str, text: String, now: u64, clean: &secre
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_resolve_a_group_before_connecting_its_board() {
+        let mut routes = Routing::default();
+        for (id, name) in [("a", "Team"), ("b", "A"), ("c", "Team")] {
+            routes.groups.push(canvas_model::bus::RouteGroup { id: id.into(), name: name.into(), folder: Some(".".into()) });
+        }
+        assert_eq!(command_group(&routes, "a").unwrap(), "a");
+        assert!(command_group(&routes, "team").unwrap_err().contains("id"));
+        routes.groups.pop();
+        assert_eq!(command_group(&routes, " team ").unwrap(), "a");
+        assert!(command_group(&routes, "missing").unwrap_err().contains("group"));
+        routes.groups[0].folder = None;
+        assert!(command_group(&routes, "Team").unwrap_err().contains("folder"));
+    }
 
     #[test]
     fn every_inbox_command_handler_names_a_right() {

@@ -580,15 +580,37 @@ impl Host {
         Ok(told.into())
     }
 
+    /// Use the same last good file as the page. Keep the registered group name as an alias.
+    fn factory_name(reg: &Registration, one: &One) -> String {
+        let name = match one {
+            One::Runs(open) => open.factory.facts().map(|f| f.file.base.name.clone()),
+            One::Watches(watching) => watching.file.as_ref().map(|f| f.base.name.clone()),
+            One::Held { .. } => None,
+        };
+        name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| reg.name.clone())
+    }
+
     /// The factory that a request names by key or name, or that of its group.
     fn named(&self, data: &Value, canvas: &str, group: &str) -> Result<String, String> {
         let wanted = data["factory"].as_str().unwrap_or_default().trim();
-        let fits = |reg: &Registration| if wanted.is_empty() { group.is_empty() || reg.canvas == canvas && reg.group == group } else { reg.key == wanted || reg.name.eq_ignore_ascii_case(wanted) };
-        let found: Vec<&String> = self.factories.iter().filter(|(_, (reg, _))| fits(reg)).map(|(key, _)| key).collect();
+        if self.factories.contains_key(wanted) {
+            return Ok(wanted.to_owned());
+        }
+        let hand = data["handover"]["factory"].as_str().unwrap_or_default().trim();
+        let fits = |reg: &Registration, one: &One| {
+            if !wanted.is_empty() {
+                reg.name.eq_ignore_ascii_case(wanted) || Self::factory_name(reg, one).eq_ignore_ascii_case(wanted)
+            } else if !hand.is_empty() {
+                reg.canvas == canvas && Self::factory_name(reg, one).eq_ignore_ascii_case(hand)
+            } else {
+                group.is_empty() || reg.canvas == canvas && reg.group == group
+            }
+        };
+        let found: Vec<&String> = self.factories.iter().filter(|(_, (reg, one))| fits(reg, one)).map(|(key, _)| key).collect();
         match found[..] {
             [one] => Ok(one.clone()),
-            [] => Err("there is no such factory".into()),
-            _ => Err(format!("name one factory: {}", found.iter().map(|key| key.as_str()).collect::<Vec<_>>().join(", "))),
+            [] => Err("no matching factory: run `atelier factory status` and use --factory KEY".into()),
+            _ => Err(format!("choose one with --factory KEY: {}", found.iter().map(|key| key.as_str()).collect::<Vec<_>>().join(", "))),
         }
     }
 
@@ -789,10 +811,20 @@ impl Host {
             return no(why.clone());
         }
         let wanted = data["factory"].as_str().unwrap_or_default().trim();
-        let views: Vec<View> = self.views().into_iter().filter(|view| wanted.is_empty() || view.reg.key == wanted || view.reg.name.eq_ignore_ascii_case(wanted)).collect();
+        let mut views = self.views();
+        views.retain_mut(|view| {
+            let alias = view.reg.name.eq_ignore_ascii_case(wanted);
+            if let Some((reg, one)) = self.factories.get(&view.reg.key) {
+                view.reg.name = Self::factory_name(reg, one);
+            }
+            wanted.is_empty() || view.reg.key == wanted || alias || view.reg.name.eq_ignore_ascii_case(wanted)
+        });
         if metrics {
             let message = super::metrics::of_views(&views);
             return Reply { ok: true, message, data: None };
+        }
+        if !wanted.is_empty() && views.is_empty() {
+            return no("no matching factory: run `atelier factory status` without --factory to list the keys");
         }
         let approvals: Vec<FileApproval> = views.iter().map(|view| approval_of(&self.home, &view.reg)).collect();
         let lines: Vec<String> = views.iter().zip(&approvals).map(|(view, file)| [vec![format!("{} ({}): {}", view.reg.name, view.reg.key, super::input::summary(view))], file.words(&view.clock).map(|line| format!("  {line}")).into_iter().collect(), view.health.iter().map(|line| format!("  {line}")).collect()].concat().join("\n")).collect();
@@ -1734,6 +1766,27 @@ mod tests {
         let reply = host.request("export", &json!({}), &Via::Terminal, &Actor::bot("command"), "c1", "g1");
         assert!(!reply.ok && reply.message.contains("secret") && !json!(reply).to_string().contains(&marker));
         assert!(!matches!(host.views()[0].keeper.as_ref().unwrap().engine, Course::HandedOver { .. }));
+    }
+
+    #[test]
+    fn factory_commands_use_the_file_name_and_keep_the_group_alias() {
+        let desks = desks("factory-name");
+        let mut host = host(&desks);
+        let first = connect(&mut host, &desks, "g1");
+        host.tick();
+        for name in ["Paint app", "Paint g1", &first] {
+            let query = json!({"factory":name});
+            let status = host.status(&query, false);
+            assert!(status.message.starts_with("Paint app ("), "{status:?}");
+            assert_eq!(status.data.unwrap()[0]["name"], "Paint app");
+            assert_eq!(host.named(&query, "c1", "g2").unwrap(), first);
+        }
+        let hand = json!({"handover":{"factory":"Paint app"}});
+        assert_eq!(host.named(&hand, "c1", "g2").unwrap(), first);
+        connect(&mut host, &desks, "g2");
+        host.tick();
+        assert!(host.named(&hand, "c1", "").unwrap_err().contains("--factory"));
+        assert!(host.named(&json!({}), "c1", "other").is_err());
     }
 
     #[test]
