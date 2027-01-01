@@ -37,6 +37,7 @@ mod forms;
 mod goals;
 mod health;
 mod loops;
+mod mentions;
 mod needs;
 mod outbox;
 mod overview;

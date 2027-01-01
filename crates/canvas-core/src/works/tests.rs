@@ -1020,6 +1020,30 @@ fn asks_show_once_in_the_inbox() {
 // ---------- the working view and tiles ----------
 
 #[test]
+fn quick_lead_sends_selection_and_mentions_separately_from_owner_words() {
+    let mut page = demo::paint_app();
+    page.chat.agent = "writer".into();
+    let need = page.needs[0].clone();
+    let run_id = page.runs[0].id.clone();
+    let (mut app, sent) = shown(vec![page]);
+    go(&mut app, Screen::Queue, "step:PA-032");
+    run(&mut app, Action::TellStart(None));
+    tell::text(&mut app, "Why @need:");
+    key(&mut app, KeyCode::Tab);
+    assert!(app.works.tell.input.text.contains(&need.id));
+    tell::text(&mut app, &format!("and @run:{run_id}?"));
+    let words = app.works.tell.input.text.clone();
+    key(&mut app, KeyCode::Enter);
+    let msg = sent.try_iter().find_map(|m| match m {
+        ClientMsg::Bus { json } => serde_json::from_str::<serde_json::Value>(&json).ok().filter(|v| v["action"] == "works"),
+        _ => None,
+    }).unwrap();
+    assert_eq!(msg["op"]["text"], words);
+    let context = msg["lead_context"].as_str().unwrap();
+    for part in ["Queue", "step PA-032", &need.title, &run_id] { assert!(context.contains(part), "{context} lacks {part}"); }
+}
+
+#[test]
 fn quick_lead_keeps_paragraphs_history_and_the_screen() {
     let mut page = demo::paint_app();
     page.chat.agent = "writer".into();

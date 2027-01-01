@@ -680,7 +680,7 @@ impl World {
         }).map(drop)
     }
 
-    pub(super) fn chat(&self, request: &str, text: &str, by: &Actor) -> Result<(), String> {
+    pub(super) fn chat(&self, request: &str, text: &str, by: &Actor, looking_at: &str) -> Result<(), String> {
         if text.starts_with("/stop ") {
             self.asks.change(None, |asks| asks.chat_turn(request, text, by, now_ms()))?.ok_or("Stop was not saved")??;
             return Ok(());
@@ -695,7 +695,12 @@ impl World {
             return Err("The lead is open in a terminal. Close that session before sending here.".into());
         }
         if text.trim() == "/act" { return Err("Say what the agent should do after /act.".into()); }
-        self.asks.change(None, |asks| asks.chat_turn(request, text, by, now_ms()))?.ok_or("Chat was not saved")??;
+        self.asks.change(None, |asks| {
+            let before = asks.chat.len();
+            let result = asks.chat_turn(request, text, by, now_ms());
+            if let Some(turn) = asks.chat.get_mut(before) { looking_at.clone_into(&mut turn.looking_at); }
+            result
+        })?.ok_or("Chat was not saved")??;
         Ok(())
     }
 

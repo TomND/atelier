@@ -156,7 +156,8 @@ fn quick(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
     let status = if busy { "⋯ Sending" } else if page.emergency { "■ Emergency stop" } else if chat.state.is_empty() { "○ Ready" } else { chat.state.as_str() };
     let latest = if chat.partial.is_empty() { chat.turns.iter().rev().find(|t| !t.answer.is_empty()).map_or("", |t| t.answer.as_str()) } else { &chat.partial };
     let fold = if app.works.chat_side { "▾" } else { "▸" };
-    let summary = format!("{fold} Lead · {status}  {}", super::rows::clean(latest));
+    let preview = super::mentions::suggestion(app).map_or_else(|| super::rows::clean(latest), |(_, id, label)| format!("Tab: {id}  {label}"));
+    let summary = format!("{fold} Lead · {status}  {preview}");
     let (x, y) = (i32::from(area.x), i32::from(area.y));
     let width = area.width.saturating_sub(22).max(1);
     let input = &app.works.tell.input;
@@ -253,6 +254,7 @@ pub fn key(app: &mut App, key: &KeyEvent) -> bool {
         KeyCode::Enter if lead && key.modifiers.contains(Modifiers::SHIFT) => text(app, "\n"),
         KeyCode::Up | KeyCode::Down if lead && data::busy(app, SUBJECT).is_empty() => history(app, key.code == KeyCode::Up),
         KeyCode::Enter => submit(app),
+        KeyCode::Tab if lead && data::busy(app, SUBJECT).is_empty() && super::mentions::complete(app) => {}
         KeyCode::Tab => turn(app, 1),
         KeyCode::BackTab => turn(app, KINDS.len() - 1),
         // The text that is on its way is not changed under it.

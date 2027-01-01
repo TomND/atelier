@@ -178,7 +178,7 @@ fn factory_chat_streams_and_resumes_without_creating_board_work() {
     let turn = |text: &str| json!({"op":"tell","factory":factory,"kind":"chat","text":text});
     window.factory("chat available", |p| (p.chat.agent == "writer").then_some(()));
     assert!(!starts.exists(), "reading starts nothing");
-    let send = json!({"action":"works","request":"one-turn","op":turn("What is ready?")});
+    let send = json!({"action":"works","request":"one-turn","op":turn("What is ready?"),"lead_context":"Queue · step PA-032"});
     window.send(send.clone());
     window.send(send);
     window.factory("live partial reply", |p| (p.chat.partial.contains("First paragraph") && p.chat.turns.len() == 1).then_some(()));
@@ -210,6 +210,7 @@ fn factory_chat_streams_and_resumes_without_creating_board_work() {
         let dir = run.path();
         let Ok(text) = std::fs::read_to_string(dir.join("prompt.md")) else { continue };
         assert!(text.contains("Review before sharing.") && text.contains("What is ready?"));
+        if !text.contains("Review that") { assert!(text.contains("The owner looks at: Queue · step PA-032")); }
         for required in ["factory lead", "chat: writer", "Two columns.", "\"brief\"", "\"health\"", "\"results\""] {
             assert!(text.contains(required), "missing {required} in {text}");
         }

@@ -40,7 +40,7 @@ const REQUESTS: &str = "works.";
 
 enum Job {
     /// From a window.
-    Op { client: Arc<Client>, request: String, op: Box<Op>, canvas: String },
+    Op { client: Arc<Client>, request: String, op: Box<Op>, canvas: String, looking_at: String },
     /// From a command or a session, answered through a file.
     Request { event: Box<Event>, name: String, canvas: String, group: String },
     Event { canvas: String, group: String, kind: String },
@@ -142,13 +142,13 @@ fn publish(shared: &Shared, host: &Host) -> bool {
 
 fn handle(shared: &Shared, host: &mut Host, job: Job) {
     match job {
-        Job::Op { client, request, op, canvas } => {
+        Job::Op { client, request, op, canvas, looking_at } => {
             // Any program of this user can open this connection; an agent is no person.
             let who = super::who::of(shared, &client);
             let (via, by) = who.sender();
             let reply = match &*op {
                 Op::Example { group, id } => crate::works::host::allowed(&op, &via).and_then(|()| example(shared, &canvas, group, id)).into(),
-                op => host.op(&request, op, &via, &by, &canvas),
+                op => host.op_with_context(&request, op, &via, &by, &canvas, &looking_at),
             };
             if let (Op::Connect { group, .. }, true) = (&*op, reply.ok) {
                 board(shared, &canvas, group);
@@ -327,10 +327,10 @@ pub(super) fn asked(shared: &Shared, routing: &Routing) -> BTreeSet<String> {
 
 /// A person's operation, from a window. That window gets the answer
 /// ([`Msg::Answer`]), one for each `request`.
-pub(super) fn person_op(shared: &Shared, client: &Arc<Client>, request: String, op: Op) {
+pub(super) fn person_op(shared: &Shared, client: &Arc<Client>, request: String, op: Op, looking_at: String) {
     // The canvas that this window shows, not the one opened last.
     let canvas = works_page::routing_of(shared, client.id).canvas;
-    if shared.works.jobs.send(Job::Op { client: client.clone(), request: request.clone(), op: Box::new(op), canvas }).is_err() {
+    if shared.works.jobs.send(Job::Op { client: client.clone(), request: request.clone(), op: Box::new(op), canvas, looking_at }).is_err() {
         answer(client, request, Reply { ok: false, message: "the service ends now: try again".into(), data: None });
     }
 }

@@ -323,6 +323,7 @@ data! {
     }
 
     pub struct ChatTurn {
+        pub looking_at: String,
         pub topic: String,
         pub id: String,
         pub request: String,

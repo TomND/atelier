@@ -102,7 +102,7 @@ pub(crate) fn view(home: &Path, view: &View) -> OverviewChat {
     let mut chat = OverviewChat { agent: agent.clone(), turns: turns[turns.len().saturating_sub(20)..].to_vec(), state: "○ Ready".into(), ..Default::default() };
     chat.session.clone_from(&facts.asks.chat_session);
     chat.program.clone_from(&facts.asks.chat_program);
-    for t in &mut chat.turns { t.request.clear(); }
+    for t in &mut chat.turns { t.request.clear(); t.looking_at.clear(); }
     let Some(last) = turns.last() else { return chat };
     if !last.answer.is_empty() {
         chat.state = if last.answer.starts_with("! Failed") { "! Failed" } else { "✓ Ready" }.into();

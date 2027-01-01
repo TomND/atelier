@@ -139,7 +139,11 @@ pub fn send(app: &mut App, op: Op) -> bool {
     let asked = asked_as(&op);
     let request = app.works.unanswered.iter().find(|(_, of)| **of == asked).map(|(id, _)| id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     app.works.unanswered.insert(request.clone(), asked);
-    app.bus_action(serde_json::json!({ "action": "works", "request": request, "op": op }));
+    let mut message = serde_json::json!({ "action": "works", "request": request, "op": op });
+    if let Op::Tell { kind: canvas_model::works::TellKind::Chat, text, .. } = &op {
+        message["lead_context"] = super::mentions::context(app, text).into();
+    }
+    app.bus_action(message);
     app.works.pending.insert(request, Pending { subject, factory, what: What::Works(op), at: Instant::now(), done: None });
     app.needs_draw = true;
     true
