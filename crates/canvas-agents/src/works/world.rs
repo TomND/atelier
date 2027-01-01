@@ -973,10 +973,11 @@ impl World {
             if !seen.unsure_rules.is_empty() {
                 let since = began.unwrap_or(0);
                 for other in others.iter().filter(|other| spawn::at_ms(other).is_none_or(|at| at >= since)) {
-                    let Some(first) = shot(&look_file(other)).filter(|_| spawn::spec_of(other).is_ok_and(|spec| spec.role == Role::Maker)) else { continue };
+                    let Ok(spec) = spawn::spec_of(other) else { continue };
+                    let Some(first) = shot(&look_file(other)) else { continue };
                     let wrote = super::wrote::of_run(other, &folder);
                     let content = |look: &Shot, name: &str| look.rule(name).cloned().unwrap_or_default();
-                    let its: Vec<String> = seen.unsure_rules.iter().filter(|(name, now)| wrote.has(&folder.join(name)) && content(&first, name) != **now).map(|(name, _)| name.clone()).collect();
+                    let its: Vec<String> = seen.unsure_rules.iter().filter(|(name, now)| (spec.role == Role::Maker || known_config_writer(name, spec.role)) && wrote.has(&folder.join(name)) && content(&first, name) != **now).map(|(name, _)| name.clone()).collect();
                     let id = other.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     match shot(&after_file(other)) {
                         Some(last) => seen.unsure_rules.retain(|name, now| !its.contains(name) || content(&last, name) != *now),
@@ -1718,6 +1719,10 @@ fn after_file(dir: &Path) -> PathBuf {
     look_file(dir).with_extension("after.json")
 }
 
+fn known_config_writer(name: &str, role: Role) -> bool {
+    matches!(role, Role::Planner | Role::Checker | Role::Loop) && name == format!(".canvas/{FILE}")
+}
+
 fn shot(file: &Path) -> Option<Shot> {
     serde_json::from_slice::<Result<Shot, String>>(&std::fs::read(file).ok()?).ok()?.ok()
 }
@@ -1902,6 +1907,10 @@ mod tests {
         std::fs::write(folder.join("GOALS.md"), "two\n").unwrap();
         let seen = after();
         assert_eq!((seen.changed_rules, seen.unsure_rules.keys().cloned().collect::<Vec<_>>()), (false, vec!["GOALS.md".to_owned()]), "{seen:?}");
+        let config = format!(".canvas/{FILE}");
+        assert!(known_config_writer(&config, Role::Planner));
+        assert!(known_config_writer(&config, Role::Checker));
+        assert!(!known_config_writer("GOALS.md", Role::Checker));
         // Another run names it: only a maker, whose own look shows the change.
         report("r2", "\"GOALS.md\"");
         let look = || serde_json::to_vec(&changes::look(&folder, &changes::rules(&file), None)).unwrap();
