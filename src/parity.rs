@@ -422,6 +422,30 @@ fn loop_dot_check(gui: &mut Gui, id: &str) -> Result<String> {
     result
 }
 
+#[test]
+fn loop_pace_requires_both_layer_frames_and_enough_presents_in_the_sample() {
+    let sample = |all: u64, loops: u64| json!({"presented": all, "loop_frames": loops, "full_frames": all - loops,
+        "damage_frames": 0, "glow_frames": 0, "skipped": 0, "redraw_requests": 0});
+    let start = sample(80, 30);
+    for (all, loops, passes) in [(17, 0, false), (19, 0, false), (40, 0, false), (25, 1, false), (26, 1, true), (43, 34, true), (151, 34, false)] {
+        let end = sample(80 + all, 30 + loops);
+        assert_eq!(loop_pace(&start, &end, 50).is_ok(), passes, "{all} presents, {loops} loop frames");
+    }
+}
+
+fn loop_pace(start: &Value, end: &Value, interval: u64) -> Result<String> {
+    let delta = |key: &str| -> Result<u64> {
+        let before = start[key].as_u64().with_context(|| format!("missing initial {key}"))?;
+        end[key].as_u64().and_then(|n| n.checked_sub(before)).with_context(|| format!("missing or decreasing {key}"))
+    };
+    let (in_view, all) = (delta("loop_frames")?, delta("presented")?);
+    let want = 2000 / interval;
+    let detail = format!("{all} frames ({in_view} of the loop layer alone) in 2 s while the arc is in view; its pace is every {interval} ms; {} full, {} terminal, {} glow, {} skipped, {} window redraw requests; p95 ms: frame {}, acquire {}, present {}",
+        delta("full_frames")?, delta("damage_frames")?, delta("glow_frames")?, delta("skipped")?, delta("redraw_requests")?, end["frame_ms"]["p95"], end["acquire_ms"]["p95"], end["present_ms"]["p95"]);
+    anyhow::ensure!(in_view > 0 && all * 100 >= want * 65 && all <= 2 * 75, "{detail}");
+    Ok(detail)
+}
+
 fn loop_dot_steps(gui: &mut Gui, id: &str) -> Result<String> {
     const LIT: [u8; 3] = [110, 240, 190];
     gui.send("f")?;
@@ -497,12 +521,16 @@ fn loop_dot_steps(gui: &mut Gui, id: &str) -> Result<String> {
         std::thread::sleep(Duration::from_secs_f64(secs));
         Ok(frames(key)?.saturating_sub(start))
     };
-    let interval = gui.tree()?["canvas"]["loop_interval_ms"].as_u64().unwrap_or(33).max(1);
-    let (start_loops, start_all) = (frames("loop_frames")?, frames("presented")?);
+    let tree = gui.tree()?;
+    let interval = tree["canvas"]["loop_interval_ms"].as_u64().unwrap_or(33).max(1);
+    // One snapshot per boundary. Reset timing samples (not counters) after the PNGs.
+    let start = gui.req(json!({ "cmd": "perf", "reset": true }))?;
     std::thread::sleep(Duration::from_secs(2));
-    let (in_view, all) = (frames("loop_frames")?.saturating_sub(start_loops), frames("presented")?.saturating_sub(start_all));
-    let want = 2000 / interval;
-    anyhow::ensure!(in_view > 0 && all * 100 >= want * 65 && all <= 2 * 75, "{all} frames ({in_view} of the loop layer alone) in 2 s while the arc is in view; its pace is every {interval} ms");
+    let end = gui.req(json!({ "cmd": "perf" }))?;
+    let pace = loop_pace(&start["perf"], &end["perf"], interval).with_context(|| {
+        let moving = |t: &Value| arc(&t["canvas"]["loop_arcs"]).map(|a| a["moving"].clone());
+        format!("loop moving before/after: {:?} / {:?}", moving(&tree), gui.tree().ok().and_then(|t| moving(&t)))
+    })?;
     // Scrolled until no loop is in view: no loop frames.
     let none_in_view = |t: &Value| t["canvas"]["loop_arcs"].as_array().is_some_and(Vec::is_empty);
     for _ in 0..80 {
@@ -539,7 +567,7 @@ fn loop_dot_steps(gui: &mut Gui, id: &str) -> Result<String> {
     let reduced = count("loop_frames", 1.0)?;
     anyhow::ensure!(reduced <= 1, "{reduced} loop frames with reduced motion");
     let _ = std::fs::remove_dir_all(&dir);
-    Ok(format!("dot at the clock's place in {matched}/5 captures, steps {} px; {all} frames in 2 s in view ({in_view} of the loop layer alone, every {interval} ms), {away} away; reduced motion: still arc, {reduced} frames", steps.join(" ")))
+    Ok(format!("dot at the clock's place in {matched}/5 captures, steps {} px; {pace}; {away} away; reduced motion: still arc, {reduced} frames", steps.join(" ")))
 }
 
 /// Row 38: three sessions viewed in turn are listed newest first under
