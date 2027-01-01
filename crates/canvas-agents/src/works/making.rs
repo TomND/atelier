@@ -198,7 +198,7 @@ fn lead_paths(approved: &canvas_model::works::keeper::spec::EngineFile) -> BTree
 pub(super) fn lead_hashes(folder: &Path, paths: &BTreeSet<&str>) -> BTreeMap<String, String> {
     use sha2::{Digest, Sha256};
     paths.iter().map(|&name| {
-        let hash = text(folder, name).map(|s| format!("{:x}", Sha256::digest(s.as_bytes()))).unwrap_or_default();
+        let hash = text(folder, name).map(|s| Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()).unwrap_or_default();
         (name.to_owned(), hash)
     }).collect()
 }
