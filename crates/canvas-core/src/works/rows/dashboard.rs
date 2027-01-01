@@ -43,7 +43,6 @@ pub fn preview_html(app: &App) -> String {
 fn available(app: &App) -> bool {
     app.space == Space::Works && pages::web(app) && app.modals.is_empty() && !app.works.native
         && app.layout.canvas.height >= 8 && app.layout.canvas.width >= 32 && app.layout.html_pane.is_none()
-        && data::current(app).is_some() && data::condition(app) != data::Condition::NoFactory
 }
 
 /// Called by the GUI after the cell fallback is ready. Keep the same document
@@ -55,14 +54,15 @@ pub fn dashboard_pane(app: &mut App) -> Option<HtmlPane> {
     }
     let mut rect = app.layout.canvas;
     rect.height -= 2; // native composer
-    let token = app.works.dashboard.as_ref().map(|d| d.token.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let frame = render(app, Some(&token));
+    let mut token = app.works.dashboard.as_ref().map(|d| d.token.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let mut frame = render(app, Some(&token));
     if app.works.dashboard.as_ref().is_none_or(|d| d.frame != frame) {
-        let (token, frame) = if app.works.dashboard.is_some() {
-            let token = uuid::Uuid::new_v4().to_string();
-            let frame = render(app, Some(&token));
-            (token, frame)
-        } else { (token, frame) };
+        if app.works.dashboard.is_some() {
+            let next = uuid::Uuid::new_v4().to_string();
+            frame.body = frame.body.replace(&format!("href='{URL}{token}/"), &format!("href='{URL}{next}/"))
+                .replacen(&format!("data-frame='{token}'"), &format!("data-frame='{next}'"), 1);
+            token = next;
+        }
         let html = Arc::new(frame.document());
         if html.len() > 960_000 {
             app.works.dashboard = None;
@@ -112,7 +112,7 @@ fn render(app: &App, token: Option<&str>) -> Frame {
     let screen = app.works.screen;
     let calm = screen == Screen::Overview && !app.works.working;
     let class = if calm { "brief" } else if screen == Screen::Overview { "working" } else { "detail" };
-    let frame = Frame { factory: page.map(|p| p.id.clone()).unwrap_or_default(), screen, body: format!("<main class='{class}'>"), actions: Vec::new() };
+    let frame = Frame { factory: page.map(|p| p.id.clone()).unwrap_or_default(), screen, body: format!("<main class='{class}' data-screen='{}' data-frame='{}'>", screen.key(), token.unwrap_or_default()), actions: Vec::new() };
     let mut w = Writer { app, page, token, frame };
     if let Some(p) = page.filter(|p| p.layout.version == 1 && !p.layout.accent.is_empty()) {
         let css = format!(":root {{ --accent: {}; }}", p.layout.accent);
@@ -121,10 +121,15 @@ fn render(app: &App, token: Option<&str>) -> Frame {
         }
     }
     if token.is_none() { w.frame.body.push_str("<small>Preview: no live data</small>"); }
+    if let Some(page) = page && screen != Screen::Overview {
+        let href = w.link(&overview::show(Screen::Overview, ""));
+        let _ = write!(w.frame.body, "<nav><a{href}>← {}</a> / {}</nav>", escape(&clean(&page.name)), escape(&clean(&screen.name(page))));
+    }
     // Width is a typesetting budget. CSS stacks the columns on small screens.
     let rows = page_rows(app, if calm { 120 } else { 216 });
     let mut y = 0;
     while y < rows.len() {
+        let part = w.frame.body.len();
         if let Some((range, index)) = rows.panels.iter().find(|(r, _)| r.start == y)
             && let Some(page) = page && let Some(panel) = page.layout.panels.get(*index)
         {
@@ -133,11 +138,13 @@ fn render(app: &App, token: Option<&str>) -> Frame {
             } else { format!("! {}", escape(&panel.error)) };
             let _ = write!(w.frame.body, "<article><small>FROM THIS FACTORY</small><h3>{}</h3>{body}</article>", escape(&clean(&panel.title)));
             y = range.end;
+            w.end_part(part);
             continue;
         }
         if let Some(strip) = rows.strip.as_ref().filter(|r| r.start == y) {
             w.strip();
             y = strip.end;
+            w.end_part(part);
             continue;
         }
         let mut edges: Vec<_> = rows.rule_at.iter().filter(|(_, start, end)| *start == y && *end > y).collect();
@@ -154,6 +161,7 @@ fn render(app: &App, token: Option<&str>) -> Frame {
             }
             w.frame.body.push_str("</div>");
             y = end;
+            w.end_part(part);
             continue;
         }
         if screen == Screen::Overview && rows.places.iter().any(|p| p.top == y && p.id.starts_with("tile:")) {
@@ -165,16 +173,40 @@ fn render(app: &App, token: Option<&str>) -> Frame {
             }
             w.frame.body.push_str("</div>");
             y = end.max(y + 1);
+            w.end_part(part);
             continue;
         }
         w.line(&rows, y, 0..rows.width);
+        w.end_part(part);
         y += 1;
+    }
+    if screen == Screen::Queue && token.is_some() && let Some(page) = page {
+        let entries = crate::works::queue::windowed(app, page);
+        if !entries.is_empty() {
+            let start = w.frame.body.len();
+            let first = w.frame.actions.len();
+            let mut names = Vec::with_capacity(entries.len());
+            for (id, title) in entries {
+                w.frame.actions.push(overview::show(Screen::Queue, &format!("step:{id}")));
+                names.push(title);
+            }
+            let names = serde_json::to_string(&names).unwrap_or_default();
+            let _ = write!(w.frame.body, "<section data-window='{first}'><h2>Browse the full list</h2><div class='viewport' role='list' aria-label='Queue items' tabindex='0'></div><template>{}</template></section>", escape(&names));
+            w.end_part(start);
+        }
     }
     w.frame.body.push_str("</main>");
     w.frame
 }
 
 impl Writer<'_> {
+    fn end_part(&mut self, start: usize) {
+        if self.token.is_some() && self.frame.body.len() > start {
+            self.frame.body.insert_str(start, "<!--part--><div class='part'>");
+            self.frame.body.push_str("</div>");
+        }
+    }
+
     fn line(&mut self, rows: &Rows, y: usize, range: Range<u16>) {
         let line = &rows.lines[y];
         let mut spans: Vec<_> = line.spans.iter().filter(|s| range.contains(&s.x) && !s.text.trim().is_empty()).collect();
@@ -191,17 +223,23 @@ impl Writer<'_> {
         let tag = if heading { "h2" } else if y == 0 { "header" } else { "div" };
         let _ = write!(self.frame.body, "<{tag} class='{class}'>");
         let mut end = range.start;
+        let mut group = false;
         for s in spans {
             let target = line.targets.iter().find(|t| s.x >= t.x && s.x - t.x < t.w);
             let button = target.is_some_and(|t| t.button || matches!(t.action, Action::View { .. }));
             let href = target.map(|t| self.link(&t.action)).unwrap_or_default();
-            let node = if target.is_some() { "a" } else { "span" };
+            if button && !group {
+                self.frame.body.push_str("<span class='actions'>");
+                group = true;
+            }
+            let node = if target.is_some() { "a" } else if y == 0 && end == range.start { "h1" } else { "span" };
             let right = if s.x > end + 4 && end > range.start { " right" } else { "" };
             let style = if button { if s.style.fg == Some(ACCENT) { "btn primary" } else { "btn" } } else { tone(s) };
             let text = if button { s.text.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(&s.text).trim() } else { &s.text };
             let _ = write!(self.frame.body, "<{node} class='{style}{right}'{href}>{}</{node}>", escape(text));
             end = s.x + super::text_width(&s.text) as u16;
         }
+        if group { self.frame.body.push_str("</span>"); }
         let _ = write!(self.frame.body, "</{tag}>");
         if let (Some(id), Some(page)) = (place.and_then(|p| p.id.strip_prefix("request:")), self.page)
             && let Some(r) = page.requests.iter().find(|r| r.id == id && r.of > 0)
@@ -257,10 +295,23 @@ impl Writer<'_> {
             }
         } else {
             for (index, s) in page.stages.iter().enumerate() {
-                let href = self.link(&Action::Stage(index));
                 let (run, rest) = overview::stage_counts(s);
                 let (class, mark) = if s.full { ("hot", " ◆ full") } else { ("", "") };
-                let _ = write!(self.frame.body, "<a class='{class}'{href}><b>{}{mark}</b><strong>{}</strong><small>{rest}</small></a>", escape(&clean(&s.name)), if run.is_empty() { "0 run" } else { &run });
+                let _ = write!(self.frame.body, "<details class='{class}'><summary><b>{}{mark}</b><strong>{}</strong><small>{rest}</small></summary>", escape(&clean(&s.name)), if run.is_empty() { "0 run" } else { &run });
+                let here = |stage: &str| !stage.is_empty() && (stage == s.name || stage == s.id);
+                let mut found = false;
+                for r in page.runs.iter().filter(|r| here(&r.stage)) {
+                    let href = self.link(&Action::ViewRun(r.id.clone()));
+                    let _ = write!(self.frame.body, "<p>▶ <a{href}>{}</a> · {}</p>", escape(&clean(&r.title)), escape(&clean(&r.agent)));
+                    found = true;
+                }
+                for request in page.requests.iter().filter(|r| here(&r.stage)) {
+                    let _ = write!(self.frame.body, "<p>{} {}</p>", request.state.glyph(), escape(&clean(&request.title)));
+                    found = true;
+                }
+                if !found { self.frame.body.push_str("<p>No individual runs or requests listed.</p>"); }
+                let href = self.link(&Action::Stage(index));
+                let _ = write!(self.frame.body, "<a{href}>Open details</a></details>");
             }
         }
         self.frame.body.push_str("</div>");
@@ -300,6 +351,20 @@ fn chart(out: &mut String, values: &[f64], limit: Option<f64>) {
 mod tests {
     use super::*;
     use crate::works::{demo, tests::{screen, shown}};
+
+    #[test]
+    fn every_screen_has_a_title_and_an_inert_preview() {
+        let (mut app, _) = shown(vec![demo::paint_app()]);
+        for screen in Screen::ALL {
+            app.works.screen = screen;
+            let html = preview_html(&app);
+            assert!(html.contains("<h1") && !html.contains("href=") && !html.contains("<script"), "{screen:?}");
+        }
+        app.works.screen = Screen::Overview;
+        app.works.working = true;
+        let html = preview_html(&app);
+        assert!(html.contains("<summary>") && html.contains("Check is full") && html.contains("<details"));
+    }
 
     #[test]
     fn a_link_is_for_one_document_and_one_press_only() {

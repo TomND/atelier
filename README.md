@@ -1416,6 +1416,10 @@ Other text bindings: `{{runs_total}}`, `{{waits_total}}`, `{{requests_total}}`.
 The optional CSS theme sets a high-contrast link colour, e.g.
 `:root { --accent: #92baff; }`. Custom HTML tiles keep their own styles.
 
+In the GUI, expand a stage to inspect its runs and requests. Large Queue lists
+have a scrollable browser below the summary; select an entry to reach its
+controls. Open a thread in Outbox to read the report in the offline HTML pane.
+
 A **factory** is a canvas group whose work goes on without you. You write what
 you want. Agents plan it, do it and check it, one step after the other, also
 when no window is open. The **Factory** space (`Ctrl+4`) is where you read what

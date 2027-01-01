@@ -792,7 +792,7 @@ fn draw_report(app: &mut App, buf: &mut Buffer, screen: Rect, viewer: &crate::re
     let html = viewer.content.as_ref().is_some_and(|c| c.format == crate::reports_model::Format::Html);
     let gpu = app.render_mode == crate::view::RenderMode::Gpu;
     let failed = matches!(app.reports.web, crate::reports::WebState::Failed(_));
-    let document = if gpu && html && !failed { app.report_document(viewer) } else { None };
+    let document = if gpu && !failed && (html || app.space == crate::spaces::Space::Works) { app.report_document(viewer) } else { None };
     let too_large = document.as_ref().is_some_and(|d| d.len() > crate::reports::HTML_VIEW_MAX);
     let web = document.is_some() && !too_large;
     let note = match (&app.reports.web, gpu, html) {

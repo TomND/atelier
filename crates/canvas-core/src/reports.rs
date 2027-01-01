@@ -518,16 +518,25 @@ impl App {
 
     /// The open HTML report's page for the GUI's view (sanitized, with its policy).
     pub fn report_document(&mut self, viewer: &ReportViewer) -> Option<Arc<String>> {
-        let content = viewer.content.as_ref().filter(|c| c.format == Format::Html)?;
+        let content = viewer.content.as_ref().filter(|c| c.format == Format::Html || self.space == crate::spaces::Space::Works)?;
         if let Some((id, document)) = &self.reports.document
             && *id == viewer.id
         {
             return Some(document.clone());
         }
-        let document = Arc::new(crate::report_html::safe_document(&content.body));
+        let document = Arc::new(factory_document(content));
         self.reports.document = Some((viewer.id.clone(), document.clone()));
         Some(document)
     }
+}
+
+fn factory_document(content: &Content) -> String {
+    let body = match content.format {
+        Format::Html => return crate::report_html::safe_document(&content.body),
+        Format::Markdown => canvas_model::notebook::commonmark_html(&content.body),
+        Format::Message => format!("<pre>{}</pre>", content.body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")),
+    };
+    crate::report_html::document(&body, &crate::report_html::NOTEBOOK)
 }
 
 /// A report's body as formatted blocks.
@@ -595,6 +604,16 @@ mod tests {
 
     fn bus(sent: &Receiver<ClientMsg>) -> Vec<serde_json::Value> {
         sent.try_iter().filter_map(|m| if let ClientMsg::Bus { json } = m { serde_json::from_str(&json).ok() } else { None }).collect()
+    }
+
+    #[test]
+    fn factory_reader_formats_markdown_and_keeps_messages_literal() {
+        let doc = |format, body: &str| factory_document(&Content { id: "digest".into(), format, body: body.into() });
+        let markdown = doc(Format::Markdown, "## Updates\n\n**Reviewed**\n\n<script>bad()</script>");
+        assert!(markdown.contains("<h2>") && markdown.contains("<strong>Reviewed</strong>"));
+        assert!(markdown.contains("script-src 'none'") && !markdown.contains("<script>"));
+        let message = doc(Format::Message, "<b>literal</b>\nNext");
+        assert!(message.contains("&lt;b&gt;literal") && !message.contains("<b>literal"));
     }
 
     #[test]

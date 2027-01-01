@@ -253,6 +253,7 @@ struct Win {
     focused: bool,
     /// The HTML view of reports and notes (WebView2, WKWebView, WebKitGTK; created when first needed).
     web: crate::os::webview::ReportWeb,
+    dashboard: crate::dashboard::Surface,
     /// The HTML view frame the last full frame drew (views the GUI draws itself).
     web_frame: Option<u64>,
     /// Test hooks: an HTML note shown as if the core published it (`probe_file`).
@@ -783,6 +784,7 @@ impl Win {
             focused: false,
             web: crate::os::webview::ReportWeb::new(std::path::Path::new(".")),
             web_frame: None,
+            dashboard: Default::default(),
             web_probe: None,
         };
         let rx = win.app.conn.rx.clone();
@@ -1153,7 +1155,8 @@ impl Win {
             // An HTML pane (a report, a note) shows in the HTML view over its
             // area, unless a dialog or menu other than its own covers it (or the view hides).
             let pane = self.view.html.as_ref().or(self.web_probe.as_ref()).filter(|pane| crate::webpane::pane_clear(pane.rect, self.view.modal));
-            self.web.sync(hwnd_of(&self.window), pane, &self.app.backend, self.grid.cell_w, self.grid.cell_h);
+            let updated = self.dashboard.sync(&mut self.web, pane);
+            self.web.sync(hwnd_of(&self.window), updated.as_ref().or(pane), &self.app.backend, self.grid.cell_w, self.grid.cell_h);
             if self.view.html_print && pane.is_some() {
                 self.web.print();
             }
@@ -1908,6 +1911,7 @@ impl Win {
             }
         }
         self.flush_dropped();
+        if self.dashboard.poll() { self.app.needs_draw = true; }
         // Text size steps (pinching over terminals, Command+plus and minus, Command+0): the whole grid.
         if self.app.text_zoom_steps != 0 || self.app.text_zoom_reset {
             let steps = std::mem::take(&mut self.app.text_zoom_steps);

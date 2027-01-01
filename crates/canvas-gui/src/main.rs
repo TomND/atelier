@@ -20,6 +20,7 @@ mod platform;
 mod quads;
 mod scene;
 mod shell;
+mod dashboard;
 mod text;
 mod theme;
 mod tiles;

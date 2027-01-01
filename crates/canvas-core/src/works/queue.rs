@@ -95,6 +95,27 @@ fn waiting<'a>(app: &App, book: &Book<'a>) -> Vec<(usize, &'a str)> {
     book.page.queue.iter().enumerate().map(|(n, id)| (n + 1, id.as_str())).filter(|(_, id)| book.fits(id, why(id), &app.works.queue)).collect()
 }
 
+/// Long lists keep the same filter, ordering and view-only selection as the
+/// terminal. Only IDs already received from the service can be selected.
+pub(super) fn windowed(app: &App, page: &FactoryPage) -> Vec<(String, String)> {
+    let book = Book::new(app, page);
+    let mut entries = Vec::new();
+    for (group, ids) in held(app, &book) {
+        if ids.len() > LINES {
+            for id in ids {
+                entries.push((id.to_owned(), format!("Ⅱ {} · {}", clean(&book.title(id)), clean(&group.why))));
+            }
+        }
+    }
+    let list = waiting(app, &book);
+    if list.len() > FOUND {
+        for (n, id) in list {
+            entries.push((id.to_owned(), format!("⋯ {n}. {}", clean(&book.title(id)))));
+        }
+    }
+    entries
+}
+
 fn todos(n: usize) -> String {
     if n == 1 { "1 todo".into() } else { format!("{n} todos") }
 }
@@ -199,13 +220,16 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         rows.item(Item { id: name(one), glyph: HELD, text: why, right, buttons: vec![ask(label, Bulk::Release, Some(name(one)))], ..Item::default() });
         // The last one has its own line, not "and 1 more".
         let most = if ids.len() == most + 1 { most + 1 } else { most };
-        for id in ids.iter().take(most) {
+        let selected = app.works.selected.get(&Screen::Queue).and_then(|s| s.strip_prefix("step:"));
+        let extra = ids.iter().skip(most).find(|id| Some(**id) == selected);
+        for id in ids.iter().take(most).chain(extra) {
             let number = (book.title(id) != *id).then(|| (*id).to_owned());
             let right = [number, book.goal(id).map(|goal| clean(&goal.title))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
             rows.item(line(app, page, &book, id, true, None, right));
         }
-        if ids.len() > most {
-            rows.line(vec![(format!("  and {} more{}", ids.len() - most, if filtered { "" } else { ": a filter finds them" }), fg(MUTED))]);
+        let remaining = ids.len().saturating_sub(most + usize::from(extra.is_some()));
+        if remaining > 0 {
+            rows.line(vec![(format!("  and {remaining} more{}", if filtered { "" } else { ": a filter finds them" }), fg(MUTED))]);
         }
         rows.gap();
     }
@@ -225,11 +249,14 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         rows.buttons(vec![ask(format!("These {n} to the front"), Bulk::First, None), ask(format!("These {n} to the back"), Bulk::Last, None), ask(format!("Hold these {n}"), Bulk::Hold, None)]);
     }
     let why: BTreeMap<&str, &str> = page.waits.iter().map(|wait| (wait.id.as_str(), wait.why.as_str())).collect();
-    for (place, id) in list.iter().take(FOUND) {
+    let selected = app.works.selected.get(&Screen::Queue).and_then(|s| s.strip_prefix("step:"));
+    let extra = list.iter().skip(FOUND).find(|(_, id)| Some(*id) == selected);
+    for (place, id) in list.iter().take(FOUND).chain(extra) {
         rows.item(line(app, page, &book, id, false, Some(*place), why.get(id).map(|why| clean(why)).unwrap_or_default()));
     }
-    if list.len() > FOUND {
-        rows.text(&format!("and {} more", list.len() - FOUND), fg(MUTED));
+    let remaining = list.len().saturating_sub(FOUND + usize::from(extra.is_some()));
+    if remaining > 0 {
+        rows.text(&format!("and {remaining} more"), fg(MUTED));
     }
     if (page.queue.len() as u32) < page.queue_total {
         rows.text(&format!("This page has the first {} of {}. The others come when these start.", page.queue.len(), page.queue_total), fg(MUTED));

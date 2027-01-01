@@ -446,11 +446,11 @@ fn steady(ui: &GuiDriver, dir: &Path, name: &str, masks: &[PxRect]) -> Result<Im
 /// The native web pane is not part of the offscreen GPU picture.
 fn dashboard_capture(ui: &GuiDriver, dir: &Path, class: &str) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
-    let eval = format!("!!document.querySelector('main.{class}') && document.scripts.length === 0 && document.readyState === 'complete'");
+    let eval = format!("String(!!document.querySelector('main.{class}') && document.scripts.length === 0 && document.readyState === 'complete')");
     loop {
         let state = ui.request(json!({"cmd":"webview"}))?;
         if state["visible"] == true && state["report"].as_str().is_some_and(|id| id.starts_with("dashboard/"))
-            && ui.request(json!({"cmd":"webview", "eval":eval}))?["result"] == true
+            && ui.request(json!({"cmd":"webview", "eval":eval}))?["result"] == "true"
         {
             let path = dir.join(format!("factory-{class}-html.look.png"));
             let result = ui.request(json!({"cmd":"webview", "capture":path}))?;

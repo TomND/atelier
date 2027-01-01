@@ -143,6 +143,8 @@ fn queue(gui: &mut Gui) -> Result<String> {
     until(gui, &page, "Queue")?;
     click_side(gui, "Queue")?;
     until(gui, &page, "Release all 1000")?;
+    queue_window(gui, &page)?;
+    until(gui, &page, "Release all 1000")?;
     gui.chord('f', &[])?;
     until(gui, &page, "Filter the queue")?;
     gui.key("Esc", &[])?;
@@ -154,6 +156,34 @@ fn queue(gui: &mut Gui) -> Result<String> {
     gui.key("Enter", &[])?;
     refused(gui)?;
     Ok("1,000 todos in 2 parts after one question; the filter opens with F; the service answered".into())
+}
+
+/// Exercise the browser itself: a service update must preserve a scrolled
+/// queue and an open document. The generated rows cannot start a session.
+fn queue_window(gui: &Gui, original: &Value) -> Result<()> {
+    let mut page = original.clone();
+    let ids: Vec<_> = (0..10_000).map(|n| format!("work-{n}")).collect();
+    page["factories"][0]["held"] = json!([{"why":"Awaiting review", "ids":ids}]);
+    page["factories"][0]["held_total"] = json!(10_000);
+    let check = |page: &Value, expression: &str| -> Result<Value> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let given = gui.req(json!({"cmd":"works", "page":page}))?;
+            anyhow::ensure!(given["ok"] == true, "queue fixture: {given}");
+            std::thread::sleep(Duration::from_millis(150));
+            let answer = gui.req(json!({"cmd":"webview", "eval":expression}))?;
+            if answer["result"] == "yes" { return gui.req(json!({"cmd":"webview"})); }
+            anyhow::ensure!(Instant::now() < deadline, "queue window: {answer}, {expression}");
+        }
+    };
+    check(&page, "(()=>{const b=document.querySelector('.viewport[data-mounted]');if(!b||b.querySelector('a')?.getAttribute('aria-setsize')!=='10000')return 'loading';b.scrollTop=b.scrollHeight;return 'yes'})()")?;
+    let before = check(&page, "(()=>{const b=document.querySelector('.viewport');return b?.innerText.includes('work-9999')&&b.children.length<100?'yes':'waiting'})()")?;
+    page["factories"][0]["queue_total"] = json!(123);
+    let after = check(&page, "(()=>{const b=document.querySelector('.viewport');return document.body.innerText.includes('123 waiting to start')&&b?.innerText.includes('work-9999')&&b.children.length<100?'yes':'waiting'})()")?;
+    anyhow::ensure!(before["loads"] == after["loads"], "updating the queue reloaded the document");
+    let metrics = gui.req(json!({"cmd":"webview", "eval":"JSON.stringify({ms:document.querySelector('main').dataset.patchMs,nodes:document.getElementsByTagName('*').length})"}))?;
+    println!("Factory 10000-item queue DOM patch (excludes paint): {}", metrics["result"]);
+    Ok(())
 }
 
 fn health(gui: &mut Gui, needle: &str) -> Result<Value> {
@@ -340,8 +370,8 @@ fn html_tile(sb: &Sandbox, gui: &mut Gui) -> Result<String> {
     web_state(gui, &page, "the view back", |s| is_tile(s) && s["visible"] == true)?;
     gui.chord('v', &[])?;
     web_state(gui, &page, "the calm dashboard replaces the tile", |s| s["visible"] == true && s["report"].as_str().is_some_and(|id| id.starts_with("dashboard/")) && s["views"][0]["loading"] == false)?;
-    let calm = gui.req(json!({"cmd":"webview", "eval":"!!document.querySelector('main.brief') && document.body.innerText.includes('WENT WRONG') && !document.body.innerText.includes('Parity tile') && !document.scripts.length"}))?;
-    anyhow::ensure!(calm["result"] == true, "the brief must not expose the working tile: {calm}");
+    let calm = gui.req(json!({"cmd":"webview", "eval":"String(!!document.querySelector('main.brief') && document.body.innerText.includes('WENT WRONG') && !document.body.innerText.includes('Parity tile') && !document.scripts.length)"}))?;
+    anyhow::ensure!(calm["result"] == "true", "the brief must not expose the working tile: {calm}");
     match listener.accept() {
         Err(e) if e.kind() == ErrorKind::WouldBlock => {}
         Ok((_, from)) => anyhow::bail!("the tile reached the network ({from})"),
