@@ -108,6 +108,10 @@ with sync_playwright() as driver:
     report['threads'][0]['passage']['start'] = 2
     paint(**report)
     assert not page.locator('.passage').count() and 'Passage unavailable' in page.inner_text('.thread')
+    report['threads'][0]['passage'] = dict(start=0, quote='Results\nSix failed. Six failed.\nChapter\tCount\nSetup\t6')
+    paint(**report)
+    assert page.locator('.passage').count() == 6 and page.locator('[data-pin]').count() == 1
+    assert 'Passage unavailable' not in page.inner_text('.thread')
     paint(**(report | dict(key='report:long',blocks=[['h','Findings']]+[['p','A long paragraph. '*40]]*50)))
     page.evaluate('window.scrollTo(0,2000)')
     assert page.locator('.bar').bounding_box()['y'] == 0

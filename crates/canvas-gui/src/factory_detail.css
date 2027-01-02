@@ -95,7 +95,7 @@ main:has(#reading){padding:0;max-width:none}
 #reading .paper h2:first-child{margin-top:0}#reading .paper p{max-width:72ch;white-space:pre-wrap}
 #reading .passage{display:inline;background:#232f40;border:0;border-bottom:1px dashed #80bafa;color:var(--white);font:inherit;padding:0 3px;border-radius:2px;min-height:auto;text-align:left;user-select:text}
 #reading .passage.active{background:#254971;border-bottom:2px solid #75baff}
-#reading .passage:after{content:attr(data-pin);margin-left:5px}
+#reading .passage[data-pin]:after{content:attr(data-pin);margin-left:5px}
 #reading .pin,#reading .passage:after{display:inline-block;text-align:center;font:12px/19px var(--mono);width:19px;flex:none;background:#91caff;color:#0d1117;border-radius:4px;vertical-align:2px}
 #reading table{width:100%;border-collapse:collapse;margin:12px 0;font-size:14px}
 #reading :is(th,td){padding:7px 10px;text-align:left;border-bottom:1px solid var(--line)}

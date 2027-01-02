@@ -114,16 +114,27 @@ function factoryReading(root, css) {
         let offset = 0;
         state.pinned = new Set();
         const selected = d.threads.find(t=>t.id===state.thread) || d.threads[0];
+        // Match the same block and cell separators as reading::paper. A
+        // section may cross headings, paragraphs and several table cells.
+        const full = Array.from((d.blocks||[]).map(([kind,s])=>kind==='table'?s.map(r=>r.join('\t')).join('\n'):s).join('\n'));
+        const pins = [];
+        for (const [i,t] of d.threads.entries()) {
+            if (!t.passage?.quote) continue;
+            const start = t.passage.start ?? 0, end = start+Array.from(t.passage.quote).length;
+            if (full.slice(start,end).join('')!==t.passage.quote) continue;
+            state.pinned.add(i);
+            pins.push({start,end,i,t});
+        }
+        pins.sort((a,b)=>a.start-b.start);
         function passage(tagName,s) {
             const chars = Array.from(s), start = offset;
             offset += chars.length+1;
             let at = 0, html = '';
-            const pins = d.threads.map((t,i)=>({i,t,pos:(t.passage?.start??0)-start})).filter(x=>x.t.passage?.quote && x.pos>=0 && x.pos<chars.length).sort((a,b)=>a.pos-b.pos);
-            for (const {i,t,pos} of pins) {
-                const end = pos+Array.from(t.passage.quote).length;
-                if (pos<at || chars.slice(pos,end).join('')!==t.passage.quote) continue;
-                state.pinned.add(i);
-                html += esc(chars.slice(at,pos).join(''))+`<button data-thread="${i}" class="passage ${t===selected?'active':''}" data-pin="${i+1}">${esc(t.passage.quote)}</button>`;
+            for (const pin of pins) {
+                const {i,t} = pin, pos = Math.max(at,pin.start-start), end = Math.min(chars.length,pin.end-start);
+                if (end<=pos) continue;
+                const number = pin.start>=start?`data-pin="${i+1}"`:'';
+                html += esc(chars.slice(at,pos).join(''))+`<button data-thread="${i}" class="passage ${t===selected?'active':''}" ${number}>${esc(chars.slice(pos,end).join(''))}</button>`;
                 at=end;
             }
             return `<${tagName} data-start="${start}">${html}${esc(chars.slice(at).join(''))}</${tagName}>`;
