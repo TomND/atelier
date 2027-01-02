@@ -62,8 +62,9 @@ pub(super) fn selected(app: &App, page: &FactoryPage) -> Option<Item> {
     let id = app.works.selected.get(&screen).map_or("", String::as_str);
     if screen == Screen::Loops {
         let l = loops::selected(app, page)?;
-        let result = if l.last.is_empty() { l.history.last().map_or("", |r| r.line.as_str()) } else { &l.last };
-        return Some(Item { loop_id: l.id.clone(), ..item(Kind::Loop, &format!("{}:{}", l.id, l.last_ms), &l.name, &format!("{} · {result}", l.why)) });
+        let (at, result) = loops::feedback_result(app, l)?;
+        let context = if result.is_empty() { l.why.clone() } else { format!("{result} · {}", l.why) };
+        return Some(Item { loop_id: l.id.clone(), ..item(Kind::Loop, &format!("{}:{at}", l.id), &l.name, &context) });
     }
     let chosen = if screen == Screen::Needs { needs::selected(app, page) } else { id.into() };
     let id = chosen.as_str();
@@ -209,7 +210,13 @@ fn original(page: &FactoryPage, thread: &Thread) -> Option<Button> {
         Kind::Brief => ("Overview", overview::show(Screen::Overview, "")),
         Kind::Need if page.need(id).is_some() => ("Open question", overview::show(Screen::Needs, id)),
         Kind::Round => ("Open note", overview::show(Screen::Round, id)),
-        Kind::Loop if page.loops.iter().any(|l| l.id == item.loop_id) => ("Open loop", overview::show(Screen::Loops, &item.loop_id)),
+        Kind::Loop => {
+            let (source, time) = id.rsplit_once(':')?;
+            let l = page.loops.iter().find(|l| l.id == source)?;
+            let at_ms = time.parse().ok()?;
+            if at_ms == l.last_ms { ("Open loop", overview::show(Screen::Loops, &l.id)) }
+            else { ("Open result", Action::LoopResult { id: l.id.clone(), at_ms }) }
+        }
         Kind::Step => ("Open in Tasks", Action::GoTasks(id.clone())),
         Kind::Run | Kind::Transcript if page.runs.iter().chain(&page.failed).any(|r| r.id == *id) => ("View run", Action::ViewRun(id.clone())),
         _ => return None,

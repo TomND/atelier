@@ -120,6 +120,7 @@ const WORKS_HELP: &[(&str, &str)] = &[
     ("V", "calm view or working view"),
     ("H", "HTML or text in the GUI"),
     ("I / A", "feedback / ask the lead about this item"),
+    ("← / → on Loops", "older / newer result"),
     ("F", "filter Queue or search Feedback"),
     ("C · Ctrl+L", "factory terminal · compose a message"),
     ("S", "show or hide the canvas beside Factory"),

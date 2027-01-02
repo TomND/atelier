@@ -537,6 +537,7 @@ behaviour, shortcuts, and agent-specific details.
 | Factory: filter the queue or the finished results | **Filter** | `F` |
 | Factory: filter Queue, Needs you and Goals by where the work came from | **All**, **Owner**, **Factory**, **Imported** count work before the page limit. Owner work appears first in the queue. Put-aside and backlog work have a separate count. | Tab, Enter |
 | Factory or report: comment, react, ask the lead | **Feedback** · **Ask about this** | `I` · `A` (opens a draft); in a report `P` selects a passage, ↑↓ moves, Shift+↑↓ extends |
+| Factory → Loops: browse earlier results | **Older result** · **Newer result** · **Latest** | ←/→; `I` comments on the displayed result |
 | GUI: zoom the whole window, including HTML, or reset to 100%. Saved per window. With terminal focus Ctrl stays with the program; Command still zooms on macOS. | Canvas wheel zoom and plain `+` / `-` remain separate | `Ctrl+=` or `Ctrl++` · `Ctrl+-` · `Ctrl+0` (Command on macOS) |
 | Factory: switch the GUI between the HTML dashboard and text | The working view includes stage details, decision buttons, request progress, unread threads and goal evidence. Arrows and paging in the app use the text grid. | `H` |
 | Factory: follow one item | In the HTML dashboard, open **Details** on a request, step or need. **Activity** shows recent outcomes in UTC, with a source filter and a single expandable row per loop and day for checks with no findings. **Show new** brings in updates while you read. | Click |
@@ -1429,6 +1430,9 @@ Use **Open report**, **Open question**, **Open loop** or **View run**
 to return to the source while it is available. On very large pages,
 **Read full thread** retrieves the original messages
 behind a summary without starting the lead.
+On **Loops**, use ←/→ to browse results. A new run does not move you away
+from an earlier result. **Open result** returns to it from the thread. If it
+has left the history, the thread still shows what you commented on.
 The five most recent comments for an agent loop, including feedback on its
 reports, go to its next run.
 

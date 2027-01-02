@@ -268,6 +268,8 @@ and narrow empty states. Golden runs capture `factory-feedback-html.look.png`
 with a quoted conversation and a second, collapsed thread for visual review.
 **Show passage** uses the same formatted text in both clients. The report test
 selects the second of two identical passages and reopens it at a narrower width.
+On Loops, ←/→ and the dashboard's older/newer buttons select the same result
+by timestamp. Focused tests cover a new run arriving and returning from Feedback.
 
 Factory beside canvas: `factory_split_shares_selection_live_runs_and_one_terminal`
 checks both renderers; Windows golden capture writes `factory-beside-canvas.look.png`

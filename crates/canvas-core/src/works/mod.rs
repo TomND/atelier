@@ -135,6 +135,7 @@ pub struct State {
     pub factory: String,
     pub screen: Screen,
     feedback_filter: String,
+    loop_result: Option<(String, u64)>,
     feedback_search: String,
     feedback_full: Option<(String, canvas_model::works::feedback::Thread)>,
     /// What the queue shows.
@@ -347,6 +348,7 @@ pub enum Action {
     Undo(String),
     Loop { id: String, act: LoopAct },
     LoopFeedback(String),
+    LoopResult { id: String, at_ms: u64 },
     Feedback(Box<canvas_model::works::feedback::Submission>),
     FeedbackFilter(String),
     FeedbackSearch,
@@ -523,6 +525,7 @@ pub fn run(app: &mut App, action: Action) {
             }
         }
         Action::Show { factory: other, screen, item } => {
+            if screen == Screen::Loops { app.works.loop_result = None; }
             if screen == Screen::Feedback {
                 app.works.feedback_filter = if item.is_empty() { String::new() } else { "all".into() };
                 app.works.feedback_search.clear();
@@ -792,6 +795,13 @@ pub fn run(app: &mut App, action: Action) {
             }
         }
         Action::Loop { id, act } => loops::act(app, &id, act),
+        Action::LoopResult { id, at_ms } => {
+            if app.works.screen != Screen::Loops || app.works.selected.get(&Screen::Loops) != Some(&id) {
+                run(app, overview::show(Screen::Loops, &id));
+            }
+            app.works.loop_result = Some((id, at_ms));
+            app.works.button = None;
+        }
         Action::LoopFeedback(id) => {
             let name = data::current(app).and_then(|p| p.loops.iter().find(|l| l.id == id)).map(|l| l.name.clone()).unwrap_or_default();
             form(app, forms::Form::loop_feedback(&id, &name));
@@ -1020,6 +1030,7 @@ pub fn open(app: &mut App, target: NavTarget) {
                 app.works.selected.clear();
                 app.works.work_source.clear();
                 app.works.expanded_need = None;
+                app.works.loop_result = None;
                 app.works.custom_view.clear();
                 app.works.sel_at.clear();
                 app.works.chosen.clear();
@@ -1267,6 +1278,7 @@ fn page_key(app: &mut App, key: &KeyEvent) -> bool {
         KeyCode::Char('s' | 'S') => run(app, Action::Split(app.works.factory.clone())),
         KeyCode::Char('h' | 'H') => app.works.native = !app.works.native,
         KeyCode::Char('c' | 'C') => run(app, Action::Chat(true)),
+        KeyCode::Left | KeyCode::Right if screen == Screen::Loops => loops::browse(app, key.code == KeyCode::Right),
         KeyCode::Esc if app.works.chat_side => run(app, Action::LeadPanel(false)),
         KeyCode::Esc if app.works.chat_open => run(app, Action::Chat(false)),
         KeyCode::Esc if !app.works.reading.is_empty() => app.works.reading.clear(),
