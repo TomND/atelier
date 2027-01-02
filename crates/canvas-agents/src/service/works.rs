@@ -37,6 +37,7 @@ const BOOK_OLD: Duration = Duration::from_secs(10);
 const END_WAIT: Duration = Duration::from_secs(5);
 /// The start of the events that are requests to a factory.
 const REQUESTS: &str = "works.";
+mod ledger;
 
 enum Job {
     /// From a window.
@@ -141,6 +142,63 @@ fn publish(shared: &Shared, host: &Host) -> bool {
     new.list.iter().filter_map(|view| view.keeper.as_ref()).any(|state| state.runs.values().any(|run| run.active()))
 }
 
+/// A list on the page is a presentation group. The CLI always answers one revision.
+fn command_needs(page: &FactoryPage) -> Vec<canvas_model::works::Ask> {
+    use canvas_model::works::{Ask, AskKind, NeedKind, NewAsk};
+    page.needs.iter().flat_map(|n| if n.lines.is_empty() { std::slice::from_ref(n) } else { &n.lines }).map(|n| {
+        let (kind, choices) = match n.kind {
+            NeedKind::Proposal => (AskKind::Decide, vec!["Accept".into(), "Decline".into()]),
+            NeedKind::Review => (AskKind::Decide, vec!["Good".into(), "Not right".into()]),
+            NeedKind::Approve => (AskKind::Approve, n.choices.clone()),
+            NeedKind::Do => (AskKind::Do, n.choices.clone()),
+            _ => (AskKind::Decide, n.choices.clone()),
+        };
+        Ask { id: n.id.clone(), rev: n.rev, by: n.by.clone(), new: NewAsk { kind, choices, title: n.title.clone(), reason: n.reason.clone(), no_answer: n.no_answer.clone(),
+            stakes: n.stakes.clone(), todo: n.todo.clone(), goal: n.goal.clone(), about: n.kind.word().into(), ..Default::default() }, ..Default::default() }
+    }).collect()
+}
+
+fn command_page(shared: &Shared, host: &Host, data: &serde_json::Value, canvas: &str, group: &str) -> Result<FactoryPage, String> {
+    let key = host.named(data, canvas, group)?;
+    let snapshot = factories(shared);
+    let view = snapshot.list.iter().find(|v| v.reg.key == key).ok_or("the factory is not available")?;
+    let canvas = &view.reg.canvas;
+    let book = todos::read_book(shared, canvas)?;
+    let now = now_ms();
+    let mut input = super::works_input::page_inputs(shared, canvas, Some(&book), now).0.into_iter().find(|p| p.key == key).ok_or("the factory is not available")?;
+    works_page::source_needs(std::slice::from_mut(&mut input), super::sources::questions(shared, canvas).as_deref());
+    if input.needs_unknown { return Err("The factory questions cannot all be read.".into()); }
+    input.lists.clear();
+    Ok(works_page::project_all_needs(&input, now))
+}
+
+fn board_answer(shared: &Shared, page: &FactoryPage, data: &serde_json::Value, by: &Actor, canvas: &str) -> Result<String, String> {
+    use canvas_model::works::{NeedKind, VerdictKind};
+    let id = data["id"].as_str().ok_or("missing id")?;
+    let need = page.need(id).ok_or("the need closed")?;
+    let rev = data["rev"].as_u64().ok_or("missing revision")?;
+    if !by.is_agent() || need.rev != rev || !factories(shared).list.iter().any(|v| v.reg.key == page.id && v.reg.canvas == canvas) { return Err("This decision needs a session on the same canvas and a current revision.".into()); }
+    let op = match (need.kind, data["choice"].as_u64()) {
+        (NeedKind::Proposal, Some(0)) => TodoOp::Accept { id: id.into(), status: None },
+        (NeedKind::Proposal, Some(1)) => TodoOp::Decline { id: id.into(), reason: None },
+        (NeedKind::Review, Some(i @ 0..=1)) => TodoOp::Verdict { id: id.into(), verdict: if i == 0 { VerdictKind::Good } else { VerdictKind::NotRight }, rev: Some(rev), comment: (i == 1).then(|| "Needs another look.".into()) },
+        _ => return Err("This is not a board decision.".into()),
+    };
+    let actor = by.for_owner();
+    let applied = todos::with_book(shared, canvas, |book| {
+        if !book.todo(id).is_some_and(|t| t.rev == rev && book.group_board_ids(&page.group).contains(&t.board)) { return Err("The todo changed. Read it again.".into()); }
+        let ctx = Ctx { via: canvas_model::todos::Via::Command { as_me: false }, ..Ctx::at(now_ms()) };
+        book.apply(op, &actor, &ctx)
+    })?;
+    lock(&shared.works.books).remove(canvas);
+    let book = todos::read_book(shared, canvas)?;
+    let routing = lock(&shared.routing).clone();
+    for event in applied.events {
+        let _ = shared.bus_tx.send(Event { canvas: canvas.into(), ..todos::bus_event(&book, &routing, &actor, &event, 0) });
+    }
+    Ok(applied.message)
+}
+
 fn handle(shared: &Shared, host: &mut Host, job: Job) {
     match job {
         Job::Op { client, request, op, canvas, looking_at } => {
@@ -163,7 +221,10 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
             let (via, by) = sender(&event.source, &name);
             let data = &event.data;
             let verb = if event.kind == ASK_REQUEST { data["op"].as_str().unwrap_or_default() } else { event.kind.trim_start_matches(REQUESTS) };
-            let reply = if event.kind == "works.request" && data["text"] == "@owner" {
+            let read = event.kind.starts_with(REQUESTS) && matches!(verb, "asks" | "outputs" | "overview" | "priorities" | "now");
+            let reply = if read {
+                ledger::read(shared, host, verb, data, &canvas, &group).unwrap_or_else(|message| Reply { ok:false, message, data:None })
+            } else if event.kind == "works.request" && data["text"] == "@owner" {
                 let views = factories(shared);
                 let turn = crate::works::chat::delegated(&views.list, &canvas, &event.source).and_then(|(reg, turn)| {
                     let message = views.list.iter().find(|v| v.reg.key == reg.key)?.facts.as_ref()?.asks.chat.last()?;
@@ -174,6 +235,13 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
                     request["request"] = lead_request(&mut request, key, turn, text).into();
                     host.request(verb, &request, &via, &by, &canvas, &group)
                 } else { Reply { ok: false, message: "Only an active factory lead can file the owner's words.".into(), data: None } }
+            } else if event.kind == ASK_REQUEST && data["connected"] == true && verb == "list" {
+                match command_page(shared, host, data, &canvas, &group) {
+                    Ok(page) => Reply { ok: true, message: page.id.clone(), data: Some(json!(command_needs(&page))) },
+                    Err(why) => Err(why).into(),
+                }
+            } else if event.kind == ASK_REQUEST && verb == "answer" && data["board_need"] == true {
+                command_page(shared, host, data, &canvas, &group).and_then(|page| board_answer(shared, &page, data, &by, &canvas)).into()
             } else if event.kind == ASK_REQUEST && verb == "answer" && data["id"].as_str().is_some_and(|id| id.starts_with("source:")) {
                 let answer = || {
                     if !by.is_agent() || !data["note"].as_str().unwrap_or_default().is_empty() { return Err("a source answer needs a session and takes no note".to_owned()); }
@@ -186,8 +254,10 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
             if reply.ok && event.kind == "works.connect" {
                 board(shared, &canvas, data["group"].as_str().unwrap_or_default());
             }
-            if by.is_agent() && !matches!(verb, "list" | "show" | "metrics" | "status") {
+            let reading_feedback = verb == "feedback" && data.get("post").is_none();
+            if !read && by.is_agent() && !reading_feedback && !matches!(verb, "list" | "show" | "metrics" | "status") {
                 let action = if verb == "answer" { format!("Answer {}", data["id"].as_str().unwrap_or_default()) }
+                    else if verb == "feedback" && reply.ok { format!("Feedback · {} · {}",data["post"]["do"].as_str().unwrap_or_default(),reply.message) }
                     else if verb == "decide" {
                         let mut op = data["decision"].clone();
                         if op.is_object() { op["factory"] = "".into(); }
@@ -735,6 +805,17 @@ fn brief(key: &str, name: &str, day: &str, text: String, now: u64, clean: &secre
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn factory_commands_list_individual_choices_including_board_work() {
+        use canvas_model::works::{NeedKind, NeedView};
+        let line = NeedView { id: "q1".into(), kind: NeedKind::Decide, rev: 4, choices: vec!["Red".into(), "Blue".into()], ..Default::default() };
+        let list = NeedView { id: "list".into(), lines: vec![line], ..Default::default() };
+        let proposal = NeedView { id: "PA-3".into(), todo: "PA-3".into(), kind: NeedKind::Proposal, rev: 7, ..Default::default() };
+        let rows = command_needs(&FactoryPage { needs: vec![list, proposal], ..Default::default() });
+        assert_eq!(rows.iter().map(|a| (a.id.as_str(), a.rev)).collect::<Vec<_>>(), [("q1", 4), ("PA-3", 7)]);
+        assert_eq!(rows[1].new.choices, ["Accept", "Decline"]);
+    }
 
     #[test]
     fn commands_resolve_a_group_before_connecting_its_board() {

@@ -102,8 +102,15 @@ impl Eyes {
 
     /// Steps of the person, ready to start.
     fn add(&self, titles: &[&str]) -> Result<()> {
+        let goal = "Paint the controls";
+        if self.id(goal).is_err() {
+            let op = json!({ "op": "add", "board": NAME, "title": goal, "status": "todo", "level": "goal" });
+            self.conn.tx.send(ClientMsg::Bus { json: json!({ "action": "todos", "op": op }).to_string() })?;
+            self.book("the accepted goal", |todos| todos.iter().any(|t| t["title"] == goal && t["status"] == "todo"))?;
+        }
+        let parent = self.id(goal)?;
         for title in titles {
-            let op = json!({ "op": "add", "board": NAME, "title": title, "status": "todo", "level": "step" });
+            let op = json!({ "op": "add", "board": NAME, "title": title, "status": "todo", "level": "step", "parent": parent, "lane": "show" });
             self.conn.tx.send(ClientMsg::Bus { json: json!({ "action": "todos", "op": op }).to_string() })?;
         }
         Ok(())
@@ -178,24 +185,6 @@ fn go<U: Ui>(ui: &mut U, name: &str, there: &str) -> Result<()> {
     }
 }
 
-/// Tells the factory something of this kind.
-fn tell<U: Ui>(ui: &mut U, kind: &str, text: &str) -> Result<()> {
-    ui.send(b"/")?;
-    std::thread::sleep(Duration::from_millis(300));
-    for _ in 0..5 {
-        if ui.text().contains(&format!("{kind} ▾")) {
-            break;
-        }
-        ui.send(b"\t")?;
-        std::thread::sleep(Duration::from_millis(300));
-    }
-    ensure!(ui.text().contains(&format!("{kind} ▾")), "no kind {kind:?}\n{}", ui.text());
-    ui.send(text.as_bytes())?;
-    ui.wait(text, SECS, |t| t.contains(text))?;
-    std::thread::sleep(Duration::from_millis(100));
-    ui.send(b"\r")
-}
-
 pub(super) fn control_steps<U: Ui>(instance: &Instance, work: &Path, env: &[(&str, &Path)], start: &impl Fn(&[String], &[(&str, &Path)]) -> Result<U>) -> Result<()> {
     step("the controls of a real factory: hold, move and release, budget, claim, live work, a question, many results, an approval, stop and disconnect; each one by what the service stores or sends");
     let home = instance.home.join("factory-controls");
@@ -249,8 +238,10 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, log: &Path, doc: &Doc, ui: Res
     at_once(&mut ui, "Pause new work")?;
     eyes.page("the pause", |page| (page.state == RunState::Paused).then_some(()))?;
     let titles = ["Alpha one", "Alpha two", "Alpha three", "Beta one", "Beta two"];
+    // The stand-in planner already has the plan for the fixture goal.
+    std::fs::write(log.join(format!("known-{factory}")), "PAI-001\n")?;
     eyes.add(&titles)?;
-    eyes.page("five steps that wait", |page| (page.queue.len() == 5).then_some(()))?;
+    eyes.page("five steps that wait", |page| (page.queue.len() == 5 && page.queue_counts.get("owner") == Some(&5)).then_some(()))?;
     let id = |eyes: &Eyes, title: &str| eyes.id(title);
     let (alpha, beta) = (id(&eyes, "Alpha one")?, id(&eyes, "Beta two")?);
 
@@ -333,8 +324,9 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, log: &Path, doc: &Doc, ui: Res
     ui.send(b"\r")?;
     ui.wait("the end of the message", SECS, |t| !t.contains("4 todos are accepted"))?;
 
-    // A question, and its answer.
-    tell(&mut ui, "Question", "How many brushes are there?")?;
+    // Older windows can still send these explicit operations. The current
+    // composer only talks to an agent (covered in first_factory_steps).
+    eyes.op(json!({"op":"tell", "factory":factory, "kind":"question", "text":"How many brushes are there?"}))?;
     eyes.page("the answer", |page| page.requests.iter().any(|one| one.question && one.answer.as_ref().is_some_and(|answer| answer.text.contains("Seven brushes"))).then_some(()))?;
     go(&mut ui, "Overview", "ANSWERS TO YOUR QUESTIONS")?;
     press(&mut ui, "How many brushes", |t| t.contains("The answer"))?;
@@ -342,7 +334,7 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, log: &Path, doc: &Doc, ui: Res
     ui.wait("the end of the answer", SECS, |t| !t.contains("The answer"))?;
 
     // "Do it now" makes the live time, and the person ends it.
-    tell(&mut ui, "Do it now", "Make the sky blue")?;
+    eyes.op(json!({"op":"tell", "factory":factory, "kind":"live", "text":"Make the sky blue"}))?;
     eyes.page("the live time", |page| (page.live_until_ms > now_ms()).then_some(()))?;
     go(&mut ui, "Health", "YOU WORK ALONG")?;
     at_once(&mut ui, "I am away: end this now")?;

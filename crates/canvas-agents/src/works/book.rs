@@ -121,6 +121,12 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, (boards, goals): (&BTreeSet<St
         lane: todo.lane,
         needs,
         owner,
+        owner_request: chain.iter().find(|t| t.level == Level::Request && t.status.open() && t.archived_ms.is_none() && boards.contains(&t.board)
+            && !t.reworded && (own(t) || wrote(t, chats.owners))).map(|t| t.id.clone()),
+        discovery: todo.level == Level::Step && !todo.by_command && todo.origin.is_none() && (
+            todo.created_by.session.as_deref().is_some_and(|id| id.starts_with("worker-") || id.strip_prefix('r').is_some_and(|n| n.parse::<u64>().is_ok()))
+            || todo.made.as_ref().is_some_and(|m| !matches!(m.by.as_str(), "planner" | "keeper") && !m.key.starts_with("list:"))
+            || todo.created_by.is_agent() && todo.relations.iter().any(|r| r.kind == RelKind::DiscoveredFrom)),
         by_message: owner && !in_window && !by_rule,
         wanted,
         outside: chain.iter().any(|todo| outside(todo)),
@@ -167,7 +173,7 @@ fn outside(todo: &Todo) -> bool {
 
 /// The person wrote it in a chat: the account is one of theirs, whatever name
 /// it shows. The service alone writes the account and the origin.
-fn wrote(todo: &Todo, owners: &Owners) -> bool {
+pub(super) fn wrote(todo: &Todo, owners: &Owners) -> bool {
     let (Some(origin), Some(by), false) = (&todo.origin, &todo.requested_by, todo.by_command) else { return false };
     let chat = by.source.to_lowercase();
     !by.account.is_empty() && origin.source == format!("chat:{chat}") && owners.get(&chat).is_some_and(|ids| ids.contains(&by.account))
@@ -294,6 +300,10 @@ pub fn add_steps(book: &mut TodoBook, group: &str, key: &str, steps: &[PlannedSt
             continue;
         }
         let parent = Some(step.parent.clone()).filter(|parent| !parent.is_empty());
+        // A loop's finding already has a scope when the owner accepted its goal.
+        // Keep unscoped proposals out of the active queue.
+        let scoped = parent.as_deref().and_then(|id| next.goal_of(id)).is_some_and(|g| g.status.open() && g.archived_ms.is_none() && next.group_board_ids(group).contains(&g.board));
+        let propose = propose && !scoped;
         let new = NewTodo {
             board: parent.as_deref().and_then(|id| next.todo(id)).map(|todo| todo.board.clone()).unwrap_or_default(),
             title: step.title.clone(),
@@ -494,6 +504,8 @@ mod tests {
         todo(&mut book, &from_ticket).origin = Some(Origin::default());
         let all = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
         assert_eq!((of(&all, &step).class, of(&all, &step).owner, of(&all, &step).goal.clone()), (ItemClass::Request, true, Some(goal.clone())));
+        assert_eq!(of(&all, &step).owner_request.as_deref(), Some(request.as_str()));
+        assert_eq!(of(&all, &of_goal).owner_request, None);
         assert!(of(&all, &step).by_agent && !of(&all, &step).wanted && !of(&all, &request).by_agent, "it has the order of its request, and is no wish of the owner");
         assert_eq!((of(&all, &of_goal).class, of(&all, &of_goal).owner, of(&all, &of_goal).goal_rank), (ItemClass::Goal, false, 0));
         assert_eq!((of(&all, &found).class, of(&all, &found).goal_rank), (ItemClass::Finding, u32::MAX));
@@ -705,6 +717,19 @@ mod tests {
         // Also when the keys are gone: the steps say who made them.
         book.applied.clear();
         assert_eq!(last_run(&book, "g1"), 7);
+    }
+
+    #[test]
+    fn findings_under_an_accepted_goal_go_to_planning_instead_of_proposals() {
+        let mut book = book();
+        let goal = add(&mut book, &Actor::human(), NewTodo { level: Some(Level::Goal), ..new("Better brushes") });
+        let found = PlannedStep { parent: goal.clone(), title: "Repair the brush preview".into(), ..Default::default() };
+        add_steps(&mut book, "g1", "r1:steps", &[found], true, "audit", NOW).unwrap();
+        let old = add(&mut book, &Actor::agent("r21", "Audit"), NewTodo { parent: Some(goal), ..new("Repair the toolbar") });
+        let open = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
+        assert_eq!(book.todos[1].status, Status::Todo);
+        assert!(of(&open, &book.todos[1].id).discovery);
+        assert!(of(&open, &old).discovery);
     }
 
     #[test]

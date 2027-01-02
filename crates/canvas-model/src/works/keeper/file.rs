@@ -445,6 +445,14 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
     more.never_stop = r.texts(top, "never_stop");
     more.env = env(r, top);
     owners(r, top, &mut more);
+    for (line, right) in r.texts_at(top, "may") {
+        let tool = right.strip_prefix("run-").is_some_and(|s| !s.is_empty() && s.len() <= 48 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
+        if !tool && !matches!(right.as_str(), "push-branches" | "open-prs" | "merge-prs" | "post-devlog") {
+            r.error(line, "`may` takes push-branches, open-prs, merge-prs, run-TOOL or post-devlog");
+        } else if !more.rights.contains(&right) {
+            more.rights.push(right);
+        }
+    }
 
     let first_agent = agents(r, top, &mut base, &mut more);
     if let Some((line, name)) = r.text_at(top, "chat") {
@@ -1438,6 +1446,13 @@ pub(crate) mod tests {
         assert_eq!(owners("owners: { Team-Chat: [81726354, \"0042\"], other: [] }\n"), Some([("team-chat".to_owned(), vec!["81726354".to_owned(), "0042".to_owned()])].into()));
         for bad in ["owners: { chat: 81726354 }", "owners: { chat: [\"Ana Silva\"] }", "owners: { chat: [\"*\"] }", "owners: { chat: [\"\"] }", "owners: { chat: [\"\u{430}na\"] }", "owners: [ana]"] {
             assert_eq!(wrong(&format!("{bad}\n")), [3], "{bad}");
+        }
+    }
+
+    #[test]
+    fn factory_rights_have_specific_names() {
+        for bad in ["*", "approve", "publish", "push-main", "run-", "post-anything"] {
+            assert!(parse(&format!("{AGENT}may: [\"{bad}\"]\n")).file.is_none(), "{bad}");
         }
     }
 

@@ -104,12 +104,12 @@ pub fn source(op: &SourceOp) -> Right {
 /// The inbox also recognizes `import` to explain why it is refused.
 pub fn command(route: &str, verb: &str) -> Right {
     match (route, verb) {
-        ("works", "status" | "metrics" | "inspect") | ("ask", "new" | "list" | "show" | "withdraw")
+        ("works", "status" | "metrics" | "inspect" | "asks" | "outputs" | "overview" | "priorities" | "now") | ("ask", "new" | "list" | "show" | "withdraw")
         | ("prs", "track" | "check" | "dispatch") | ("reviews", "handoff") => Command,
         ("works", "request" | "standing") => Proposal,
         ("works", "pause" | "hold" | "stop") => Reduce,
         ("works", "resume") => ChatControl,
-        ("works", "approve" | "connect" | "import" | "end-emergency" | "pin" | "unpin" | "loop-up" | "loop-down" | "loop-keep" | "decide") | ("ask", "answer") => Person,
+        ("works", "approve" | "connect" | "import" | "end-emergency" | "pin" | "unpin" | "loop-up" | "loop-down" | "loop-keep" | "decide" | "feedback") | ("ask", "answer") => Person,
         ("works", "export") => Export,
         ("prs", "untrack" | "dismiss" | "retry" | "reassign") | ("reviews", "done" | "dismiss") => Session,
         ("reviews", "approve" | "dismiss-message") => Person,

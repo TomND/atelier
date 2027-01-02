@@ -117,6 +117,14 @@ impl<'a> Core<'a> {
     pub fn end_run(&mut self, id: &str, outcome: Outcome, report: Option<&Report>, flags: &[String]) {
         let now = self.now;
         let Some(run) = self.s.runs.get_mut(id) else { return };
+        let diagnostic = match &outcome {
+            Outcome::Failed(why) | Outcome::Crashed(why) => Some(why.as_str()),
+            Outcome::Good => report.filter(|r| r.result == Word::Failed).map(|r| r.line.as_str()),
+            _ => None,
+        };
+        let outcome = if diagnostic.is_some_and(|line| super::budget::fault(&run.program, line, self.c) == Some(Fault::Offline)) {
+            Outcome::Fault(Fault::Offline)
+        } else { outcome };
         // A run that was finished before the stop reached it is finished.
         let outcome = match run.kill {
             Some(why) if outcome != Outcome::Good || report.is_none() => match why {
@@ -236,7 +244,7 @@ impl<'a> Core<'a> {
         match outcome {
             // A run from before the limit says what is known. When the program
             // is to be tried again, only the run that tries it decides.
-            Outcome::Fault(Fault::Limit { .. }) if !probe && budget.hold.as_ref().is_some_and(|h| h.until_ms.is_none_or(|until| until <= clock.wall_ms)) => {}
+            Outcome::Fault(Fault::Limit { .. } | Fault::Offline) if !probe && budget.hold.as_ref().is_some_and(|h| h.until_ms.is_none_or(|until| until <= clock.wall_ms)) => {}
             Outcome::Fault(fault) => budget.hit(fault, clock),
             Outcome::Interrupted if probe && (never_came(run) || (run.kill.is_none() && !self.repair)) => {
                 budget.hold = None;
@@ -308,6 +316,7 @@ impl<'a> Core<'a> {
             rec.yes_free = rec.yes_free.saturating_add(1);
         }
         match outcome {
+            Outcome::Fault(Fault::Offline) => rec.last = Some(Again::Interrupted(format!("{limit_name} is offline; retry after the connection recovers"))),
             Outcome::Fault(Fault::Login) => rec.last = Some(Again::Interrupted(format!("{limit_name} is not signed in"))),
             Outcome::Fault(Fault::Limit { .. }) => {
                 // Others work with the same program: then the step is the reason.
@@ -384,6 +393,9 @@ impl<'a> Core<'a> {
         rec.tries = rec.tries.saturating_add(1).min(limit);
         (rec.partial, rec.partial_all) = (0, 0);
         self.s.failures.push(Failure { active_ms: self.now, item: item.to_owned(), text: why.words() });
+        if rec.tries == 1 { rec.errors.clear(); }
+        rec.errors.push(super::cut(&why.words(), 120));
+        if rec.errors.len() > 3 { rec.errors.remove(0); }
         rec.last = Some(why);
         if rec.tries < limit {
             return;
@@ -394,7 +406,14 @@ impl<'a> Core<'a> {
             planner::add(&mut self.s.planner, PlanWhy::Again(item.to_owned()));
             return;
         }
-        let (tries, replanned, last) = (rec.tries, rec.replanned, rec.last.as_ref().map(Again::words).unwrap_or_default());
+        let (tries, replanned) = (rec.tries, rec.replanned);
+        let summary = if !planner { "No planner is configured to diagnose this step.".to_owned() }
+            else if rec.diagnosis.is_empty() { "The new plan did not fix the failure.".to_owned() }
+            else { format!("The new plan failed. Planner: {}", rec.diagnosis) };
+        let mut last = summary;
+        for (index, error) in rec.errors.iter().enumerate() {
+            last.push_str(&format!("\n{}. {error}", index + 1));
+        }
         let title = self.item(item).map(|i| super::cut(&i.title, 80)).unwrap_or_default();
         let new = NewAsk { kind: AskKind::Decide, title: format!("{title} failed {tries} times{}", if replanned { ", also after a new plan" } else { "" }), reason: last, choices: vec!["Put aside".into(), "Try again".into(), "Cancel it".into()], recommended: Some(1), no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
         self.ask_item(AskWhy::Failed, item, new);
@@ -521,7 +540,15 @@ impl<'a> Core<'a> {
         let Some(rec) = self.s.items.get_mut(item) else { return };
         // A person's yes was for what was known then: `yes` holds what that was.
         let before = rec.hint.proof;
-        rec.hint = join(&rec.hint, &report.hint);
+        let mut result = report.hint.clone();
+        // A past publication reported as evidence is not a request to publish
+        // in the next stage. Keep every declared action and pre-existing limit.
+        if result.publishes && result.action.is_none() && !report.proof.is_empty()
+            && facts.items.iter().find(|i| i.id == item).is_some_and(|i| super::decide::local_goal(facts, i, rec))
+        {
+            result.publishes = false;
+        }
+        rec.hint = join(&rec.hint, &result);
         if report.hint.visible.is_none() && !words_only {
             // An earlier "no user sees it" was not about this work.
             rec.hint.visible = rec.hint.visible.filter(|sees| *sees);
@@ -755,6 +782,15 @@ impl<'a> Core<'a> {
         if happened {
             lane = if sees && !open_request { Lane::Show } else { Lane::Do };
         }
+        // A completed merge is evidence, not another permission to publish.
+        // The checker has already had its turn. Only visible results go to review.
+        let maintenance = todo.made_by.starts_with(super::live::CLEAN_UP) || matches!(todo.kind.as_str(), "turbo" | "pace" | "cleanup" | "clean-up");
+        if (maintenance || (checker.is_some() || all.publishes) && all.proof && all.undo.is_some() && super::decide::local_goal(facts, todo, rec))
+            && stakes(&[&all], &rec.seen, approval).iter().all(|s| *s == crate::works::Stake::Publish)
+        {
+            let visible = for_round || all.visible == Some(true) || todo.lane == Some(Lane::Show) || todo.class == super::queue::ItemClass::RoundNote;
+            lane = if visible && !maintenance && !open_request { Lane::Show } else { Lane::Do };
+        }
         let in_round = |lane: Lane, said: &str| if for_round && lane == Lane::Show { format!("{NEW_PART}{said}") } else { said.to_owned() };
         let (said, proofs, yes_ends) = (super::cut(&rec.said, 300), rec.proofs.clone(), rec.yes.is_some() && rec.yes_ends);
         let (kind, limits) = (rec.hint.kind.clone(), !stakes(&[&all], &rec.seen, approval).is_empty());
@@ -849,7 +885,7 @@ impl<'a> Core<'a> {
     }
 
     /// The Keeper closes a step itself.
-    fn close(&mut self, item: &WorkItem, said: String, suffix: &str) -> String {
+    pub(super) fn close(&mut self, item: &WorkItem, said: String, suffix: &str) -> String {
         let key = format!("done:{}:{}{suffix}", item.id, self.s.seq);
         let rec = self.s.items.get(&item.id);
         let mut proof: Vec<Proof> = rec.map(|rec| rec.proofs.iter().rev().take(20).cloned().collect()).unwrap_or_default();
@@ -945,6 +981,17 @@ impl<'a> Core<'a> {
         let less = self.without_fast(report);
         let taken_fast = less.is_some() && !accept_plan(report, &facts.items, &facts.file).0.is_empty();
         let report = less.as_ref().unwrap_or(report);
+        // An order ranks existing findings only. It cannot create steps, clear
+        // holds, change permissions, or override an owner's manual placement.
+        let order = report.free.get("order").and_then(|v| v.as_array());
+        for item in facts.items.iter().filter(|i| i.discovery && run.whys.contains(&PlanWhy::Again(i.goal.clone().unwrap_or_else(|| i.id.clone())))) {
+            let Some(rec) = self.s.items.get_mut(&item.id).filter(|r| r.planning && r.planned.is_none()) else { continue };
+            rec.planned = Some(item.text_hash.clone());
+            rec.planning = false;
+            if let Some(index) = order.and_then(|ids| ids.iter().position(|id| id.as_str() == Some(&item.id))) {
+                rec.settings.priority = i8::MAX.saturating_sub(index.min(126) as i8);
+            }
+        }
         self.bring_back(&format!("{id}:steps"), report);
         let (steps, said) = accept_plan(report, &facts.items, &facts.file);
         self.s.planner.failed = 0;
@@ -997,7 +1044,11 @@ impl<'a> Core<'a> {
                 continue;
             }
             match why {
-                PlanWhy::Again(_) | PlanWhy::Blocked(_) | PlanWhy::BadNeed(_) => rec.planning = false,
+                PlanWhy::Again(_) => {
+                    rec.planning = false;
+                    rec.diagnosis = super::cut(&report.line, 150);
+                }
+                PlanWhy::Blocked(_) | PlanWhy::BadNeed(_) => rec.planning = false,
                 PlanWhy::Request(_) => {
                     let quiet = mine || item.open_steps > 0 || rec.finished.is_some() || item.in_review;
                     // The book knows it too, when the state was lost.

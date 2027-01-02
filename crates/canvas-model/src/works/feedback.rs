@@ -1,7 +1,7 @@
 //! Item references are scoped to one factory. A report id names one edition.
 
 words! {
-    pub enum Kind { Report, Brief, Need, Step, Run, Transcript, Loop, Round, }
+    pub enum Kind { Report, Brief, Need, Step, Run, Transcript, Loop, Round, Request, Goal, }
     pub enum Reaction { Useful, NotUseful, Comment, }
     pub enum State { New, Seen, Acted, }
 }
@@ -26,6 +26,8 @@ data! {
         pub attachment: String,
     }
     pub struct Entry {
+        /// Session that recorded the owner's words or wrote the reply.
+        pub session: String,
         pub lead: bool,
         pub at_ms: u64,
         pub note: Note,
@@ -37,6 +39,9 @@ data! {
         pub passage: Option<Passage>,
         pub state: State,
         pub notes: Vec<Entry>,
+        pub closed: bool,
+        pub changed_ms: u64,
+        pub proof: String,
     }
 }
 

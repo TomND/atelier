@@ -15,6 +15,9 @@ use crate::view::{HtmlOrigin, HtmlPane, HtmlSource};
 use crate::works::{Screen, data, health, loops, main_rows, overview, pages, tell};
 
 const URL: &str = "https://factory.canvas.invalid/";
+mod inputs;
+mod reading;
+pub(in crate::works) use reading::load_reading_report;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Frame {
@@ -29,6 +32,7 @@ pub(in crate::works) struct Dashboard {
     token: String,
     frame: Frame,
     html: Arc<String>,
+    inputs: Option<inputs::Stamp>,
 }
 
 fn escape(s: &str) -> String {
@@ -54,6 +58,10 @@ pub fn dashboard_pane(app: &mut App) -> Option<HtmlPane> {
     }
     let mut rect = app.layout.canvas;
     if crate::works::lead::panel(app).is_none() { rect.height -= tell::height(app, rect); }
+    let inputs = inputs::stamp(app);
+    if inputs.is_some() && let Some(d) = &app.works.dashboard && inputs == d.inputs {
+        return Some(HtmlPane { rect, id: format!("dashboard/{}", d.token), origin: HtmlOrigin::Dashboard, source: HtmlSource::Document(d.html.clone()) });
+    }
     let mut token = app.works.dashboard.as_ref().map(|d| d.token.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let mut frame = render(app, Some(&token));
     if app.works.dashboard.as_ref().is_none_or(|d| d.frame != frame) {
@@ -68,7 +76,9 @@ pub fn dashboard_pane(app: &mut App) -> Option<HtmlPane> {
             app.works.dashboard = None;
             return None;
         }
-        app.works.dashboard = Some(Dashboard { token, frame, html });
+        app.works.dashboard = Some(Dashboard { token, frame, html, inputs });
+    } else if let Some(d) = &mut app.works.dashboard {
+        d.inputs = inputs;
     }
     let d = app.works.dashboard.as_ref()?;
     Some(HtmlPane { rect, id: format!("dashboard/{}", d.token), origin: HtmlOrigin::Dashboard, source: HtmlSource::Document(d.html.clone()) })
@@ -81,8 +91,14 @@ pub fn dashboard_link(app: &mut App, url: &str) {
     let Some(d) = app.works.dashboard.as_ref() else { return };
     let Some((token, index)) = url.strip_prefix(URL).and_then(|s| s.split_once('/')) else { return };
     if token != d.token || render(app, Some(token)) != d.frame { return; }
+    let (index, range) = index.split_once("?range=").map_or((index,None),|(i,r)|(i,Some(r)));
     let (index, quote) = index.split_once("?quote=").map_or((index, None), |(i, q)| (i, Some(q)));
-    let Some(action) = index.parse::<usize>().ok().and_then(|i| d.frame.actions.get(i)).cloned() else { return };
+    let Some(mut action) = index.parse::<usize>().ok().and_then(|i| d.frame.actions.get(i)).cloned() else { return };
+    if let Some(range) = range {
+        let Action::Discuss { context:prefix, .. } = &mut action else { return };
+        let Some(context) = reading::passage(app,range) else { return };
+        prefix.push_str(&context);
+    }
     if quote.is_some() && action != Action::AskLead { return; }
     app.works.dashboard = None;
     app.works.button = None;
@@ -121,6 +137,13 @@ fn render(app: &App, token: Option<&str>) -> Frame {
     let class = if legacy && app.works.chat_side { "with-lead" } else if legacy { "chat" } else if calm { "brief" } else if screen == Screen::Overview { "working" } else { "detail" };
     let frame = Frame { factory: page.map(|p| p.id.clone()).unwrap_or_default(), screen, body: format!("<main class='{class}' data-screen='{}' data-frame='{}'>", screen.key(), token.unwrap_or_default()), actions: Vec::new() };
     let mut w = Writer { app, page, token, frame };
+    let reading = page.filter(|_|token.is_some() && !app.works.reading.is_empty() && (!app.works.chat_open || app.works.chat_side) && data::condition(app) == data::Condition::Shown);
+    if reading.is_some() {
+        w.frame.body.push_str("<div id='reading'></div>");
+    } else if token.is_some() && page.is_some() && data::condition(app) == data::Condition::Shown {
+        let activity = w.link(&Action::Reading("activity".into()));
+        let _ = write!(w.frame.body, "<a class='btn'{activity}>Activity →</a>");
+    }
     if let Some(p) = page.filter(|p| p.layout.version == 1 && !p.layout.accent.is_empty()) {
         let css = format!(":root {{ --accent: {}; }}", p.layout.accent);
         if let Ok(color) = canvas_model::works::layout::accent(&css) {
@@ -128,7 +151,7 @@ fn render(app: &App, token: Option<&str>) -> Frame {
         }
     }
     if token.is_none() { w.frame.body.push_str("<small>Preview: no live data</small>"); }
-    if let Some(page) = page && screen != Screen::Overview {
+    if let Some(page) = page && screen != Screen::Overview && reading.is_none() {
         let href = w.link(&overview::show(Screen::Overview, ""));
         let title = if screen == Screen::Outbox { "Reports".into() } else { screen.name(page) };
         let _ = write!(w.frame.body, "<nav><a{href}>← {}</a> / {}</nav>", escape(&clean(&page.name)), escape(&clean(&title)));
@@ -153,6 +176,15 @@ fn render(app: &App, token: Option<&str>) -> Frame {
             w.frame.body.push_str("</main>");
             return w.frame;
         }
+    }
+    if let Some(page) = reading {
+        w.reading(page, &app.works.reading);
+        return w.frame;
+    }
+    if calm && token.is_some() && let Some(page) = page.filter(|p| p.source != canvas_model::works::PageSource::Group) {
+        inputs::write(&mut w, page);
+        w.frame.body.push_str("</main>");
+        return w.frame;
     }
     let rows = main_rows(app, if calm { 120 } else { 216 });
     let mut y = 0;
@@ -326,6 +358,7 @@ impl Writer<'_> {
             _ => false,
         })));
         let class = if y == 0 { "top" } else if heading { "label" }
+            else if self.frame.screen == Screen::Needs && spans.iter().any(|s| s.text.starts_with("Why you:") || s.text.starts_with("If you do nothing:")) { "row context" }
             else if current { "item chosen" }
             else if place.is_some() { "item" }
             else if y == 2 && self.frame.screen == Screen::Overview && !self.app.works.working && !self.app.works.chat_open { "headline" }
@@ -356,7 +389,10 @@ impl Writer<'_> {
                 }
             }
             let button = target.is_some_and(|t| t.button || matches!(t.action, Action::View { .. }));
-            let href = target.map(|t| self.link(&t.action)).unwrap_or_default();
+            let href = target.map(|t| match &t.action {
+                Action::OpenReport(id) => self.link(&Action::Reading(format!("report:{id}"))),
+                a => self.link(a),
+            }).unwrap_or_default();
             if button && !group {
                 self.frame.body.push_str("<span class='actions'>");
                 group = true;
@@ -390,6 +426,10 @@ impl Writer<'_> {
             && page.rounds.iter().flat_map(|round| &round.notes).any(|n| n.id == p.id && n.state == canvas_model::works::NoteState::Ready && n.try_it.trim().is_empty())
         {
             self.frame.body.push_str("<span class='attention'>? No test instructions yet.</span>");
+        }
+        if let Some(p) = place && let Some(page) = self.page && let Some(key) = reading::key_for(page, &p.id) {
+            let href = self.link(&Action::Reading(key));
+            let _ = write!(self.frame.body, "<a{href}>Details →</a>");
         }
         let _ = write!(self.frame.body, "</{tag}>");
         if let (Some(id), Some(page)) = (place.and_then(|p| p.id.strip_prefix("request:")), self.page)
@@ -539,6 +579,26 @@ mod tests {
                 assert!(frame.body.contains("Check is full") && !frame.body.contains("Release these"));
             }
         }
+    }
+
+    #[test]
+    fn overview_context_is_a_draft_and_large_imports_fit_the_frame() {
+        use canvas_model::todos::{Board, Todo, TodoBook, Migration};
+        let mut page = demo::paint_app();
+        page.chat.agent = "writer".into();
+        let (mut app, sent) = shown(vec![page]);
+        let todos = (1..=2450).map(|i| Todo { id:format!("B-{i}"), board:"b".into(), title:format!("Imported item {i} </template><script>"), created_ms:i, ..Default::default() }).collect();
+        app.bus.todos = Some(TodoBook { boards:vec![Board { id:"b".into(), canvas_groups:vec!["g-paint".into()], ..Default::default() }], todos, migration:Some(Migration { ms:3000, ..Default::default() }), ..Default::default() });
+        app.render_mode = crate::view::RenderMode::Gpu;
+        screen(&mut app, 120, 40);
+        dashboard_pane(&mut app).unwrap();
+        let d = app.works.dashboard.as_ref().unwrap();
+        assert!(d.html.contains("<template data-overview>") && !d.html.contains("<script>"));
+        let i = d.frame.actions.iter().position(|a| matches!(a, Action::PointAt(text) if text.contains("B-2450"))).unwrap();
+        let url = format!("{URL}{}/{i}",d.token);
+        dashboard_link(&mut app,&url);
+        assert!(app.works.chat_side && app.works.tell.input.text.contains("B-2450"));
+        assert!(crate::works::tests::ops(&sent).is_empty());
     }
 
     #[test]

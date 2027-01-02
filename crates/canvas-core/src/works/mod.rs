@@ -127,6 +127,8 @@ pub struct State {
     pub screen: Screen,
     /// What the queue shows.
     pub(crate) queue: queue::Filter,
+    work_source: String,
+    expanded_need: Option<(String, u64)>,
     /// Which finished work shows.
     pub(crate) finished: queue::Filter,
     /// The group of what no user sees is open.
@@ -188,6 +190,10 @@ pub struct State {
     pub(crate) sel_at: HashMap<Screen, usize>,
     pub(crate) drawn: rows::Drawn,
     dashboard: Option<rows::dashboard::Dashboard>,
+    reading: String,
+    reading_report: Option<Result<std::sync::Arc<crate::reports_model::Content>, String>>,
+    visits: HashMap<String, u64>,
+    previous_visit: Option<u64>,
     /// Keyboard navigation uses the native grid and its exact scroll positions.
     native: bool,
     /// The pages of tiles, by factory and tile.
@@ -238,6 +244,8 @@ impl State {
 /// The page's commands (`dialogs::Action::Works`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    Reading(String),
+    Discuss { context: String, new: bool },
     /// Views a screen of a factory (empty: the one shown), at a line. A jump
     /// (back returns).
     Show { factory: String, screen: Screen, item: String },
@@ -258,6 +266,7 @@ pub enum Action {
     Thread(String),
     NewThread(bool),
     LeadInput(String),
+    PointAt(String),
     /// Views a place that a line leads to.
     Link(PageTarget),
     /// The box of a run on the canvas, else what is known of it.
@@ -284,6 +293,8 @@ pub enum Action {
     View { working: bool },
     /// The next thing that needs the person, over all factories.
     NextNeed,
+    WorkSource(String),
+    NeedMore(String, u64),
     /// The keyboard to "tell the factory" (`None`: the kind as it is).
     TellStart(Option<TellKind>),
     /// Another kind (`None`: the next one).
@@ -448,6 +459,35 @@ pub fn run(app: &mut App, action: Action) {
     }
     let factory = data::current(app).map(|f| f.id.clone()).unwrap_or_default();
     match action {
+        Action::Reading(item) => {
+            app.works.tell.active = false;
+            if app.works.tell.input.text.is_empty() { app.works.pinned_context.remove(&tell::topic(app)); }
+            if let Some(id) = item.strip_prefix("report:") {
+                rows::dashboard::load_reading_report(app, id);
+            }
+            if item == "activity" && app.works.reading != item {
+                let now = data::now(app);
+                app.works.previous_visit = app.works.visits.insert(factory, now);
+            }
+            app.works.reading = item;
+        }
+        Action::Discuss { context, new } => {
+            if lead::id(app).is_none() {
+                run(app,Action::LeadPanel(true));
+                return run(app,Action::LeadInput(context));
+            }
+            if new {
+                if let Some(why) = data::current(app).and_then(|page|data::off(app,page)) { return app.notify(why,true); }
+                return threads::new_with_context(app,false,context);
+            }
+            run(app,Action::AskLead);
+            let key = tell::topic(app);
+            if app.works.delivery.contains_key(&key) || !app.works.tell.input.text.is_empty() {
+                return app.notify("Finish this draft or open a new thread. Its context is unchanged.",false);
+            }
+            app.works.no_context.remove(&key);
+            app.works.pinned_context.insert(key,context);
+        }
         Action::Show { factory: other, screen, item } => {
             let factory = if other.is_empty() { factory } else { other };
             app.navigate(Space::Works, NavTarget::Works { factory, screen, item });
@@ -551,6 +591,10 @@ pub fn run(app: &mut App, action: Action) {
             lead::focus(app);
             app.works.button = None;
         }
+        Action::PointAt(prefix) => {
+            run(app, Action::AskLead);
+            run(app, Action::LeadInput(prefix));
+        }
         Action::LeadInput(prefix) => {
             tell::destination(app, TellKind::Chat);
             if app.works.tell.input.text.is_empty() {
@@ -580,17 +624,31 @@ pub fn run(app: &mut App, action: Action) {
             if open { app.set_focus(Focus::Canvas); }
         }
         Action::NextNeed => needs::next(app),
-        Action::TellStart(kind) => {
+        Action::NeedMore(id, rev) => {
+            let key = (id, rev);
+            app.works.expanded_need = (app.works.expanded_need.as_ref() != Some(&key)).then_some(key);
+            app.works.button = None;
+        }
+        Action::WorkSource(source) => {
+            app.works.work_source = source;
+            app.works.target = None;
+            app.works.button = None;
+            for screen in [Screen::Needs, Screen::Queue, Screen::Goals] {
+                app.works.chosen.remove(&screen);
+                app.works.selected.remove(&screen);
+                app.works.scroll.remove(&screen);
+            }
+        }
+        Action::TellStart(_) | Action::TellKind(_) if !app.works.reading.is_empty() && lead::id(app).is_none() => run(app, Action::LeadPanel(true)),
+        Action::TellStart(_) => {
             if data::current(app).is_none() {
                 return app.notify("Choose a factory first.", false);
             }
             app.set_focus(Focus::Canvas);
             app.works.tell.active = true;
-            if lead::id(app).is_some() { tell::destination(app, TellKind::Chat); }
-            else if let Some(kind) = kind { tell::destination(app, kind); }
+            tell::destination(app, TellKind::Chat);
         }
-        Action::TellKind(Some(kind)) => tell::destination(app, if lead::id(app).is_some() { TellKind::Chat } else { kind }),
-        Action::TellKind(None) => tell::turn(app, 1),
+        Action::TellKind(_) => tell::destination(app, TellKind::Chat),
         Action::TellSend => tell::submit(app),
         Action::Answer { need, rev, choice, sure } => needs::give(app, &need, rev, choice, sure),
         Action::AnswerLines { list, lines, choice, sure } => needs::give_lines(app, &list, lines, choice, sure),
@@ -879,6 +937,7 @@ pub fn click(app: &mut App, hit: Hit, mouse: MouseEvent) {
 pub fn open(app: &mut App, target: NavTarget) {
     match target {
         NavTarget::Works { factory, screen, item } => {
+            app.works.reading.clear();
             if !factory.is_empty() && app.works.page.is_some() && app.works.factory(&factory).is_none() {
                 return app.notify("That factory is not on this canvas any more.", false);
             }
@@ -890,6 +949,8 @@ pub fn open(app: &mut App, target: NavTarget) {
                 // Lines and scrolling of another factory mean nothing here,
                 // and what was typed for it stays with it.
                 app.works.selected.clear();
+                app.works.work_source.clear();
+                app.works.expanded_need = None;
                 app.works.custom_view.clear();
                 app.works.sel_at.clear();
                 app.works.chosen.clear();
@@ -899,6 +960,7 @@ pub fn open(app: &mut App, target: NavTarget) {
                 app.works.quiet_open = false;
                 tell::switch_factory(app, factory);
             }
+            if !item.is_empty() && screen != app.works.screen { app.works.work_source.clear(); }
             app.works.screen = screen;
             app.works.native = false;
             app.works.button = None;
@@ -980,6 +1042,28 @@ fn main_rows(app: &App, width: u16) -> rows::Rows {
         Screen::Outbox => (outbox::head(app, page, width), outbox::rows(app, page, width)),
         Screen::Health => (health::head(app, page, width), health::rows(app, page, width)),
     };
+    if !page.work_sources.is_empty() && matches!(app.works.screen, Screen::Needs | Screen::Goals | Screen::Queue) {
+        let ids: Vec<&str> = match app.works.screen {
+            Screen::Goals => page.goals.iter().map(|g| g.id.as_str()).collect(),
+            Screen::Needs => page.needs.iter().map(|n| n.id.as_str()).collect(),
+            _ => page.queue.iter().map(String::as_str).collect(),
+        };
+        let buttons = [("", "All"), ("owner", "Owner"), ("factory", "Factory"), ("imported", "Imported")].into_iter().map(|(key, name)| {
+            let counts = match app.works.screen {
+                Screen::Queue => Some(&page.queue_counts),
+                Screen::Needs => Some(&page.need_counts),
+                _ => None,
+            };
+            let count = match counts.filter(|c| !c.is_empty()) {
+                Some(c) if key.is_empty() => c.values().sum::<u32>() as usize,
+                Some(c) => c.get(key).copied().unwrap_or_default() as usize,
+                None => ids.iter().filter(|id| key.is_empty() || page.work_sources.get(**id).is_some_and(|s| s == key)).count(),
+            };
+            let mark = if app.works.work_source == key { "• " } else { "" };
+            rows::Button::new(&format!("{mark}{name} {count}"), Action::WorkSource(key.into()))
+        }).collect();
+        head.buttons(buttons);
+    }
     let off = data::off(app, page);
     if page.chat.terminal {
         head.buttons(vec![rows::Button::new("Ask about this →", Action::AskLead), rows::Button::new("Threads", Action::Threads), rows::Button::new("+ New thread", Action::NewThread(false))]);
@@ -1105,6 +1189,7 @@ fn page_key(app: &mut App, key: &KeyEvent) -> bool {
         KeyCode::Char('c' | 'C') => run(app, Action::Chat(true)),
         KeyCode::Esc if app.works.chat_side => run(app, Action::LeadPanel(false)),
         KeyCode::Esc if app.works.chat_open => run(app, Action::Chat(false)),
+        KeyCode::Esc if !app.works.reading.is_empty() => app.works.reading.clear(),
         KeyCode::Up => step(app, -1),
         KeyCode::Down => step(app, 1),
         KeyCode::PageUp => scroll_by(app, -page),

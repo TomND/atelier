@@ -158,6 +158,12 @@ fn current(factory: &Path, last: &LastLook, now_ms: u64, state: Option<&KeeperSt
             return Err(why);
         }
         let asks = asks.get()?;
+        if let Some((key, _)) = last.yes.as_ref().and_then(|yes| yes.rsplit_once('@'))
+            && let Some(right) = asks.keepers(key).and_then(|a| a.new.start_rule.strip_prefix("may: "))
+            && !approval.file.more.rights.iter().any(|r| r == right)
+        {
+            return Err("the factory no longer has this right".into());
+        }
         if last.yes.as_ref().is_some_and(|yes| !asks.permits_start(&last.todo, yes)) || state.is_some_and(|s| asks.changed_since(&last.todo, &s.heard)) {
             return Err("the yes was taken back".into());
         }
@@ -198,6 +204,16 @@ mod tests {
             rev
         }).unwrap().unwrap();
         LastLook { todo: "PNT-001".into(), yes: Some(format!("{key}@{rev}")), ..LastLook::default() }
+    }
+
+    #[test]
+    fn the_last_look_checks_that_the_factory_still_has_the_right() {
+        let temp = Temp::new("last-right");
+        let last = start_answer(&temp, 1);
+        Store::<Asks>::open(temp.join("asks.json")).0.change(None, |asks| asks.list[0].new.start_rule = "may: post-devlog".into()).unwrap();
+        assert!(stands(&temp, &last, 3).is_err());
+        trust(&temp).0.change(None, |a| a.as_mut().unwrap().file.more.rights.push("post-devlog".into())).unwrap();
+        stands(&temp, &last, 3).unwrap();
     }
 
     #[test]

@@ -71,6 +71,10 @@ data! {
         pub needs: Vec<(String, NeedState)>,
         /// It is a person's own, or a step of a person's request.
         pub owner: bool,
+        /// Accepted request in this factory, identified by the service, not a hint.
+        pub owner_request: Option<String>,
+        /// The creator was a worker of this factory.
+        pub discovery: bool,
         /// The person wrote it in a chat (or it is a step of such a request).
         /// It has their order and place, and is no yes to anything. Not for a
         /// message that the approved file accepts at once: that is the
@@ -189,6 +193,9 @@ data! {
         pub long_told_ms: Option<u64>,
         /// The one new plan after its tries was made.
         pub replanned: bool,
+        /// Last three errors for diagnosis, independent of the storm time window.
+        pub errors: Vec<String>,
+        pub diagnosis: String,
         /// The text (its hash) that the Planner planned.
         pub planned: Option<String>,
         /// Requests: it had steps, so without open ones it is finished.
@@ -677,6 +684,13 @@ pub fn waits(item: &WorkItem, rec: &ItemRec, file: &EngineFile, view: &QueueView
     if rec.look.is_some() {
         return Waits::Paused("its last run changed nothing: it looks at the pull request again first".into());
     }
+    // The service can only request the first forge reading after this item
+    // appears in saved state. Do not race it by starting the imported work.
+    if !item.pulls.is_empty() && item.text.contains("<!-- old task:") && item.forge == super::lanes::PullIs::Unknown
+        && rec.maker_run.is_none() && rec.ran.is_none()
+    {
+        return Waits::Paused("checking whether the imported pull request is already merged".into());
+    }
     if let Some((id, state)) = bad_need(item, rec, view) {
         return Waits::BadNeed { id, state };
     }
@@ -781,7 +795,7 @@ pub fn order(items: &[WorkItem], recs: &BTreeMap<String, ItemRec>, live: bool) -
         let goal = if class == ItemClass::Goal { item.goal_rank } else { 0 };
         let place = rec.and_then(|r| r.place).unwrap_or(0);
         let priority = rec.map_or(0, |r| r.settings.priority);
-        (class, !item.not_right, place, goal, Reverse(priority), Rank(item.rank), item.created_ms, item.id.clone())
+        (class, item.owner_request.is_none(), !item.not_right, place, goal, Reverse(priority), Rank(item.rank), item.created_ms, item.id.clone())
     });
     all
 }

@@ -78,6 +78,10 @@ impl<'a> Book<'a> {
     }
 }
 
+pub(super) fn source(app: &App, page: &FactoryPage, id: &str) -> bool {
+    app.works.work_source.is_empty() || page.work_sources.is_empty() || page.work_sources.get(id) == Some(&app.works.work_source)
+}
+
 /// The name of a reason among the others.
 fn name(held: &HeldView) -> String {
     format!("held:{}:{}:{}:{}", held.aside, held.until_ms, held.by, held.why)
@@ -85,14 +89,14 @@ fn name(held: &HeldView) -> String {
 
 /// The todos on hold that fit the filter, by reason.
 fn held<'a>(app: &App, book: &Book<'a>) -> Vec<(&'a HeldView, Vec<&'a str>)> {
-    let list = book.page.held.iter().map(|one| (one, one.ids.iter().map(String::as_str).filter(|id| book.fits(id, &one.why, &app.works.queue)).collect::<Vec<_>>()));
+    let list = book.page.held.iter().map(|one| (one, one.ids.iter().map(String::as_str).filter(|id| source(app, book.page, id) && book.fits(id, &one.why, &app.works.queue)).collect::<Vec<_>>()));
     list.filter(|(_, ids)| !ids.is_empty()).collect()
 }
 
 /// The todos that wait and fit the filter: (place in the queue, id).
 fn waiting<'a>(app: &App, book: &Book<'a>) -> Vec<(usize, &'a str)> {
     let why = |id: &str| book.page.waits.iter().find(|wait| wait.id == id).map_or("", |wait| wait.why.as_str());
-    book.page.queue.iter().enumerate().map(|(n, id)| (n + 1, id.as_str())).filter(|(_, id)| book.fits(id, why(id), &app.works.queue)).collect()
+    book.page.queue.iter().enumerate().map(|(n, id)| (n + 1, id.as_str())).filter(|(_, id)| source(app, book.page, id) && book.fits(id, why(id), &app.works.queue)).collect()
 }
 
 /// Long lists keep the same filter, ordering and view-only selection as the
@@ -150,6 +154,7 @@ pub fn head(app: &App, page: &FactoryPage, width: u16) -> Rows {
     }
     rows.title("Queue", buttons);
     rows.text(&format!("{} on hold · {} waiting to start", todos(page.held_total as usize), page.queue_total), fg(TEXT));
+    if page.backlog_total > 0 { rows.text(&format!("{} put aside or in the backlog", page.backlog_total), fg(MUTED)); }
     if filtered {
         let words = filter_words(app, &Book::new(app, page), &app.works.queue);
         rows.text(&format!("Only these are shown: {words}"), fg(GRAY));
@@ -188,6 +193,20 @@ fn line(app: &App, page: &FactoryPage, book: &Book, id: &str, held: bool, place:
     Item { open: Some(show(Screen::Queue, &item)), id: item, glyph: if held { " " } else { "⋯" }, text, right, buttons, busy: data::busy(app, &subject(id)), ..Item::default() }
 }
 
+pub(super) fn owner_waits(page: &FactoryPage, rows: &mut Rows, queue: Option<(&Book, &Filter)>) {
+    // The queue's selectable rows already show their reason. A duplicate
+    // title above them makes the first match a dead click target.
+    let mut waits = page.waits.iter().filter(|w| page.work_sources.get(&w.id).is_some_and(|s| s == "owner") && w.why != "it is next"
+        && queue.is_none_or(|(book, filter)| !page.queue.contains(&w.id) && !page.held.iter().any(|h| h.ids.contains(&w.id)) && book.fits(&w.id, &w.why, filter)))
+        .take(if queue.is_some() { FOUND } else { 1 }).peekable();
+    if waits.peek().is_none() { return; }
+    rows.heading("YOUR WORK IS WAITING", None, queue.is_none().then(|| ("queue", show(Screen::Queue, ""))));
+    for wait in waits {
+        rows.whole(&format!("{}: {}", canvas_model::works::need_text(&wait.title), clean(&wait.why)), fg(TEXT));
+    }
+    rows.gap();
+}
+
 pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let mut rows = Rows::new(width);
     if page.source != PageSource::Engine {
@@ -196,7 +215,8 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     }
     let now = data::now(app);
     let book = Book::new(app, page);
-    let filtered = app.works.queue != Filter::default();
+    if app.works.work_source.is_empty() || app.works.work_source == "owner" { owner_waits(page, &mut rows, Some((&book, &app.works.queue))); }
+    let filtered = app.works.queue != Filter::default() || !app.works.work_source.is_empty();
     let most = if filtered { FOUND } else { LINES };
     let ask = |label: String, bulk: Bulk, group: Option<String>| Button::new(&label, Action::QueueAsk { bulk, group });
 

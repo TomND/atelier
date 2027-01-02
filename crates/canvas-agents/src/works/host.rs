@@ -412,7 +412,8 @@ impl Host {
         }
         if let Op::Tell { kind, text, .. } = op {
             let from = if matches!(via, Via::Window | Via::Agent(_)) { todos::Via::Window } else { todos::Via::Command { as_me: false } };
-            return self.world(&key)?.tell(text, *kind, by, from, now_ms());
+            let session = match via { Via::Agent(id) => Some((id.as_str(),request)), _ => None };
+            return self.world(&key)?.tell_from(text, *kind, by, from, now_ms(), session);
         }
         // A group without a factory has questions and rounds too. One that is
         // connected and does not run has another owner of them.
@@ -651,7 +652,7 @@ impl Host {
     }
 
     /// The factory that a request names by key or name, or that of its group.
-    fn named(&self, data: &Value, canvas: &str, group: &str) -> Result<String, String> {
+    pub(crate) fn named(&self, data: &Value, canvas: &str, group: &str) -> Result<String, String> {
         let wanted = data["factory"].as_str().unwrap_or_default().trim();
         if self.factories.contains_key(wanted) {
             return Ok(wanted.to_owned());
@@ -719,6 +720,19 @@ impl Host {
             };
         }
         let control = |act| Op::Control { factory: key.clone(), act };
+        if verb == "feedback" {
+            if !matches!(via, Via::Agent(id) if !id.is_empty() && by.is_agent() && by.session.as_ref() == Some(id)) {
+                return no("Feedback needs a named agent session.");
+            }
+            let Some((reg,_)) = self.factories.get(&key).filter(|(r,_)|r.canvas == canvas && (group.is_empty() || group == r.group)) else { return no("Choose a factory in this group.") };
+            if data.get("post").is_none() {
+                return match super::feedback::read(&self.home,&key) {
+                    Ok(threads) => Reply { ok:true, message:serde_json::to_string(&threads).unwrap_or_default(), data:Some(json!(threads)) },
+                    Err(why) => no(why),
+                };
+            }
+            return super::feedback::command(&self.home,&key,&reg.group,by.session.as_deref().unwrap_or_default(),data["post"].clone(),now_ms()).into();
+        }
         let op = match verb {
             "approve" => Op::Approve { factory: key.clone(), fingerprint: text("fingerprint") },
             "import" => Op::TakeOver { factory: key.clone(), handover: data["handover"].clone() },
@@ -808,7 +822,7 @@ impl Host {
             return no(format!("this version does not know the ask operation {verb:?}"));
         }
         // A run of a factory is no session of the canvas: it names its factory.
-        let of = if data["factory"].as_str().is_some_and(|name| !name.trim().is_empty()) {
+        let of = if data["connected"] == true || data["factory"].as_str().is_some_and(|name| !name.trim().is_empty()) {
             let key = match self.named(data, canvas, group) {
                 Ok(key) => key,
                 Err(why) => return no(why),
@@ -1885,6 +1899,28 @@ mod tests {
     }
 
     #[test]
+    fn feedback_commands_are_scoped_to_the_session_and_do_not_queue_work() {
+        let desks = desks("host-feedback");
+        let mut host = host(&desks);
+        let key = connect(&mut host,&desks,"g1");
+        let post = json!({"factory":key,"post":{"do":"start","item":{"kind":"step","id":"A"},"note":{"reaction":"comment","text":"Include captions"}}});
+        let by = Actor::agent("s1","Lead");
+        let via = Via::Agent("s1".into());
+        assert!(!host.request("feedback",&post,&Via::Terminal,&by,"c1","g1").ok);
+        assert!(!host.request("feedback",&post,&via,&by,"c1","g2").ok);
+        assert!(host.request("feedback",&post,&via,&by,"c1","g1").ok);
+        let list = host.request("feedback",&json!({"factory":key}),&via,&by,"c1","g1");
+        let notes = list.data.unwrap();
+        assert_eq!(notes[0]["notes"][0]["note"]["text"],"Include captions");
+        assert_eq!(notes[0]["notes"][0]["session"],"s1");
+        let reply = json!({"factory":key,"post":{"do":"lead","id":"feedback-1","rev":1,"acted":false,"text":"Checking captions"}});
+        assert!(host.request("feedback",&reply,&Via::Agent("s2".into()),&Actor::agent("s2","Editor"),"c1","g1").ok);
+        let list = host.request("feedback",&json!({"factory":key}),&via,&by,"c1","g1").data.unwrap();
+        assert_eq!(list[0]["notes"][1]["session"],"s2");
+        assert_eq!(list[0]["notes"][0]["session"],"s1");
+    }
+
+    #[test]
     fn factory_commands_use_the_file_name_and_keep_the_group_alias() {
         let desks = desks("factory-name");
         let mut host = host(&desks);
@@ -1984,6 +2020,25 @@ mod tests {
         std::fs::create_dir_all(&live).unwrap();
         std::fs::write(live.join("r1.json"), "{").unwrap();
         assert!(host.others(now_ms()).unknown.is_some());
+    }
+
+    #[test]
+    fn a_delegated_request_keeps_the_original_words_and_recorder_once() {
+        let desks = desks("host-ledger");
+        let mut host = host(&desks);
+        let key = connect(&mut host, &desks, "g1");
+        host.tick();
+        let data = json!({"factory":key,"request":"request-1","text":"Update the guide.\nKeep the index."});
+        for _ in 0..2 {
+            let reply = host.request("request", &data, &Via::Agent("writer".into()), &Actor::agent("writer","Lead"), "c1", "g1");
+            assert!(reply.ok,"{reply:?}");
+        }
+        let book = desks.desks["g1"].book.lock().unwrap();
+        assert_eq!(book.todos.len(),1);
+        let input = book.todos[0].instruction.as_ref().unwrap();
+        assert_eq!(input.origin,canvas_model::works::origin::Source::Factory);
+        assert_eq!(input.words,"Update the guide.\nKeep the index.");
+        assert_eq!(input.link,"writer");
     }
 
     #[test]

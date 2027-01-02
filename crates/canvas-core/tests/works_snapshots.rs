@@ -147,6 +147,15 @@ fn the_working_view() {
 }
 
 #[test]
+fn decision_card_with_source_counts() {
+    let mut page = demo::paint_app();
+    page.work_sources = page.needs.iter().map(|n| (n.id.clone(), "owner".into())).collect();
+    let mut app = on(page);
+    show(&mut app, Screen::Needs, "");
+    check_at("decision-card", &mut app, BIG);
+}
+
+#[test]
 fn needs_you() {
     let mut app = on(demo::paint_app());
     show(&mut app, Screen::Needs, "");

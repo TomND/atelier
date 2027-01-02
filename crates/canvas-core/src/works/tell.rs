@@ -1,6 +1,4 @@
-//! The Factory composer. What is typed goes out
-//! once, as the kind that stands beside it; nothing guesses the kind from the
-//! words. The text stays until the service took it.
+//! One lead draft per thread. Navigation and Tab never turn a message into work.
 
 use canvas_model::works::{Op, TellKind};
 use ratatui::buffer::Buffer;
@@ -18,7 +16,7 @@ use crate::paint::{ACCENT, FAINT, GRAY, MUTED, PANEL_HI, TEXT, bold, fg, fill, p
 pub const LONGEST: usize = 2_000;
 const COUNTED: usize = 1_800;
 
-pub const KINDS: [TellKind; 4] = [TellKind::Live, TellKind::Task, TellKind::Question, TellKind::Rule];
+const HINT: &str = "Talk to the lead · /read for discussion only";
 
 pub fn kind_name(kind: TellKind) -> &'static str {
     match kind {
@@ -27,17 +25,6 @@ pub fn kind_name(kind: TellKind) -> &'static str {
         TellKind::Question => "Question",
         TellKind::Rule => "Rule",
         TellKind::Chat => "Chat",
-    }
-}
-
-/// What the factory does with it.
-fn meaning(kind: TellKind) -> &'static str {
-    match kind {
-        TellKind::Live => "Work that starts first, while you wait",
-        TellKind::Task => "Work that goes into the queue",
-        TellKind::Question => "An agent answers it. Nothing is changed",
-        TellKind::Rule => "It goes into the rules that all agents follow",
-        TellKind::Chat => "Talk to the lead · /read for discussion only · /request to queue directly",
     }
 }
 
@@ -53,7 +40,7 @@ pub struct Tell {
 
 impl Default for Tell {
     fn default() -> Tell {
-        Tell { input: TextInput::default(), kind: TellKind::Live, active: false, history: 0, saved: String::new() }
+        Tell { input: TextInput::default(), kind: TellKind::Chat, active: false, history: 0, saved: String::new() }
     }
 }
 
@@ -65,7 +52,7 @@ pub(super) fn available(app: &App) -> bool {
 }
 
 pub(super) fn default_kind(app: &mut App) {
-    destination(app, if available(app) { TellKind::Chat } else { TellKind::Live });
+    destination(app, TellKind::Chat);
 }
 
 pub(super) fn topic(app: &App) -> String {
@@ -87,7 +74,7 @@ pub(super) fn switch_factory(app: &mut App, factory: String) {
     park(app);
     app.works.factory = factory;
     app.works.tell.active = false;
-    app.works.tell.kind = if available(app) { TellKind::Chat } else { TellKind::Live };
+    app.works.tell.kind = TellKind::Chat;
     restore(app);
 }
 
@@ -136,7 +123,7 @@ pub(super) fn conversation(app: &App, page: &canvas_model::works::FactoryPage, w
     }
     head.buttons(buttons);
     head.text(&format!("{} · {} · {}", page.name, page.chat.agent, page.chat.state), bold(ACCENT));
-    head.text(meaning(TellKind::Chat), fg(GRAY));
+    head.text(HINT, fg(GRAY));
     if !app.works.chat_search.is_empty() { head.text(&format!("Search: {} · /search clears", app.works.chat_search), fg(GRAY)); }
     if page.chat.turns.is_empty() { body.text("Ask about a goal, a wait or the next decision. Sending starts a metered turn.", fg(TEXT)); }
     for (i, turn) in page.chat.turns.iter().rev().enumerate() {
@@ -169,7 +156,7 @@ fn wrapped(input: &TextInput, width: u16) -> (Vec<String>, usize, usize) {
 
 pub(super) fn height(app: &App, area: Rect) -> u16 {
     if area.height < 8 { return 0; }
-    if app.works.tell.kind != TellKind::Chat { return 2; }
+    if !available(app) { return 2; }
     let lines = wrapped(&app.works.tell.input, area.width).0.len();
     let extra = if super::lead::id(app).is_some() { 3 } else { 1 };
     (extra + lines.min(8) as u16).min(area.height - 6)
@@ -210,8 +197,8 @@ fn quick(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
     }
     if area.width >= 24 {
         let end = area.right();
-        put(buf, i32::from(end) - 16, y + 1, "Chat ▾", fg(TEXT), area);
-        hit(Rect::new(end - 16, area.y + 1, 6, 1), Action::TellKind(None));
+        put(buf, i32::from(end) - 16, y + 1, "[Lead]", fg(TEXT), area);
+        hit(Rect::new(end - 16, area.y + 1, 6, 1), Action::LeadPanel(true));
         put(buf, i32::from(end) - 7, y + 1, "[Send]", bold(if busy { MUTED } else { ACCENT }), area);
         if !busy { hit(Rect::new(end - 7, area.y + 1, 6, 1), Action::TellSend); }
     }
@@ -273,7 +260,7 @@ fn composer(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
 }
 
 pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
-    if app.works.tell.kind == TellKind::Chat { return quick(app, buf, area); }
+    if available(app) { return quick(app, buf, area); }
     let rule = "─".repeat(area.width as usize);
     put(buf, area.x as i32, area.y as i32, &rule, fg(FAINT), area);
     let below = app.works.drawn.below.join(" · ");
@@ -283,9 +270,7 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
     let y = area.y as i32 + 1;
     let current = data::current(app);
     let ready = current.is_some();
-    let can_chat = area.width >= 36 && current.is_some_and(|f| !f.chat.agent.is_empty());
     let sending = !data::busy(app, SUBJECT).is_empty();
-    let kind = format!("{} ▾", kind_name(app.works.tell.kind));
     let send = if sending { "sending…" } else { "[Send]" };
     let mut x = area.right() as i32 - 1 - text_width(send) as i32;
     let end = x;
@@ -294,15 +279,10 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
     if ready && !sending {
         hit(x, text_width(send), Action::TellSend);
     }
-    x -= text_width(&kind) as i32 + 2;
-    put(buf, x, y, &kind, fg(TEXT), area);
-    if ready {
-        hit(x, text_width(&kind), Action::TellKind(None));
-    }
-    if app.works.screen == super::Screen::Overview && !app.works.chat_open && can_chat {
+    if ready && area.width >= 36 && !app.works.chat_open {
         x -= 8;
-        put(buf, x, y, "[Chat]", bold(ACCENT).bg(PANEL_HI), area);
-        hit(x, 6, Action::Chat(true));
+        put(buf, x, y, "[Lead]", bold(ACCENT).bg(PANEL_HI), area);
+        hit(x, 6, Action::LeadPanel(true));
     }
     let count = app.works.tell.input.text.chars().count();
     if count >= COUNTED {
@@ -318,13 +298,13 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
     let tell = &app.works.tell;
     let active = tell.active && app.focus == Focus::Canvas && ready;
     if tell.input.text.is_empty() && !active {
-        let hint = if !ready { "Choose a factory first" } else if area.width < super::overview::NORMAL { "Tell the factory…" } else { "Tell the factory: a task, a question or a rule" };
+        let hint = if !ready { "Choose a factory first" } else { "Talk to the lead…" };
         put(buf, from, y, &truncate(hint, width as usize), fg(MUTED), area);
         return None;
     }
     fill(buf, from, y, width, 1, Style::default().bg(PANEL_HI), area);
     if tell.input.text.is_empty() {
-        put(buf, from + 2, y, &truncate(meaning(tell.kind), (width - 2).max(0) as usize), fg(MUTED).bg(PANEL_HI), area);
+        put(buf, from + 2, y, &truncate(HINT, (width - 2).max(0) as usize), fg(MUTED).bg(PANEL_HI), area);
     }
     let (visible, cursor) = tell.input.view(width as usize);
     put(buf, from, y, &visible, fg(if sending { MUTED } else { TEXT }).bg(PANEL_HI), area);
@@ -343,8 +323,7 @@ pub fn key(app: &mut App, key: &KeyEvent) -> bool {
         KeyCode::Up | KeyCode::Down if lead && data::busy(app, SUBJECT).is_empty() => history(app, key.code == KeyCode::Up),
         KeyCode::Enter => submit(app),
         KeyCode::Tab if lead && data::busy(app, SUBJECT).is_empty() && super::mentions::complete(app) => {}
-        KeyCode::Tab => turn(app, 1),
-        KeyCode::BackTab => turn(app, KINDS.len() - 1),
+        KeyCode::Tab | KeyCode::BackTab => {}
         // The text that is on its way is not changed under it.
         _ if !data::busy(app, SUBJECT).is_empty() => {}
         KeyCode::Char(c) if lead && !key.modifiers.contains(Modifiers::CONTROL) => text(app, &c.to_string()),
@@ -374,33 +353,20 @@ fn history(app: &mut App, older: bool) {
     tell.input.set(&value);
 }
 
-pub(crate) fn turn(app: &mut App, by: usize) {
-    if super::lead::id(app).is_some() { return; }
-    if available(app) {
-        if !app.works.tell.input.text.is_empty() { return app.notify("Finish the draft before changing its destination.", false); }
-        let kinds = [TellKind::Chat, TellKind::Live, TellKind::Task, TellKind::Question, TellKind::Rule];
-        let at = kinds.iter().position(|k| *k == app.works.tell.kind).unwrap_or(0);
-        destination(app, kinds[(at + if by == 1 { 1 } else { kinds.len() - 1 }) % kinds.len()]);
-        return;
-    }
-    let at = KINDS.iter().position(|k| *k == app.works.tell.kind).unwrap_or(0);
-    app.works.tell.kind = KINDS[(at + by) % KINDS.len()];
-}
-
 /// Preserve the owner's paragraphs only in the lead editor.
 pub fn text(app: &mut App, text: &str) {
     if app.works.tell.kind == TellKind::Chat {
         let key = topic(app);
         if app.works.delivery.contains_key(&key) { return; }
         if super::lead::id(app).is_some() && app.works.tell.input.text.is_empty() {
-            app.works.pinned_context.remove(&key);
+            if app.works.reading.is_empty() { app.works.pinned_context.remove(&key); }
             super::lead::pin(app);
         }
         app.works.receipts.remove(&key);
     }
     if data::busy(app, SUBJECT).is_empty() {
         let before = app.works.tell.input.clone();
-        if app.works.tell.kind == TellKind::Chat {
+        if available(app) {
             app.works.tell.history = 0;
             let input = &mut app.works.tell.input;
             let clean: String = text.replace("\r\n", "\n").replace('\r', "\n").replace('\t', " ").chars().filter(|c| !c.is_control() || *c == '\n').collect();
@@ -416,9 +382,10 @@ pub fn text(app: &mut App, text: &str) {
 }
 
 fn limit(app: &mut App, before: TextInput) {
+    let lead = available(app);
     let input = &mut app.works.tell.input;
     if input.text.chars().count() > LONGEST {
-        if app.works.tell.kind == TellKind::Chat {
+        if lead {
             app.notify("Over 2000 characters. Shorten the draft or paste directly into the terminal.", true);
             return;
         }
@@ -435,14 +402,15 @@ fn limit(app: &mut App, before: TextInput) {
 
 /// Enter: sends the text once. It stays until the service took it.
 pub fn submit(app: &mut App) {
+    if !app.works.reading.is_empty() && super::lead::id(app).is_none() && !app.works.chat_open {
+        return super::run(app, Action::LeadPanel(true));
+    }
     let text = app.works.tell.input.text.trim().to_owned();
     if text.is_empty() { return app.notify("Type a message first.", false); }
     if !data::busy(app, SUBJECT).is_empty() { return app.notify("The last request is still sending. Draft kept; retry shortly.", false); }
     let Some(page) = data::current(app) else { return app.notify("Select a factory and retry. Draft kept.", true) };
-    let mut kind = if page.chat.terminal { TellKind::Chat } else { app.works.tell.kind };
     let factory = page.id.clone();
-    let mut text = text;
-    if kind == TellKind::Chat {
+    if data::is_now(app) {
         if app.works.uploads.contains_key(&topic(app)) { return app.notify("Wait for the attachment before sending.", false); }
         if text.chars().count() > LONGEST { return app.notify("Over 2000 characters. Draft kept. Shorten and retry or paste in the terminal.", true); }
         if page.chat.terminal { return super::lead::start(app, Some(&text)); }
@@ -455,18 +423,18 @@ pub fn submit(app: &mut App) {
         if page.chat.agent.is_empty() || data::off(app, page).is_some() || page.emergency {
             return app.notify("Factory chat is unavailable. Check Health.", true);
         }
-        if let Some(request) = text.strip_prefix("/request ") {
-            kind = TellKind::Task;
-            text = request.trim().to_owned();
-        } else if page.chat.turns.last().is_some_and(|turn| turn.answer.is_empty()) {
+        if page.chat.turns.last().is_some_and(|turn| turn.answer.is_empty()) {
             return app.notify("The factory is still answering.", false);
         }
     }
-    let op = Op::Tell { factory, kind, text };
+    let op = Op::Tell { factory, kind: TellKind::Chat, text };
     if super::looks_only(app) && op.decides() {
         return app.notify(super::NOT_HERE, true);
     }
-    if data::send(app, op) { app.works.tell.history = 0; }
+    if data::send(app, op) {
+        app.works.tell.history = 0;
+        if !app.works.chat_open { super::run(app, Action::LeadPanel(true)); }
+    }
 }
 
 /// The rule button of other screens.

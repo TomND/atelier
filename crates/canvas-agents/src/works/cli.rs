@@ -4,6 +4,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use canvas_model::works::{ASK_REQUEST, Ask, need_text};
 use serde_json::{Value, json};
 
 use super::{commands, helpers, secrets, stop};
@@ -18,6 +19,38 @@ pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String
         ["transcript", run] => {
             let key = key(home, &of(factory))?;
             println!("{}", transcript(home, &key, run)?);
+            Ok(())
+        }
+        ["needs"] | ["answer", _, _] => {
+            anyhow::ensure!(chat == (None, None), "a chat account cannot answer factory questions");
+            let factory = of(factory);
+            let query = json!({"op":"list", "factory":factory, "connected":true});
+            let reply = prs_cli::ask(home, ASK_REQUEST, query)?.context("the service gave no answer")?;
+            anyhow::ensure!(reply.ok, "{}", reply.message);
+            let asks: Vec<Ask> = crate::asks_cli::read(reply.data)?;
+            if let ["answer", id, choice] = words {
+                let ask = asks.iter().find(|a| a.id == *id).context("no such open need: run atelier factory needs")?;
+                let mut data = answer_data(&reply.message, ask, choice)?;
+                data["connected"] = true.into();
+                if matches!(ask.new.about.as_str(), "IDEA" | "REVIEW") && ask.id == ask.new.todo { data["board_need"] = true.into(); }
+                return say(prs_cli::ask(home, ASK_REQUEST, data)?);
+            }
+            let rows: Vec<_> = asks.iter().map(|a| json!({
+                "id":a.id, "rev":a.rev, "kind":a.new.kind, "title":need_text(&a.new.title).replace('\n', " "),
+                "reason":need_text(&a.new.reason), "no_answer":need_text(&a.new.no_answer), "goal":a.new.goal, "todo":a.new.todo,
+                "choices":choice_words(a), "stakes":a.new.stakes,
+            })).collect();
+            if json { println!("{}", serde_json::to_string_pretty(&rows)?); }
+            else if rows.is_empty() { println!("No open questions."); }
+            else {
+                for row in rows {
+                    let value = |key: &str| row[key].as_str().unwrap_or_default();
+                    println!("{} rev {}: {}\nWhy you: {}\nIf you do nothing: {}", value("id"), row["rev"], value("title"), value("reason"), value("no_answer"));
+                    for (i, choice) in row["choices"].as_array().into_iter().flatten().enumerate() {
+                        println!("  {}. {}", i + 1, choice.as_str().unwrap_or_default());
+                    }
+                }
+            }
             Ok(())
         }
         ["stop", rest @ ..] if flag("emergency") && rest.len() < 2 => {
@@ -128,6 +161,21 @@ fn transcript(home: &Path, factory: &str, id: &str) -> Result<String> {
     Ok(secrets::redactor(home).map_err(anyhow::Error::msg)?.text(&output))
 }
 
+fn choice_words(ask: &Ask) -> Vec<String> {
+    if ask.new.kind == canvas_model::works::AskKind::Do && ask.new.choices.is_empty() { return vec!["Done".into(), "Not now".into()]; }
+    ask.new.choices.iter().map(|c| need_text(c)).collect()
+}
+
+fn answer_data(factory: &str, ask: &Ask, choice: &str) -> Result<Value> {
+    anyhow::ensure!(ask.answer.is_none() && !ask.withdrawn, "this need is closed");
+    let choices = choice_words(ask);
+    let index = match choice.parse::<usize>() {
+        Ok(n) => n.checked_sub(1).filter(|i| *i < choices.len()),
+        Err(_) => choices.iter().position(|c| c == choice).filter(|i| !choices[i + 1..].iter().any(|c| c == choice)),
+    }.context("use a choice number starting at 1 or the exact choice text")?;
+    Ok(json!({"op":"answer", "factory":factory, "id":ask.id, "rev":ask.rev, "choice":index}))
+}
+
 fn say(answer: Option<prs_cli::Answer>) -> Result<()> {
     match answer {
         Some(answer) if answer.ok => println!("{}", answer.message),
@@ -156,6 +204,8 @@ pub(super) fn request(words: &[&str], factory: Option<String>) -> Option<(String
     };
     if let Some(decision) = decision { return Some(("works.decide".into(), json!({"factory":of(factory),"decision":decision}))); }
     let mut data = match words {
+        ["asks" | "outputs" | "overview" | "priorities" | "now"] => json!({}),
+        ["asks", id] => json!({"id":id}),
         ["list" | "status" | "metrics" | "pause" | "resume" | "stop" | "end-emergency"] => json!({}),
         ["approve", fingerprint] => json!({ "fingerprint": fingerprint }),
         ["inspect", group] => json!({ "group": group }),
@@ -163,6 +213,8 @@ pub(super) fn request(words: &[&str], factory: Option<String>) -> Option<(String
         ["pin" | "unpin", tile] => json!({ "tile": tile }),
         ["loop-up" | "loop-down" | "loop-keep", id] => json!({ "id": id }),
         ["decide", op] => json!({ "decision": serde_json::from_str::<Value>(op).ok()? }),
+        ["feedback"] => json!({}),
+        ["feedback", post] => json!({ "post": serde_json::from_str::<Value>(post).ok()? }),
         ["request", text @ ..] if !text.is_empty() => json!({ "text": text.join(" ") }),
         ["hold", todo, why @ ..] if !why.is_empty() => json!({ "todo": todo, "why": why.join(" ") }),
         _ => return None,
@@ -210,8 +262,30 @@ mod tests {
     }
 
     #[test]
+    fn a_do_question_has_the_same_choices_as_the_dashboard() {
+        let mut ask = Ask::default();
+        ask.new.kind = canvas_model::works::AskKind::Do;
+        assert_eq!(choice_words(&ask), ["Done", "Not now"]);
+        assert_eq!(answer_data("paint", &ask, "Not now").unwrap()["choice"], 1);
+    }
+
+    #[test]
+    fn a_factory_answer_names_the_revision_and_one_exact_choice() {
+        let mut ask = canvas_model::works::Ask { id: "q7".into(), rev: 42, ..Default::default() };
+        ask.new.choices = vec!["Stop".into(), "Start it".into()];
+        let expected = json!({"op":"answer", "factory":"paint", "id":"q7", "rev":42, "choice":1});
+        for choice in ["2", "Start it"] {
+            assert_eq!(answer_data("paint", &ask, choice).unwrap(), expected);
+        }
+        for choice in ["0", "3", "Start"] { assert!(answer_data("paint", &ask, choice).is_err()); }
+        ask.withdrawn = true;
+        assert!(answer_data("paint", &ask, "1").is_err());
+    }
+
+    #[test]
     fn a_command_becomes_a_request() {
         assert_eq!(request(&["close-alert", "r7"], Some("guide".into())), Some(("works.decide".into(), json!({"factory":"guide","decision":{"op":"control","act":{"do":"close_alert","run":"r7"}}}))));
+        assert_eq!(request(&["asks", "A-1"], Some("guide".into())), Some(("works.asks".into(), json!({"factory":"guide", "id":"A-1"}))));
         let (kind, data) = request(&["request", "Make", "it red"], Some("Paint app".into())).unwrap();
         assert_eq!((kind.as_str(), data["text"].as_str(), data["factory"].as_str()), ("works.request", Some("Make it red"), Some("Paint app")));
         assert_eq!((request(&["pause"], None).unwrap().0, request(&["list"], None).unwrap().0), ("works.pause".into(), "works.status".into()));

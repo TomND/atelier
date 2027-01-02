@@ -46,10 +46,10 @@ impl Core<'_> {
     }
 
     /// Its place in the order: the mix changes nothing beyond it.
-    fn part(&self, item: &WorkItem) -> (ItemClass, bool, i64) {
+    fn part(&self, item: &WorkItem) -> (ItemClass, bool, bool, i64) {
         let class = self.helps.get(&item.id).map_or(item.class, |helps| item.class.min(*helps));
         let class = if class == ItemClass::Live && self.s.live.is_none() { ItemClass::Request } else { class };
-        (class, !item.not_right, self.s.items.get(&item.id).and_then(|r| r.place).unwrap_or(0))
+        (class, item.owner_request.is_none(), !item.not_right, self.s.items.get(&item.id).and_then(|r| r.place).unwrap_or(0))
     }
 
     /// Sorts what can start now, inside each class of the order.

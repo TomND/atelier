@@ -57,6 +57,7 @@ pub mod examples;
 pub mod loops;
 pub mod layout;
 pub mod ops;
+pub mod origin;
 pub mod page;
 pub mod round;
 pub mod sources;

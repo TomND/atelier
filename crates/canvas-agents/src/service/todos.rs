@@ -944,7 +944,41 @@ pub(super) fn is_request(event: &Event) -> bool {
 pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event, now: u64) -> Vec<Event> {
     let mut chat_routing;
     let views = super::works::factories(shared);
-    let routing = if let Some(reg) = super::works::terminal_owner(shared, &views, &routing.canvas, &event.source)
+    let mut scoped;
+    let mut event = event;
+    let routing = if let Some(key) = event.data["via"]["factory"].as_str() {
+        let refuse = || {
+            let answer = Answer { ok: false, message: "A live factory worker can add steps and record progress only under its own goal.".into(), state: "refused".into(), data: None };
+            write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &answer);
+            Vec::new()
+        };
+        let Some((reg, goal)) = crate::works::chat::worker(&views.list, &routing.canvas, key, &event.source) else { return refuse() };
+        scoped = event.clone();
+        {
+            let mut hub = lock(&shared.todos);
+            hub.open(&shared.instance.home, &routing.canvas);
+            let book = &hub.book;
+            let Some(root) = book.todo(goal).filter(|t| book.group_board_ids(&reg.group).contains(&t.board)) else { return refuse() };
+            let Ok(op) = serde_json::from_value::<TodoOp>(event.data.clone()) else { return refuse() };
+            let target = match &op {
+                TodoOp::Add(new) if !new.level.is_some_and(|l| l.peoples()) && new.board == root.board => {
+                    if new.parent.is_none() { scoped.data["parent"] = goal.into(); }
+                    scoped.data["status"] = "todo".into();
+                    scoped.data["propose"] = false.into();
+                    new.parent.as_deref().unwrap_or(goal)
+                }
+                TodoOp::Note { id, .. } | TodoOp::Submit { id, .. } | TodoOp::AddProof { id, .. } => id,
+                _ => return refuse(),
+            };
+            if !book.chain(target).iter().any(|t| t.id == goal) { return refuse(); }
+        }
+        chat_routing = routing.clone();
+        scoped.source = format!("worker-{key}-{}", event.source);
+        chat_routing.names.insert(scoped.source.clone(), format!("done by {} of {} for the owner", event.source, reg.name));
+        chat_routing.members.insert(scoped.source.clone(), reg.group.clone());
+        event = &scoped;
+        &chat_routing
+    } else if let Some(reg) = super::works::terminal_owner(shared, &views, &routing.canvas, &event.source)
         .or_else(|| crate::works::chat::delegated(&views.list, &routing.canvas, &event.source).map(|(reg, _)| reg))
     {
         chat_routing = routing.clone();

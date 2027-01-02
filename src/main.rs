@@ -339,10 +339,12 @@ FACTORIES (a group's work done by agents, from its .canvas/factory.yaml)
                                         `factory list` is the same)
   atelier factory request TEXT   a new request for the factory
   atelier factory transcript RUN  latest 128 KiB of worker output (use --factory NAME outside a run)
+  atelier factory asks [ID] | overview | priorities | now | outputs  [--factory NAME] [--format json]
   atelier factory pause|stop|resume|end-emergency
   atelier factory inspect GROUP · factory connect GROUP FINGERPRINT · factory approve FINGERPRINT
   atelier factory take-over FILE · factory pin|unpin TILE · factory loop-up|loop-down|loop-keep ID
   atelier factory decide JSON    a Factory page operation (--factory NAME selects the factory)
+  atelier factory feedback [JSON] read threads or add a comment, reply or resolution from a named session
   atelier factory claim ID [ID ...]   reserve resources until release and stop their users
   atelier factory close-alert RUN     close one ended-run notice after review
   atelier factory release ID     return a resource

@@ -53,14 +53,14 @@ pub(super) fn filtered(app: &App) -> bool {
 /// The reviews and the results outside a round that fit the filter.
 pub(super) fn shown<'a>(app: &App, page: &'a FactoryPage) -> (Vec<&'a NeedView>, Vec<&'a ReadyView>) {
     let book = Book::new(app, page);
-    let needs = page.needs.iter().filter(|n| review(n) && fits(app, &book, &n.todo, &n.title)).collect();
-    (needs, page.ready.iter().filter(|r| fits(app, &book, &r.id, &r.title)).collect())
+    let needs = page.needs.iter().filter(|n| review(n) && super::queue::source(app, page, &n.id) && fits(app, &book, &n.todo, &n.title)).collect();
+    (needs, page.ready.iter().filter(|r| super::queue::source(app, page, &r.id) && fits(app, &book, &r.id, &r.title)).collect())
 }
 
 /// What no user sees, says the worker, as far as it fits the filter.
 pub(super) fn quiet<'a>(app: &App, page: &'a FactoryPage) -> Vec<&'a ReadyView> {
     let book = Book::new(app, page);
-    page.quiet.iter().filter(|r| fits(app, &book, &r.id, &r.title)).collect()
+    page.quiet.iter().filter(|r| super::queue::source(app, page, &r.id) && fits(app, &book, &r.id, &r.title)).collect()
 }
 
 /// The notes of a round that are ready and fit the filter.

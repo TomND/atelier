@@ -3134,6 +3134,201 @@ fn at_the_forge(s: &mut Sim, id: &str, is: PullIs) {
 }
 
 #[test]
+fn removing_a_rule_before_a_start_or_reopening_its_answer_stops_the_start() {
+    for reopen in [false, true] {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        s.facts.file.more.rights.push("post-devlog".into());
+        s.state.items.entry("A".into()).or_default().hint.action = Some(StandingAction::Publish { place: "devlog".into() });
+        s.tick();
+        assert_eq!(s.facts.asks.rule_log.len(), 1);
+        if reopen {
+            let id = s.facts.asks.list[0].id.clone();
+            s.facts.asks.reopen(&id, &Actor::human()).unwrap();
+        } else {
+            s.facts.file.more.rights.clear();
+        }
+        s.wait(MIN);
+        assert_eq!((s.active().len(), s.asks().len(), s.facts.asks.rule_log.len()), (0, 1, 1));
+    }
+}
+
+#[test]
+fn a_rule_answer_is_not_a_retry_after_a_worker_crash() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.item("A").owner_request = Some("R".into());
+    s.state.items.entry("A".into()).or_default().hint.action = Some(push("origin", "playtest"));
+    s.wait(MIN);
+    let run = s.active()[0].clone();
+    s.end(&run, Outcome::Crashed("worker stopped".into()), None);
+    s.restart();
+    s.wait(MIN);
+    assert_eq!((s.state.runs.len(), s.facts.asks.rule_log.len()), (1, 1));
+    assert_eq!(s.asks(), ["Run this again? A"]);
+}
+
+#[test]
+fn an_audit_batch_goes_to_one_planner_and_the_order_is_used() {
+    let mut s = sim().stage("build", 1);
+    s.unit("G", Level::Goal);
+    for i in 0..61 {
+        let id = format!("F{i}");
+        let item = s.add(&id, ItemClass::Goal);
+        item.goal = Some("G".into());
+        item.parent = Some("G".into());
+        item.discovery = true;
+        item.by_agent = true;
+        item.title = format!("Fix audit fault {i} in the release screen");
+        if i < 51 { s.state.items.entry(id).or_default().hint.action = Some(StandingAction::Unknown); }
+    }
+    s.tick();
+    assert_eq!((s.active().len(), s.asks().len()), (1, 0));
+    let id = s.active()[0].clone();
+    assert_eq!(s.state.runs[&id].role, Role::Planner);
+    let mut report = good();
+    report.free.insert("order".into(), serde_json::json!(["F60", "G", "F2"]));
+    s.end(&id, Outcome::Good, Some(report));
+    s.wait(MIN);
+    assert!(s.asks().is_empty(), "{:?}", s.asks());
+    assert!(works(&s, "F60"));
+    assert_eq!(s.state.runs.values().filter(|r| r.role == Role::Planner).count(), 1);
+}
+
+#[test]
+fn a_pending_start_moves_to_the_rule_once_but_a_design_question_stays() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.item("A").title = "Prepare a playtest".into();
+    s.state.items.entry("A".into()).or_default().hint.publishes = true;
+    s.wait(MIN);
+    assert_eq!(s.asks().len(), 1);
+    s.item("A").owner_request = Some("R".into());
+    s.wait(MIN);
+    assert!(s.asks().is_empty(), "{:?}", s.asks());
+    assert_eq!((s.active().len(), s.facts.asks.rule_log.len()), (1, 1));
+}
+
+#[test]
+fn owner_playtest_and_work_branch_use_one_recorded_start_without_a_prompt() {
+    for action in [None, Some(push("origin", "playtest"))] {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        s.item("A").title = "Playtest now: push the playtest branch to origin".into();
+        s.item("A").owner_request = Some("R".into());
+        s.state.items.entry("A".into()).or_default().hint = LaneHint { publishes: true, action, ..Default::default() };
+        s.wait(MIN);
+        assert!(s.asks().is_empty(), "{:?}", s.asks());
+        assert_eq!(s.active().len(), 1);
+        let run = s.active()[0].clone();
+        assert!(!s.state.runs[&run].spends.is_empty());
+        assert_eq!(s.facts.asks.rule_log.len(), 1);
+        s.restart();
+        s.wait(MIN);
+        assert_eq!(s.state.runs.len(), 1);
+    }
+}
+
+#[test]
+fn factory_rules_do_not_answer_design_questions_or_allow_another_action() {
+    for (action, right, starts) in [(push("origin", "main"), "push-branches", false), (push("origin", "test"), "push-branches", true),
+        (StandingAction::Publish { place: "devlog".into() }, "post-devlog", true), (StandingAction::Publish { place: "email".into() }, "post-devlog", false),
+        (merge(), "merge-prs", true)] {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        s.facts.file.more.rights.push(right.into());
+        s.facts.passed.push(("A".into(), "tests".into()));
+        s.state.items.entry("A".into()).or_default().hint.action = Some(action);
+        let design = NewAsk { kind: AskKind::Decide, title: "Decide: light or dark?".into(), choices: vec!["Light".into(), "Dark".into()], ..Default::default() };
+        s.facts.asks.add(design, &Actor::agent("s", "Designer"), &s.clock).unwrap();
+        s.wait(MIN);
+        assert_eq!(s.active().len(), usize::from(starts), "{right}: {:?}", s.asks());
+        assert_eq!(s.asks().len(), if starts { 1 } else { 2 });
+        assert!(s.asks().contains(&"Decide: light or dark?".to_owned()));
+    }
+}
+
+#[test]
+fn linked_imports_finish_from_the_forge_before_any_local_start() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.unit("AIM", Level::Goal);
+    s.item("A").outside = true;
+    s.item("A").text = "Touch up the brush. <!-- old task: {} -->".into();
+    s.item("A").pulls = vec!["octo/paint#5".into()];
+    s.state.items.entry("A".into()).or_default().hint.action = Some(StandingAction::Unknown);
+    s.wait(MIN);
+    assert!(s.active().is_empty() && s.asks().is_empty(), "the first forge read has not returned");
+    assert!(s.waits("A").contains("pull request"));
+    s.item("A").links = vec!["https://github.com/octo/paint/pull/5".into()];
+    at_the_forge(&mut s, "A", PullIs::Merged("main".into()));
+    s.wait(MIN);
+    assert_eq!((s.has("A"), questions(&s), s.state.runs.len()), (false, 0, 0));
+    assert_eq!(s.effects_with("done:A").len(), 1);
+}
+
+#[test]
+fn old_import_questions_are_reconciled_with_the_accepted_goal() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.item("A").outside = true;
+    s.item("A").text = "Check the brush. <!-- old task: {\"rules\":[] } -->".into();
+    s.state.items.entry("A".into()).or_default().hint.action = Some(StandingAction::Unknown);
+    s.wait(MIN);
+    assert_eq!(s.asks(), ["Start this? A"]);
+    s.unit("AIM", Level::Goal);
+    s.wait(MIN);
+    assert_eq!((s.asks().len(), s.active().len()), (0, 1));
+    s.wait(MIN);
+    assert_eq!(s.state.runs.len(), 1);
+}
+
+#[test]
+fn an_existing_publish_verdict_is_retired_without_repeating_the_work() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    let mut report = good();
+    report.hint.publishes = true;
+    s.play_report(report);
+    s.wait(MIN);
+    assert_eq!(s.asks(), ["A: is this right?"]);
+    s.unit("AIM", Level::Goal);
+    s.wait(MIN);
+    assert_eq!((s.asks().len(), s.has("A"), s.state.runs.len()), (0, false, 1));
+}
+
+#[test]
+fn imported_work_under_an_open_goal_runs_locally_but_not_past_a_limit() {
+    for (goal, money) in [(true, false), (false, false), (true, true)] {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        if goal { s.unit("AIM", Level::Goal); }
+        s.state.items.entry("A".into()).or_default().hint = LaneHint { money, action: Some(StandingAction::Unknown), ..Default::default() };
+        s.wait(MIN);
+        if goal && !money {
+            assert_eq!((s.active().len(), s.asks().len()), (1, 0));
+        } else {
+            assert_eq!((s.active().len(), s.asks()), (0, vec!["Start this? A".to_owned()]));
+        }
+    }
+}
+
+#[test]
+fn a_checked_merge_under_a_goal_is_not_a_second_decision() {
+    let mut s = sim().no_planner().stage("build", 1).check("review", "build").step("A");
+    s.unit("AIM", Level::Goal);
+    let mut report = good();
+    report.hint.publishes = true;
+    report.hint.visible = Some(false);
+    s.play_report(report);
+    assert_eq!(s.started_at("review"), ["A"]);
+    s.play_report(good());
+    s.wait(MIN);
+    assert_eq!((s.asks().len(), s.has("A")), (0, false));
+}
+
+#[test]
+fn an_unnamed_merge_into_the_tracked_branch_is_already_done() {
+    let mut s = asked_merge();
+    let before = questions(&s);
+    at_the_forge(&mut s, "A", PullIs::Merged("main".into()));
+    s.wait(HOUR);
+    assert_eq!((s.has("A"), questions(&s), s.state.runs.len(), s.asks().len()), (false, before, 0, 0));
+    assert_eq!(s.effects_with("done:A").len(), 1);
+}
+
+#[test]
 fn a_merge_by_hand_ends_the_step_without_a_question() {
     for with_yes in [false, true] {
         let mut s = covered_merge();

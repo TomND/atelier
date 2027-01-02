@@ -62,6 +62,10 @@ pub(super) fn activity(app: &mut App) {
 }
 
 pub(super) fn new(app: &mut App, fork: bool) {
+    new_with_context(app, fork, mentions::context(app, ""));
+}
+
+pub(super) fn new_with_context(app: &mut App, fork: bool, context: String) {
     let Some(page) = data::current(app) else { return };
     let Some(parent) = lead::id(app).and_then(|id| app.doc.node(id)).filter(|n| belongs(n, page)) else { return };
     if !app.connected || app.resync_terms || app.restarting.is_some() || app.reconnecting || page.emergency || super::looks_only(app) {
@@ -71,7 +75,6 @@ pub(super) fn new(app: &mut App, fork: bool) {
     let native = native_id(parent).to_owned();
     let id = uuid::Uuid::new_v4().to_string();
     let source = format!("factory-thread:{}", page.id);
-    let context = mentions::context(app, "");
     let title = format!("Factory lead · {} · {}", if fork { "Fork" } else { "Thread" }, &id[..6]);
     let name = title.clone();
     let cwd = page.folder.clone();
@@ -92,6 +95,7 @@ pub(super) fn new(app: &mut App, fork: bool) {
         accessed_ms: Some(data::now(app)), stacked: false, model, subagents_shown: None, unplaced: false, hidden: false, placement: None });
     app.mark_dirty();
     select(app, id.clone());
+    if !app.works.reading.is_empty() { app.works.pinned_context.insert(id.clone(),context); }
     app.pending_prompts.insert(id.clone(), intro);
     if copy {
         app.preparing.insert(id.clone());

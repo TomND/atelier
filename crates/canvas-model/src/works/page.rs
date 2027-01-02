@@ -6,6 +6,13 @@
 use serde::{Deserialize, Serialize};
 
 #[test]
+fn old_factory_pages_omit_the_optional_source_index() {
+    let old: FactoryPage = serde_json::from_str(r#"{"id":"older"}"#).unwrap();
+    let json = serde_json::to_value(old).unwrap();
+    for key in ["queue_counts", "need_counts", "work_sources", "backlog_total"] { assert!(json.get(key).is_none()); }
+}
+
+#[test]
 fn requests_without_a_goal_keep_the_old_json() {
     let old: RequestView = serde_json::from_str(r#"{"id":"weekly"}"#).unwrap();
     assert!(old.goal.is_empty());
@@ -58,6 +65,7 @@ data! {
         pub round_label: String,
         pub layout: super::layout::Layout,
         pub chat: OverviewChat,
+        pub feedback: Vec<super::feedback::Thread>,
         /// The group's folder on the service's machine.
         pub folder: String,
         pub state: RunState,
@@ -91,6 +99,12 @@ data! {
         /// The person's requests (50).
         pub requests: Vec<RequestView>,
         pub requests_total: u32,
+        /// Chat requests whose account matches this factory's approved owner list.
+        pub verified_inputs: Vec<String>,
+        /// Why each ranked step is here, before applying a source filter.
+        pub plan_reasons: std::collections::BTreeMap<String, String>,
+        /// Open decisions before limiting the page, excluding result reviews.
+        pub decisions_total: Option<u32>,
         pub goals: Vec<GoalView>,
         pub goals_limit: u32,
         /// 12.
@@ -132,6 +146,11 @@ data! {
         /// they start (200).
         pub queue: Vec<String>,
         pub queue_total: u32,
+        /// Origin of displayed work, keyed by todo or question id. Never a permission.
+        pub work_sources: std::collections::BTreeMap<String, String>,
+        pub queue_counts: std::collections::BTreeMap<String, u32>,
+        pub need_counts: std::collections::BTreeMap<String, u32>,
+        pub backlog_total: u32,
         /// The todos on hold or put aside, those with one reason together,
         /// most first (50; the last one has all other reasons).
         pub held: Vec<HeldView>,
@@ -248,6 +267,8 @@ data! {
     /// Something only the person can settle.
     pub struct NeedView {
         pub id: String,
+        /// The latest step note, separate from the reason for asking.
+        pub context: String,
         pub rev: u64,
         pub kind: NeedKind,
         pub title: String,
@@ -512,6 +533,9 @@ data! {
     }
 
     pub struct HealthView {
+        /// None on older services and factories run by another engine.
+        pub rule_answers: Option<Vec<String>>,
+        pub rights: Vec<String>,
         /// The chain from the system's watch entry to the workers.
         pub links: Vec<LinkView>,
         /// 20.

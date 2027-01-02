@@ -197,6 +197,7 @@ and unit tests that cover the row.
 | 66 | Factory (Ctrl+4): calm and working, sidebar screens and a file awaiting approval. GUI: responsive HTML with the same actions as the text grid (`H`). | `factory_page_calm_and_working` also checks GUI window zoom, independent of the canvas; 66b checks that the script-free brief replaces the separate tile and displays a chat reply. Golden runs also capture `factory-{brief,working}-html.look.png` in the web view. Row 66d scrolls a synthetic 10,000-item queue and checks an in-place update. | Factory self-tests, `works` tests and `works-*` snapshots; `works_page` tests chat streaming and restart with a stand-in | Windows 53120636133 ✓ |
 | 66b | **New:** an HTML tile of a factory in the GUI's web view | `factory_html_tile` (GUI only: the TUI shows the page as text): an invented factory's page; the selected tile's own styles inside its frame, scripts never run, nothing is fetched (a local listener sees no connection), a dialog hides it, and so does the calm view | canvas-core `works::pages` tests; snapshot `works-tiles` | ✓ |
 | 66c | **New:** the Factory space in remote mode | `remote_factory_page`: a GUI over loopback TCP: every screen and both views, nothing launched | `backend_contract` `the_factory_page_reaches_only_clients_that_show_it` | ✓ |
+| 66-reading | GUI reading layout, grouped Activity and source filters (text uses Tasks, Needs and Loops) | `tools/test-factory-detail.py`, `dashboard::reading` | Windows integration pending | — |
 | 66d | **New:** the queue of a factory: what is on hold by reason and what waits in its order; many todos are released, moved or held with one question, in parts of 500; a filter for goal, board and words; one todo to the front, to the back or on hold | `factory_queue` on an invented page (the sandbox has no factory: the service's refusal shows that the order arrived) | canvas-core `works` tests `a_thousand_todos_are_released_with_one_question`, `the_filter_of_the_queue_says_what_many_means`, `one_todo_moves_and_many_wait_with_a_reason`; snapshot `works-queue*` | ✓ Windows, Linux (GitHub) |
 | 66e | **New:** disconnect a factory: a stop comes first when agents work; the question says what ends, what stays and how to connect it again | `factory_disconnect` on an invented page (the sandbox has no factory: the service's refusal shows that the order arrived) | canvas-core `works` tests `a_factory_is_disconnected_after_its_stop`; snapshot `works-disconnect-*` | ✓ Windows, Linux (GitHub) |
 | 66f | **New:** the budget mode of an agent program (normal, slow, turbo, on hold) and how long | `factory_budget_mode` on an invented page (the sandbox has no factory: the service's refusal shows that the order arrived) | canvas-core `works` tests `a_budget_a_claim_and_live_mode_are_set_in_health`; snapshot `works-budget-dialog` | ✓ Windows, Linux (GitHub) |
@@ -246,11 +247,19 @@ fixed-size chips) have these checks, on a separate canvas of the sandbox
 | V6 | **Where a group's passive sessions are, in remote mode** (`--remote loopback`; WI-021) | `remote_group_passive_sessions`: the sidebar's “⟲ Passive sessions 1” row opens the group's passive panel (title with the count, “They belong to this group”, the session with its state and *Run now* / *Pause*, “Canvas-wide agents · 0” apart); the title chip (“⟲ 1 passive”, or compact “⟲ 1”) opens the same panel; *Open* shows the session's panel (with *Group's passive*); no session starts. Row 25 creates its passive session from the empty group's ⟲ + passive chip: the panel's empty state (“No passive sessions in this group yet”) and *+ Create a passive session for this group…*, then the chip reads ⟲ 1 | ✓ |
 | V7 | **Levels of the canvas** (near, middle, far; design §11) | `canvas_levels`: with an invented factory the group is a frame from the middle (click a live worker to open its read-only transcript viewer) and a tile from far; near keeps its boxes. Both clients draw live rows at each level. `L` locks the level; a double-click on the tile goes in and starts nothing | ✓ |
 
+Factory Queue, Needs you and Goals use the same source buttons and counts in the dashboard and text view. Filtering is local and changes no work. Bulk actions use only matching items.
+Health shows today's rule decisions and opens the factory file in the Notebook in both views. The controls self-test reorders five visible steps of an accepted goal during a manual pause.
+Overview and Queue show owner waits and the current holder of a shared resource. A provider outage appears as an offline wait with a retry time, not a failed step.
+
 ## Last run
 
 Factory reading pages: the HTML dashboard keeps **Talk about this**, **Threads**
 and **+ New thread** together. Row 66 checks the terminal entry. Last local
 check: headless Edge with scripts disabled and the core dashboard tests.
+
+Factory Overview: 66b also waits for the live Overview DOM before opening
+the lead. The HTML ledger, search and source switch are GUI-only. Both
+clients send composer text to the lead.
 
 Factory lead: native providers use the canvas terminal tile in both full and
 side layouts. Row 66b checks thread entry points and the legacy page; desktop
