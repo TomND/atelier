@@ -474,6 +474,14 @@ impl<'a> Core<'a> {
                     || !facts.asks.keepers(key).is_some_and(super::asks::is_open) || super::policy::rule(facts, item, rec).is_none() { continue; }
                 self.take_question_back(key.clone(), "");
             }
+            if let Some(rec) = self.s.items.get_mut(&item.id)
+                && rec.yes.is_some() && rec.yes_by.is_none()
+                && let Some((key, _)) = rec.yes_id.rsplit_once('@')
+                && let Some(ask) = facts.asks.keepers(key).filter(|a| !a.new.start_rule.is_empty() && a.answer.as_ref().is_some_and(|a| a.by.starts_with("rule: ")))
+            {
+                let yes = rec.yes.take();
+                if super::policy::rule(facts, item, rec).as_ref() == Some(&ask.new.start_rule) { rec.yes = yes; }
+            }
             if !item.discovery || facts.file.planner_agent().is_none() { continue; }
             let Some(rec) = self.s.items.get_mut(&item.id) else { continue };
             if rec.planned.is_none() && rec.maker_run.is_none() && rec.yes.is_none() && rec.tries == 0 {

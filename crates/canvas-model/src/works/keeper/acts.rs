@@ -385,6 +385,13 @@ impl Core<'_> {
             }
             self.s.asked.remove(&key);
             self.s.heard.insert(key.clone(), ask.rev);
+            if !rec.new.start_rule.is_empty() && rec.why == AskWhy::Start && ask.answer.as_ref().is_some_and(|a| a.by.starts_with("rule: ")) {
+                let valid = self.item(&rec.of).zip(self.s.items.get(&rec.of)).is_some_and(|(item, state)| {
+                    rec.yes_for == super::lanes::yes_for(&state.hint, &item.text_hash)
+                        && super::policy::rule(facts, item, state).as_ref() == Some(&rec.new.start_rule)
+                });
+                if !valid { self.ask_once_more(&key, &rec); continue; }
+            }
             if ask.answer.as_ref().is_some_and(|a| a.taken) {
                 // Nobody but a person answers a question of the Keeper.
                 self.ask_once_more(&key, &rec);

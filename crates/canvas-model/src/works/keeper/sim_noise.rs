@@ -3134,6 +3134,39 @@ fn at_the_forge(s: &mut Sim, id: &str, is: PullIs) {
 }
 
 #[test]
+fn removing_a_rule_before_a_start_or_reopening_its_answer_stops_the_start() {
+    for reopen in [false, true] {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        s.facts.file.more.rights.push("post-devlog".into());
+        s.state.items.entry("A".into()).or_default().hint.action = Some(StandingAction::Publish { place: "devlog".into() });
+        s.tick();
+        assert_eq!(s.facts.asks.rule_log.len(), 1);
+        if reopen {
+            let id = s.facts.asks.list[0].id.clone();
+            s.facts.asks.reopen(&id, &Actor::human()).unwrap();
+        } else {
+            s.facts.file.more.rights.clear();
+        }
+        s.wait(MIN);
+        assert_eq!((s.active().len(), s.asks().len(), s.facts.asks.rule_log.len()), (0, 1, 1));
+    }
+}
+
+#[test]
+fn a_rule_answer_is_not_a_retry_after_a_worker_crash() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.item("A").owner_request = Some("R".into());
+    s.state.items.entry("A".into()).or_default().hint.action = Some(push("origin", "playtest"));
+    s.wait(MIN);
+    let run = s.active()[0].clone();
+    s.end(&run, Outcome::Crashed("worker stopped".into()), None);
+    s.restart();
+    s.wait(MIN);
+    assert_eq!((s.state.runs.len(), s.facts.asks.rule_log.len()), (1, 1));
+    assert_eq!(s.asks(), ["Run this again? A"]);
+}
+
+#[test]
 fn an_audit_batch_goes_to_one_planner_and_the_order_is_used() {
     let mut s = sim().stage("build", 1);
     s.unit("G", Level::Goal);
