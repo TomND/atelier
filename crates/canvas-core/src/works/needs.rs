@@ -452,7 +452,7 @@ fn detail(app: &App, page: &FactoryPage, need: &NeedView, rows: &mut Rows) {
             if one.open.is_empty() { rows.text(&format!("Evidence: {}", clean(label)), fg(GRAY)); }
             else { rows.buttons(vec![Button::new(&clean(label), Action::OpenProof(one.open.clone()))]); }
         }
-        if fold && !expanded && (need.kind == NeedKind::Approve || !need.stakes.is_empty() || !need.undo) {
+        if fold && !expanded && need.kind != NeedKind::Standing && (need.kind == NeedKind::Approve || !need.stakes.is_empty() || !need.undo) {
             rows.text("Read More before deciding.", bold(ATTENTION));
             return;
         }

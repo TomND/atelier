@@ -779,7 +779,7 @@ impl<'a> Core<'a> {
         if (maintenance || (checker.is_some() || all.publishes) && all.proof && all.undo.is_some() && super::decide::local_goal(facts, todo, rec))
             && stakes(&[&all], &rec.seen, approval).iter().all(|s| *s == crate::works::Stake::Publish)
         {
-            let visible = for_round || all.visible == Some(true) || todo.class == super::queue::ItemClass::RoundNote;
+            let visible = for_round || all.visible == Some(true) || todo.lane == Some(Lane::Show) || todo.class == super::queue::ItemClass::RoundNote;
             lane = if visible && !maintenance && !open_request { Lane::Show } else { Lane::Do };
         }
         let in_round = |lane: Lane, said: &str| if for_round && lane == Lane::Show { format!("{NEW_PART}{said}") } else { said.to_owned() };

@@ -102,8 +102,15 @@ impl Eyes {
 
     /// Steps of the person, ready to start.
     fn add(&self, titles: &[&str]) -> Result<()> {
+        let goal = "Paint the controls";
+        if self.id(goal).is_err() {
+            let op = json!({ "op": "add", "board": NAME, "title": goal, "status": "todo", "level": "goal" });
+            self.conn.tx.send(ClientMsg::Bus { json: json!({ "action": "todos", "op": op }).to_string() })?;
+            self.book("the accepted goal", |todos| todos.iter().any(|t| t["title"] == goal && t["status"] == "todo"))?;
+        }
+        let parent = self.id(goal)?;
         for title in titles {
-            let op = json!({ "op": "add", "board": NAME, "title": title, "status": "todo", "level": "step" });
+            let op = json!({ "op": "add", "board": NAME, "title": title, "status": "todo", "level": "step", "parent": parent, "lane": "show" });
             self.conn.tx.send(ClientMsg::Bus { json: json!({ "action": "todos", "op": op }).to_string() })?;
         }
         Ok(())
@@ -249,8 +256,10 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, log: &Path, doc: &Doc, ui: Res
     at_once(&mut ui, "Pause new work")?;
     eyes.page("the pause", |page| (page.state == RunState::Paused).then_some(()))?;
     let titles = ["Alpha one", "Alpha two", "Alpha three", "Beta one", "Beta two"];
+    // The stand-in planner already has the plan for the fixture goal.
+    std::fs::write(log.join(format!("known-{factory}")), "PAI-001\n")?;
     eyes.add(&titles)?;
-    eyes.page("five steps that wait", |page| (page.queue.len() == 5).then_some(()))?;
+    eyes.page("five steps that wait", |page| (page.queue.len() == 5 && page.queue_counts.get("owner") == Some(&5)).then_some(()))?;
     let id = |eyes: &Eyes, title: &str| eyes.id(title);
     let (alpha, beta) = (id(&eyes, "Alpha one")?, id(&eyes, "Beta two")?);
 

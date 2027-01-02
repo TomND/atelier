@@ -736,7 +736,10 @@ impl Seen<'_> {
     fn queue(&self, todos: &[Todo]) -> Vec<String> {
         let known: BTreeSet<_> = todos.iter().map(|t| t.id.as_str()).collect();
         let waits: BTreeMap<&str, &Waits> = self.waits.iter().map(|(id, wait)| (id.as_str(), wait)).collect();
-        let shows = |id: &str| waits.get(id).is_some_and(|wait| if known.contains(id) { wait.for_a_place() } else { wait_shows(wait) && !matches!(wait, Waits::Hold(_) | Waits::Aside(_)) });
+        let paused = !self.state.emergency && (matches!(self.state.engine, Engine::Paused { .. }) || self.facts.stop == Stop::Pause);
+        let shows = |id: &str| waits.get(id).is_some_and(|wait| if known.contains(id) {
+            wait.for_a_place() || paused && matches!(wait, Waits::Paused(why) if why.starts_with("the factory is paused") || why == "the pause file is there")
+        } else { wait_shows(wait) && !matches!(wait, Waits::Hold(_) | Waits::Aside(_)) });
         let items = &self.facts.items;
         order(items, &self.state.items, self.state.live.is_some()).into_iter().map(|n| &items[n].id).filter(|id| shows(id)).cloned().collect()
     }
@@ -1225,6 +1228,18 @@ mod tests {
         book.todos[0].requested_by = Some(RequestedBy { source: "chat".into(), account: "42".into(), ..Default::default() });
         let input = page(&view, Some(&book), person, &offer, NOW);
         assert!(input.owner_messages.contains(&book.todos[0].id));
+    }
+
+    #[test]
+    fn a_manual_pause_keeps_ready_steps_reorderable_but_not_timed_work() {
+        let mut state = KeeperState::default();
+        for id in ["A", "B"] { state.items.insert(id.into(), ItemRec { stage: "build".into(), ..Default::default() }); }
+        state.items.get_mut("B").unwrap().not_before_ms = Some(NOW + HOUR);
+        let facts = Facts { approved: true, file: spec(), stop: Stop::Pause, items: vec![item("A"), item("B")], ..Default::default() };
+        let clock = Clock { wall_ms: NOW, ..Default::default() };
+        let seen = Seen { state: &state, facts: &facts, clock, waits: decide::waits(&state, &facts, &clock) };
+        let todos = ["A", "B"].map(|id| Todo { id: id.into(), ..Default::default() });
+        assert_eq!(seen.queue(&todos), ["A"]);
     }
 
     #[test]
