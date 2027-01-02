@@ -537,6 +537,7 @@ behaviour, shortcuts, and agent-specific details.
 | Factory: filter the queue or the finished results | **Filter** | `F` |
 | GUI: zoom the whole window, including HTML, or reset to 100%. Saved per window. With terminal focus Ctrl stays with the program; Command still zooms on macOS. | Canvas wheel zoom and plain `+` / `-` remain separate | `Ctrl+=` or `Ctrl++` · `Ctrl+-` · `Ctrl+0` (Command on macOS) |
 | Factory: switch the GUI between the HTML dashboard and text | The working view includes stage details, decision buttons, request progress, unread threads and goal evidence. Arrows and paging in the app use the text grid. | `H` |
+| Factory: follow one item | In the HTML dashboard, open **Details** on a request, step or need. **Activity** shows recent outcomes in UTC, with a source filter and a single expandable row per loop and day for checks with no findings. **Show new** brings in updates while you read. | Click |
 | Help | toolbar `?` | `?` |
 
 While a terminal has focus, every key goes to Copilot (including Ctrl+G,

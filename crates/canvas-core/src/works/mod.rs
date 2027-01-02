@@ -179,6 +179,9 @@ pub struct State {
     pub(crate) sel_at: HashMap<Screen, usize>,
     pub(crate) drawn: rows::Drawn,
     dashboard: Option<rows::dashboard::Dashboard>,
+    reading: String,
+    visits: HashMap<String, u64>,
+    previous_visit: Option<u64>,
     /// Keyboard navigation uses the native grid and its exact scroll positions.
     native: bool,
     /// The pages of tiles, by factory and tile.
@@ -229,6 +232,7 @@ impl State {
 /// The page's commands (`dialogs::Action::Works`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    Reading(String),
     /// Views a screen of a factory (empty: the one shown), at a line. A jump
     /// (back returns).
     Show { factory: String, screen: Screen, item: String },
@@ -427,6 +431,13 @@ pub fn run(app: &mut App, action: Action) {
     }
     let factory = data::current(app).map(|f| f.id.clone()).unwrap_or_default();
     match action {
+        Action::Reading(item) => {
+            if item == "activity" && app.works.reading != item {
+                let now = data::now(app);
+                app.works.previous_visit = app.works.visits.insert(factory, now);
+            }
+            app.works.reading = item;
+        }
         Action::Show { factory: other, screen, item } => {
             let factory = if other.is_empty() { factory } else { other };
             app.navigate(Space::Works, NavTarget::Works { factory, screen, item });
@@ -821,6 +832,7 @@ pub fn click(app: &mut App, hit: Hit, mouse: MouseEvent) {
 pub fn open(app: &mut App, target: NavTarget) {
     match target {
         NavTarget::Works { factory, screen, item } => {
+            app.works.reading.clear();
             if !factory.is_empty() && app.works.page.is_some() && app.works.factory(&factory).is_none() {
                 return app.notify("That factory is not on this canvas any more.", false);
             }

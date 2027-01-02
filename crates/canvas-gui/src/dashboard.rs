@@ -20,6 +20,14 @@ struct Document {
 }
 
 impl Document {
+    fn script(&self, change: Value) -> String {
+        let patch = include_str!("dashboard.js");
+        if !self.source.contains("id='reading'") { return format!("({patch})({change})"); }
+        let css = json!(include_str!("factory_detail.css"));
+        let mount = include_str!("factory_detail.js");
+        format!("(() => {{ const result = ({patch})({change}); if (result === 'applied') ({mount})(document.querySelector('body > main'), {css}); return result; }})()")
+    }
+
     fn parts(&self) -> Vec<String> {
         let marker = format!("href='https://factory.canvas.invalid/{}/", self.token);
         let frame = format!("data-frame='{}'", self.token);
@@ -34,7 +42,7 @@ impl Document {
         if old.first() != new.first() { return None; }
         let (at, remove, insert) = splice(&old[1..], &new[1..]);
         let data = json!({"base":self.token,"next":next.token,"at":at,"remove":remove,"insert":insert});
-        Some(format!("({})({data})", include_str!("dashboard.js")))
+        Some(self.script(data))
     }
 }
 
@@ -95,7 +103,7 @@ impl Surface {
                 if state["report"] == self.loaded && state["visible"] == true && state["view"] == "plain" && state["views"][0]["loading"] == false {
                     self.mount = None;
                     let (send, reply) = crossbeam_channel::bounded(1);
-                    let script = format!("({})({})", include_str!("dashboard.js"), json!({"base":shown.token,"next":shown.token,"at":0,"remove":0,"insert":[]}));
+                    let script = shown.script(json!({"base":shown.token,"next":shown.token,"at":0,"remove":0,"insert":[]}));
                     web.eval(&script, send);
                     self.pending = Some(Pending { next: shown.clone(), reply, since: Instant::now() });
                 } else if start.elapsed() > Duration::from_secs(10) {
@@ -117,7 +125,7 @@ impl Surface {
             }
         }
         self.loaded.clone_from(&pane.id);
-        self.mount = source.contains("<section data-window=").then(Instant::now);
+        self.mount = (source.contains("<section data-window=") || source.contains("id='reading'")).then(Instant::now);
         self.shown = Some(next);
         None
     }

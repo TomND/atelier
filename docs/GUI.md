@@ -437,6 +437,11 @@ inbox (README, Reports) gets the same treatment: a toast with its title and
 publisher and a flashing button while the window is in the background
 (`Platform::report_arrived`).
 
+**Factory reading pages.** Details and Activity use a fixed host renderer over
+the current page and todo book. Links index the current dashboard frame.
+`python tools/test-factory-detail.py` checks the DOM in headless Edge with
+Playwright. The visit marker lasts for the current window, per factory.
+
 **Factory dashboard.** The GUI lays a script-free document over the Factory
 rows, inside the native sidebar and above the composer. `H` toggles the text
 grid. The document uses escaped spans, CSS columns, stage cards and SVG trends.

@@ -15,6 +15,7 @@ use crate::view::{HtmlOrigin, HtmlPane, HtmlSource};
 use crate::works::{Screen, data, health, loops, main_rows, overview, pages, tell};
 
 const URL: &str = "https://factory.canvas.invalid/";
+mod reading;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Frame {
@@ -87,6 +88,9 @@ pub fn dashboard_link(app: &mut App, url: &str) {
     app.works.tell.active = false;
     app.set_focus(Focus::Canvas);
     let tile = matches!(&action, Action::Show { screen: Screen::Overview, item, .. } if item.starts_with("tile:"));
+    if matches!(action, Action::LeadInput(_)) && !app.works.reading.is_empty() {
+        crate::works::run(app, Action::LeadPanel(true));
+    }
     crate::works::run(app, action);
     if tile {
         app.works.native = true;
@@ -114,6 +118,14 @@ fn render(app: &App, token: Option<&str>) -> Frame {
     let class = if app.works.chat_side { "with-lead" } else if app.works.chat_open { "chat" } else if calm { "brief" } else if screen == Screen::Overview { "working" } else { "detail" };
     let frame = Frame { factory: page.map(|p| p.id.clone()).unwrap_or_default(), screen, body: format!("<main class='{class}' data-screen='{}' data-frame='{}'>", screen.key(), token.unwrap_or_default()), actions: Vec::new() };
     let mut w = Writer { app, page, token, frame };
+    if token.is_some() && let Some(page) = page && data::condition(app) == data::Condition::Shown {
+        if !app.works.reading.is_empty() && !app.works.chat_open {
+            w.reading(page, &app.works.reading);
+            return w.frame;
+        }
+        let activity = w.link(&Action::Reading("activity".into()));
+        let _ = write!(w.frame.body, "<a class='btn'{activity}>Activity →</a>");
+    }
     if let Some(p) = page.filter(|p| p.layout.version == 1 && !p.layout.accent.is_empty()) {
         let css = format!(":root {{ --accent: {}; }}", p.layout.accent);
         if let Ok(color) = canvas_model::works::layout::accent(&css) {
@@ -289,6 +301,10 @@ impl Writer<'_> {
             end = s.x + super::text_width(&s.text) as u16;
         }
         if group { self.frame.body.push_str("</span>"); }
+        if let Some(p) = place && ["request:", "step:", "need:"].iter().any(|prefix| p.id.starts_with(prefix)) {
+            let href = self.link(&Action::Reading(p.id.clone()));
+            let _ = write!(self.frame.body, "<a{href}>Details →</a>");
+        }
         let _ = write!(self.frame.body, "</{tag}>");
         if let (Some(id), Some(page)) = (place.and_then(|p| p.id.strip_prefix("request:")), self.page)
             && let Some(r) = page.requests.iter().find(|r| r.id == id && r.of > 0)
