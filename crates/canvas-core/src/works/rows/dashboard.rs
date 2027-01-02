@@ -157,6 +157,13 @@ fn render(app: &App, token: Option<&str>) -> Frame {
     let mut y = 0;
     while y < rows.len() {
         let part = w.frame.body.len();
+        if token.is_some() && screen == Screen::Queue && rows.headings.iter().any(|(at, title)| *at == y && title.starts_with("ON HOLD"))
+            && let Some((waiting, _)) = rows.headings.iter().find(|(at, title)| *at > y && title.starts_with("WAITING,"))
+        {
+            w.queue_columns(&rows, y, *waiting);
+            w.end_part(part);
+            break;
+        }
         if let Some((range, index)) = rows.panels.iter().find(|(r, _)| r.start == y)
             && let Some(page) = page && let Some(panel) = page.layout.panels.get(*index)
         {
@@ -227,6 +234,22 @@ fn render(app: &App, token: Option<&str>) -> Frame {
 }
 
 impl Writer<'_> {
+    fn queue_columns(&mut self, rows: &Rows, held: usize, waiting: usize) {
+        self.frame.body.push_str("<div class='grid queue-order'>");
+        for (range, label) in [(waiting..rows.len(), "Waiting"), (held..waiting, "On hold")] {
+            let _ = write!(self.frame.body, "<section aria-label='{label}'>");
+            for i in range {
+                if rows.lines[i].spans.iter().any(|s| s.text == "Select a todo to move it or to hold it.") {
+                    if self.page.is_some_and(|p| p.chat.terminal) { self.frame.body.push_str("<div class='row'><span class='muted'>Select a step to discuss its place with the lead.</span></div>"); }
+                    continue;
+                }
+                self.line(rows, i, 0..rows.width);
+            }
+            self.frame.body.push_str("</section>");
+        }
+        self.frame.body.push_str("</div>");
+    }
+
     /// Only app-created destinations can enter the dashboard bridge.
     fn markdown(&mut self, text: &str) {
         use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
@@ -444,6 +467,10 @@ mod tests {
             assert!(!frame.actions.iter().any(|a| matches!(a, Action::Answer { .. } | Action::Control(_) | Action::Good(_) | Action::Loop { .. } | Action::QueueAsk { .. } | Action::NewGoal)), "{view:?}");
             if view == Screen::Health { assert!(frame.actions.contains(&Action::StopNow(false))); }
             if view == Screen::Needs { assert!(frame.body.contains("PNG only") && frame.body.contains("class='choice'")); }
+            if view == Screen::Queue {
+                assert!(frame.body.find("WAITING, IN THIS ORDER").unwrap() < frame.body.find("ON HOLD").unwrap());
+                assert!(frame.body.contains("Check is full") && !frame.body.contains("Release these"));
+            }
         }
     }
 

@@ -49,6 +49,14 @@ html:has(.factory-ui) {scroll-padding-top:84px}
 }
 @media(max-height:460px) {.factory-ui .part .lead-entry {position:static}}
 
+.factory-ui .part .queue-order {grid-template-columns:minmax(0,3fr) minmax(0,2fr)}
+.factory-ui .queue-order > section {max-height:55dvh;overflow:auto}
+.factory-ui .queue-order > section .label {position:sticky;top:-16px;background:var(--surface);padding-block:10px;z-index:1}
+.factory-ui .queue-order .item .right {color:var(--attention);text-align:left}
+.factory-ui [data-window] .viewport {border:1px solid var(--edge);border-radius:var(--radius)}
+.factory-ui .viewport > a[href]:is(:hover,:focus-visible) {background:var(--selected);outline-offset:-3px}
+@media(max-width:740px) {.factory-ui .part .queue-order {grid-template-columns:1fr}}
+
 /* Keep the decision and its evidence beside the list, even after a refresh. */
 .factory-ui[data-screen=needs] .part .grid {grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
 .factory-ui[data-screen=needs] .grid > section:first-child {max-height:calc(100dvh - 200px);min-height:180px;overflow:auto;scrollbar-gutter:stable}
