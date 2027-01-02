@@ -45,6 +45,10 @@ function factoryReading(root, css) {
         const option = (i,label,cls) => Number.isSafeInteger(i) ? `<a class="${cls}" href="https://factory.canvas.invalid/${esc(root.dataset.frame)}/${i}${range}">${label}</a>` : '';
         return option(row.lead,icon('chat')+' Talk about this','btn primary')+option(row.newThread,'+ New thread','btn');
     };
+    function pointAt(row,range='') {
+        const box = view.querySelector('.bar .topic');
+        if (box) box.innerHTML = discuss(row,range);
+    }
     const icon = id => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${({pulse:'M1 12h5l4-9 4 18 4-9h5',chat:'M3 4h18v14H9l-6 4zM7 9h10M7 13h6',doc:'M5 2h9l5 5v15H5zM14 2v6h5M9 12h6m-6 4h6'})[id]}"/></svg>`;
     const tag = (s,cls='blue') => `<span class="tag ${cls}">${text(s)}</span>`;
     function glance() {
@@ -139,8 +143,24 @@ function factoryReading(root, css) {
     function select(start,length) {
         const box = view.querySelector('#selection');
         if (!box || !Number.isSafeInteger(d.lead)) return;
-        if (length>1200) { box.textContent = 'Select up to 1,200 characters.'; return; }
-        box.innerHTML = `<div class="row">${discuss(d,`?range=${start},${length}`)}</div>`;
+        if (length>1200) { box.textContent = 'Select up to 1,200 characters.'; pointAt(d); return; }
+        const range = `?range=${start},${length}`;
+        pointAt(d,range);
+        const label = document.createElement('label');
+        label.className = 'excerpt';
+        label.dataset.clearQuote = '';
+        const excerpt = [];
+        for (const el of view.querySelectorAll('.paper [data-start]')) {
+            const pos = Number(el.dataset.start);
+            if (pos >= start+length) break;
+            const part = Array.from(el.textContent).slice(Math.max(0,start-pos),start+length-pos).join('');
+            if (part) excerpt.push(part);
+        }
+        const quote = excerpt.join(' ');
+        label.title = 'Clear selection: '+quote;
+        label.innerHTML = `<input type="checkbox" role="button" aria-label="Clear selection"><span>“${esc(quote)}”</span> ×`;
+        view.querySelector('.bar .topic').append(label);
+        box.innerHTML = `<div class="row">${discuss(d,range)}</div>`;
     }
     function selection() {
         const sel = window.getSelection();
@@ -188,6 +208,7 @@ function factoryReading(root, css) {
             return `${dayHead}<button data-event="${i}" class="event ${e.checks?'quiet':''} ${selected?'selected':''}" aria-pressed="${selected}"><time>${time(e.at)}</time><span class="icon ${glyph==='!'?'warn':glyph==='✓'?'mint':'blue'}">${glyph}</span><span><strong>${headline(e)}</strong><small>${text(e.by || (e.loop?e.title:''))} · ${e.word==='Unknown'?'Result unknown':text(e.word)} · ${origins[e.source]}</small></span><span class="blue">›</span></button>`;
         }).join('');
         const e = chosen;
+        state.topic = e && fresh.get(id(e));
         state.ids = rows.map(id);
         return `<div class="crumb">${text(d.name)} <span>/</span> Activity</div><h1>Activity</h1>
         <div class="intro">${since?`Since your last visit at ${time(since)} · ${rows.filter(r=>r.at>since).length} updates · `:''}Newest first · UTC ${added?`<button data-new>Show new · ${added}</button>`:''}</div>
@@ -202,7 +223,9 @@ function factoryReading(root, css) {
         const open = old===state && view.querySelector('details')?.open;
         const focus = view.querySelector('input:focus')?.getAttribute('aria-label');
         const selectedRange = old===state && view.selectionKey;
-        view.innerHTML = `<div class="row bar">${link(d.home,'← Back')}<b>${text(d.name)}</b>${link(d.activity,icon('pulse')+' Activity')}${discuss(d)}${link(d.threadMenu,'Threads')}${d.currentThread?tag(d.currentThread):''}<span class="end">${d.emergency?'■ Emergency stop · ':''}${d.needs??0} decisions · ${d.failures??0} failures</span>${link(d.health,'Health and stop','warn')}</div>${glance()}<div class="shell">${sidebar()}<div class="reading-body">${d.kind==='Activity'?feed():d.kind==='Report'?report():detail()}</div></div>`;
+        const content = d.kind==='Activity'?feed():d.kind==='Report'?report():detail();
+        const topic = d.kind==='Activity'?state.topic:d.threads.find(t=>t.id===state.thread);
+        view.innerHTML = `<div class="row bar">${link(d.home,'← Back')}<b>${text(d.name)}</b>${link(d.activity,icon('pulse')+' Activity')}<div class="row topic">${discuss(topic?.lead!=null?topic:d)}</div>${link(d.threadMenu,'Threads')}${d.currentThread?tag(d.currentThread):''}<span class="end">${d.emergency?'■ Emergency stop · ':''}${d.needs??0} decisions · ${d.failures??0} failures</span>${link(d.health,'Health and stop','warn')}</div>${glance()}<div class="shell">${sidebar()}<div class="reading-body">${content}</div></div>`;
         if (open && view.querySelector('details')) view.querySelector('details').open = true;
         if (d.warning) view.querySelector('.reading-body').insertAdjacentHTML('afterbegin',`<p class="warn">Read only · ${text(d.warning)}</p>`);
         // Plain WebView2 can suppress all event listeners. Native checkbox
@@ -237,6 +260,11 @@ function factoryReading(root, css) {
         input.checked = false;
         const button = input.parentElement;
         const b = button.dataset;
+        if (b.clearQuote != null) {
+            window.getSelection()?.removeAllRanges(); view.selectionKey='';
+            view.querySelector('#selection').replaceChildren(); pointAt(d);
+            view.querySelector('.topic a')?.focus({preventScroll:true}); return;
+        }
         if (b.section != null) {
             const start = Number(b.section);
             let end = start;
@@ -248,7 +276,7 @@ function factoryReading(root, css) {
             select(start,end-start); view.selectionKey=`${start}:${end}`; return;
         }
         if (b.thread != null) {
-            state.thread = d.threads[b.thread].id; paint();
+            state.thread = d.threads[b.thread].id; view.selectionKey=''; paint();
             view.querySelector('.thread.open input')?.focus({preventScroll:true});
             view.querySelector(button.matches('.passage')?'.thread.open':'.passage.active')?.scrollIntoView({block:'nearest'});
             return;

@@ -22,7 +22,12 @@ main:has(#reading){padding:0;max-width:none}
 #reading .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:0;font:inherit;white-space:normal}
 #reading .end{margin-left:auto}
 #reading svg{display:inline-block;width:18px;height:18px;margin:0;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;vertical-align:-4px;flex:none}
-#reading .bar{background:var(--panel);border-bottom:1px solid var(--line);padding:14px 24px;gap:18px}
+#reading .bar{position:sticky;top:0;z-index:3;background:var(--panel);border-bottom:1px solid var(--line);padding:11px 24px;gap:8px 16px}
+#reading .bar>b,#reading .bar .tag{max-width:18ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#reading .bar .excerpt{display:flex;gap:6px;align-items:center;min-width:0;color:var(--blue);background:var(--sel)}
+#reading .excerpt span{max-width:min(25ch,55vw);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#reading :is(.passage,.thread,.record,.event){scroll-margin-top:135px}
+@media(max-width:600px){#reading .bar>b,#reading .bar .tag{display:none}#reading .bar .topic{order:-1;width:100%;gap:5px}#reading .bar .btn{padding:6px 9px}#reading .bar{font-size:13px}}
 #reading .glance{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:#11171f;border-bottom:1px solid var(--line);padding:8px 12px}
 #reading .glance>div{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:4px;padding:0 12px;border-right:1px solid var(--line)}
 #reading .glance>div:last-child{border:0}
@@ -104,7 +109,7 @@ main:has(#reading){padding:0;max-width:none}
 #reading .message{margin:14px 0;font-size:14px}#reading .message p{margin:5px 0 0 36px}
 #reading .avatar{width:26px;height:26px;font-size:12px}#reading .message time{color:var(--mut);font-size:12px}
 #reading #selection:not(:empty){margin-top:10px}
-@media(max-width:950px){#reading .paper{padding:16px}#reading #selection:not(:empty){position:fixed;bottom:8px;right:12px;z-index:2}}
+@media(max-width:950px){#reading .paper{padding:16px}}
 @media(max-width:600px){#reading :is(th,td){padding:6px 3px}#reading .thread,#reading .paper{padding:12px}}
 #reading .attempts{max-height:330px;overflow:auto}#reading .attempts div{padding:7px 0;border-bottom:1px solid var(--line);font-size:14px}
 @media(max-width:1250px){#reading .shell{grid-template-columns:1fr}#reading aside{display:none}#reading .grid{grid-template-columns:minmax(0,1.7fr) minmax(340px,1fr)}}

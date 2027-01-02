@@ -65,11 +65,12 @@ with sync_playwright() as driver:
     page.get_by_role('button', name='Asked by you', exact=False).first.press('Space')
     poll()
     assert page.locator('.event').count() == 1
-    paint(kind='Activity',key='activity',threadMenu=42,newThread=43,lead=44,events=[dict(at=data['now'],source=1,title='Reserve rig',word='Refused',by='Guide thread',actor=12,session='s1',lead=45)])
+    paint(kind='Activity',key='activity',threadMenu=42,newThread=43,lead=44,events=[dict(at=data['now'],source=1,title='Reserve rig',word='Refused',by='Guide thread',actor=12,session='s1',lead=45,newThread=46)])
     assert 'Guide thread' in page.inner_text('.event') and 'Refused' in page.inner_text('.record')
+    assert page.locator('.bar a.primary').get_attribute('href').endswith('/45')
     assert page.locator('.record a[href$="/12"]').count() == 1
     assert page.locator('a[href$="/42"]').inner_text() == 'Threads'
-    assert 'New thread' in page.locator('a[href$="/43"]').first.inner_text()
+    assert 'New thread' in page.locator('.bar a[href$="/46"]').inner_text()
     page.set_viewport_size({'width':320,'height':800})
     assert page.evaluate('document.documentElement.scrollWidth <= 320')
     page.set_viewport_size({'width':1440,'height':900})
@@ -88,12 +89,18 @@ with sync_playwright() as driver:
         window.getSelection().setBaseAndExtent(t,0,t,3)}''')
     poll()
     page.wait_for_selector('a[href$="/7?range=8,3"]', timeout=2000)
+    assert page.locator('.bar a.primary').get_attribute('href').endswith('/7?range=8,3')
+    assert 'Six' in page.inner_text('.bar .excerpt')
     paint(**report)
     assert page.locator('#selection a').first.get_attribute('href').endswith('/7?range=8,3')
     assert page.locator('#selection a').last.get_attribute('href').endswith('/8?range=8,3')
+    page.locator('.bar .excerpt').click()
+    poll()
+    assert '?range=' not in page.locator('.bar a.primary').get_attribute('href')
     page.locator('.section-pick').first.click()
     poll()
     assert '?range=0,' in page.locator('#selection a').first.get_attribute('href')
+    assert 'Results' in page.inner_text('.bar .excerpt')
     page.locator('.passage').click()
     poll()
     assert 'Which chapters?' in page.inner_text('.thread.open')
@@ -101,4 +108,10 @@ with sync_playwright() as driver:
     report['threads'][0]['passage']['start'] = 2
     paint(**report)
     assert not page.locator('.passage').count() and 'Passage unavailable' in page.inner_text('.thread')
+    paint(**(report | dict(key='report:long',blocks=[['h','Findings']]+[['p','A long paragraph. '*40]]*50)))
+    page.evaluate('window.scrollTo(0,2000)')
+    assert page.locator('.bar').bounding_box()['y'] == 0
+    assert '?range=' not in page.locator('.bar a.primary').get_attribute('href')
+    page.set_viewport_size({'width':320,'height':750})
+    assert page.locator('.bar').bounding_box()['height'] < 170
     browser.close()

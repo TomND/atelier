@@ -454,6 +454,9 @@ belonging to this factory. Opening that link does not resume the session.
 The four short lines above each reading page keep Now, Latest input,
 Output and Health visible when the side terminal hides the wide sidebar.
 Each speech bubble points the selected thread at that specific record.
+The discussion bar follows the selected event, comment or report passage.
+It stays in view on long pages. Clear a quoted passage with its × before
+discussing the report as a whole.
 
 **Factory dashboard.** The GUI lays a script-free document over the Factory
 rows, inside the native sidebar and above the composer. `H` toggles the text
