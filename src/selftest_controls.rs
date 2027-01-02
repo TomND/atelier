@@ -178,24 +178,6 @@ fn go<U: Ui>(ui: &mut U, name: &str, there: &str) -> Result<()> {
     }
 }
 
-/// Tells the factory something of this kind.
-fn tell<U: Ui>(ui: &mut U, kind: &str, text: &str) -> Result<()> {
-    ui.send(b"/")?;
-    std::thread::sleep(Duration::from_millis(300));
-    for _ in 0..5 {
-        if ui.text().contains(&format!("{kind} ▾")) {
-            break;
-        }
-        ui.send(b"\t")?;
-        std::thread::sleep(Duration::from_millis(300));
-    }
-    ensure!(ui.text().contains(&format!("{kind} ▾")), "no kind {kind:?}\n{}", ui.text());
-    ui.send(text.as_bytes())?;
-    ui.wait(text, SECS, |t| t.contains(text))?;
-    std::thread::sleep(Duration::from_millis(100));
-    ui.send(b"\r")
-}
-
 pub(super) fn control_steps<U: Ui>(instance: &Instance, work: &Path, env: &[(&str, &Path)], start: &impl Fn(&[String], &[(&str, &Path)]) -> Result<U>) -> Result<()> {
     step("the controls of a real factory: hold, move and release, budget, claim, live work, a question, many results, an approval, stop and disconnect; each one by what the service stores or sends");
     let home = instance.home.join("factory-controls");
@@ -334,7 +316,9 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, log: &Path, doc: &Doc, ui: Res
     ui.wait("the end of the message", SECS, |t| !t.contains("4 todos are accepted"))?;
 
     // A question, and its answer.
-    tell(&mut ui, "Question", "How many brushes are there?")?;
+    // The composer now always addresses the lead. Exercise explicit legacy
+    // operations directly, without sending any text to a real agent.
+    eyes.op(json!({"op":"tell", "factory":factory, "kind":"question", "text":"How many brushes are there?"}))?;
     eyes.page("the answer", |page| page.requests.iter().any(|one| one.question && one.answer.as_ref().is_some_and(|answer| answer.text.contains("Seven brushes"))).then_some(()))?;
     go(&mut ui, "Overview", "ANSWERS TO YOUR QUESTIONS")?;
     press(&mut ui, "How many brushes", |t| t.contains("The answer"))?;
@@ -342,7 +326,7 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, log: &Path, doc: &Doc, ui: Res
     ui.wait("the end of the answer", SECS, |t| !t.contains("The answer"))?;
 
     // "Do it now" makes the live time, and the person ends it.
-    tell(&mut ui, "Do it now", "Make the sky blue")?;
+    eyes.op(json!({"op":"tell", "factory":factory, "kind":"live", "text":"Make the sky blue"}))?;
     eyes.page("the live time", |page| (page.live_until_ms > now_ms()).then_some(()))?;
     go(&mut ui, "Health", "YOU WORK ALONG")?;
     at_once(&mut ui, "I am away: end this now")?;

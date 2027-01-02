@@ -1403,11 +1403,11 @@ and double-click to resume in a terminal. Close it before sending from Factory.
 
 The lead can act for you through Atelier. It receives current factory files,
 rules, work, recent results, health, brief and notes in `.canvas/lead/` each
-turn. It is instructed to keep `MEMORY.md` current and file ideas and problems
-with `atelier factory request @owner` (the service supplies your words).
+turn. It is instructed to keep `MEMORY.md` current, act on management orders
+in the same turn, and reserve `atelier factory request @owner` for deliverables.
 `atelier factory transcript RUN` reads the latest 128 KiB of a worker log.
-Use `/read Why is this waiting?` for discussion or `/request Check the draft`
-to queue work directly. Tab switches Chat/Task. Esc leaves input, then chat.
+Use `/read Why is this waiting?` for discussion. Even `/request` goes to the
+lead. Esc leaves input, then chat.
 Drop files or paste a screenshot with Ctrl+V in the chat input. **New topic**
 starts `/topic Title: message` in the same session. `/search words` filters
 recent turns, newest first; `/search` clears it. **Stop** targets only that turn.
@@ -1578,11 +1578,8 @@ stop` it does not.
   the question. Work of which only the worker says that a user sees nothing is one
   closed line, *Nothing visible, says the worker*, with its own *All of these N are
   good*. *Needs you* does not count it.
-- **Tell the factory** (`/`, the last line): *Do it now* goes before all other work;
-  Tab changes that to *Task*, which waits its turn, *Question* or *Rule*. One run
-  that can only read answers a question; the answer comes to its line and into the
-  Outbox. A rule is written, word for word and with the date, at the end of the
-  first file in `rules:`.
+- **Talk to the lead** (`/`, the last line, or `C`): Enter sends your text to
+  the factory lead. If the lead is unavailable the text stays in the draft.
 - **You work along** (live mode): *Do it now* starts it. For 45 minutes long work
   waits, and your steps get one place more. *Health › I am away: end this now* ends it
   before its time.

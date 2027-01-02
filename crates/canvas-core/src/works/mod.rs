@@ -134,7 +134,6 @@ pub struct State {
     chat_open: bool,
     chat_side: bool,
     chat_search: String,
-    chat_drafts: forms::Texts,
     /// The selected line of each screen (its id).
     pub selected: HashMap<Screen, String>,
     pub scroll: HashMap<Screen, usize>,
@@ -523,16 +522,15 @@ pub fn run(app: &mut App, action: Action) {
             if open { app.set_focus(Focus::Canvas); }
         }
         Action::NextNeed => needs::next(app),
-        Action::TellStart(kind) => {
+        Action::TellStart(_) => {
             if data::current(app).is_none() {
                 return app.notify("Choose a factory first.", false);
             }
             app.set_focus(Focus::Canvas);
             app.works.tell.active = true;
-            app.works.tell.kind = kind.unwrap_or(app.works.tell.kind);
+            app.works.tell.kind = TellKind::Chat;
         }
-        Action::TellKind(Some(kind)) => app.works.tell.kind = kind,
-        Action::TellKind(None) => tell::turn(app, 1),
+        Action::TellKind(_) => app.works.tell.kind = TellKind::Chat,
         Action::TellSend => tell::submit(app),
         Action::Answer { need, rev, choice, sure } => needs::give(app, &need, rev, choice, sure),
         Action::AnswerLines { list, lines, choice, sure } => needs::give_lines(app, &list, lines, choice, sure),

@@ -276,7 +276,9 @@ pub(super) fn told(app: &App) -> String {
 
 #[test]
 fn enter_sends_one_operation() {
-    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    let mut page = demo::paint_app();
+    page.chat.agent = "writer".into();
+    let (mut app, sent) = shown(vec![page]);
     app.set_focus(Focus::Canvas);
     screen(&mut app, 120, 40);
     // Letters are text here, not commands.
@@ -287,7 +289,7 @@ fn enter_sends_one_operation() {
     let out = ops(&sent);
     assert_eq!(out.len(), 1, "{out:?}");
     let (op, request) = &out[0];
-    assert_eq!((op["op"].as_str(), op["kind"].as_str(), op["text"].as_str(), op["factory"].as_str()), (Some("tell"), Some("live"), Some("Make the brush bigger, n v g 1"), Some(demo::paint_app().id.as_str())));
+    assert_eq!((op["op"].as_str(), op["kind"].as_str(), op["text"].as_str(), op["factory"].as_str()), (Some("tell"), Some("chat"), Some("Make the brush bigger, n v g 1"), Some(demo::paint_app().id.as_str())));
     assert!(!app.works.tell.input.text.is_empty(), "it stays until the service took it");
     assert!(screen(&mut app, 120, 40).contains("sending…"));
     answer(&mut app, request, true, "");
@@ -296,11 +298,13 @@ fn enter_sends_one_operation() {
 
 #[test]
 fn a_refusal_gives_the_text_back() {
-    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    let mut page = demo::paint_app();
+    page.chat.agent = "writer".into();
+    let (mut app, sent) = shown(vec![page]);
     app.set_focus(Focus::Canvas);
     type_(&mut app, "/Go");
     key(&mut app, KeyCode::Tab);
-    assert_eq!(app.works.tell.kind, TellKind::Task);
+    assert_eq!(app.works.tell.kind, TellKind::Chat);
     key(&mut app, KeyCode::Enter);
     let request = ops(&sent)[0].1.clone();
     answer(&mut app, &request, false, "The factory is stopped.");
@@ -339,7 +343,9 @@ fn offline_keeps_the_text_and_sends_nothing() {
 
 #[test]
 fn no_answer_is_said() {
-    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    let mut page = demo::paint_app();
+    page.chat.agent = "writer".into();
+    let (mut app, sent) = shown(vec![page]);
     app.works.tell.input.set("Go");
     run(&mut app, Action::TellSend);
     assert_eq!(ops(&sent).len(), 1);
@@ -938,10 +944,10 @@ fn an_answer_stands_at_its_question_and_a_new_rule_says_so() {
     go(&mut app, Screen::Rules, "");
     let text = screen(&mut app, 120, 50);
     assert_eq!(text.matches("new, ").count(), 1, "{text}");
-    // Each kind says what the factory does with it.
-    for (kind, words) in [(TellKind::Question, "An agent answers it. Nothing is changed"), (TellKind::Rule, "It goes into the rules that all agents follow")] {
+    // Even older shortcuts address the lead.
+    for kind in [TellKind::Question, TellKind::Rule] {
         run(&mut app, Action::TellStart(Some(kind)));
-        assert!(screen(&mut app, 120, 50).contains(words));
+        assert!(screen(&mut app, 120, 50).contains("Talk to the lead"));
     }
 }
 
@@ -981,7 +987,7 @@ fn a_rule_opens_its_file_in_the_notebook() {
     assert_eq!(app.space, Space::Notebook);
     app.nav_back();
     run(&mut app, Action::TellStart(Some(TellKind::Rule)));
-    assert!(app.works.tell.active && app.works.tell.kind == TellKind::Rule && ops(&sent).is_empty());
+    assert!(app.works.tell.active && app.works.tell.kind == TellKind::Chat && ops(&sent).is_empty());
 }
 
 #[test]
@@ -1060,7 +1066,7 @@ fn lead_formats_tables_and_code_without_trusting_agent_markup() {
 }
 
 #[test]
-fn chat_and_queued_requests_are_separate_explicit_sends() {
+fn all_factory_text_goes_to_the_lead_even_after_tab_or_a_request_prefix() {
     let mut page = demo::paint_app();
     page.chat.agent = "writer".into();
     let (mut app, sent) = shown(vec![page]);
@@ -1072,10 +1078,16 @@ fn chat_and_queued_requests_are_separate_explicit_sends() {
     assert_eq!(ops(&sent).len(), 1);
     assert!(app.works.pending.values().any(|p| matches!(p.what, send::What::Works(Op::Tell { kind: TellKind::Chat, .. }))));
     let (mut app, _sent) = shown(vec![data::current(&app).unwrap().clone()]);
-    run(&mut app, Action::Chat(true));
-    tell::text(&mut app, "/request Check the draft");
+    run(&mut app, Action::TellStart(None));
+    tell::text(&mut app, "/request Pause all builds until I say so");
+    key(&mut app, KeyCode::Tab);
     tell::submit(&mut app);
-    assert!(app.works.pending.values().any(|p| matches!(&p.what, send::What::Works(Op::Tell { kind: TellKind::Task, text, .. }) if text == "Check the draft")));
+    assert!(app.works.pending.values().any(|p| matches!(&p.what, send::What::Works(Op::Tell { kind: TellKind::Chat, text, .. }) if text == "/request Pause all builds until I say so")));
+    assert!(app.works.chat_open);
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    tell::text(&mut app, "Pause the build");
+    tell::submit(&mut app);
+    assert!(ops(&sent).is_empty() && app.works.tell.input.text == "Pause the build");
 }
 
 #[test]

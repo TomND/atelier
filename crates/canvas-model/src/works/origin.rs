@@ -126,7 +126,7 @@ pub fn ledger<'a>(p: &FactoryPage, todos: impl Iterator<Item=&'a Todo>, migratio
                 at_ms:if i.at_ms == 0 { root.created_ms } else { i.at_ms }, state:state.into(), ..Default::default() }
         });
         l.items.insert(t.id.clone(), Demand { origin:a.origin, request:a.id.clone() });
-        if t.status == Status::Done { a.checkpoint(t.done_ms.unwrap_or(t.updated_ms), &t.title); }
+        if t.status == Status::Done && t.level == Level::Step && let Some(at) = t.done_ms { a.checkpoint(at, &t.title); }
         for note in t.log.iter().filter(|n| n.kind == LogKind::Note) { a.checkpoint(note.ms, &note.text); }
         if t.status.open() && let Some(why) = &t.blocked { a.next.clone_from(why); a.state = "Waiting".into(); }
         for (kind, target, at, by) in t.proof.iter().map(|v| (v.kind.as_str(), &v.target, v.checked_ms, v.checked_by.as_deref()))
