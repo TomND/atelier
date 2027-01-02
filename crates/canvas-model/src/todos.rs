@@ -711,6 +711,9 @@ pub struct Todo {
     /// Whose words it holds, when somebody else recorded them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requested_by: Option<RequestedBy>,
+    /// Original direct instruction. Display only; never grants permission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction: Option<crate::works::origin::Instruction>,
     /// Goals: when it is done, line by line.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub done_when: Vec<DoneLine>,

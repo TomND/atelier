@@ -408,7 +408,8 @@ impl Host {
         }
         if let Op::Tell { kind, text, .. } = op {
             let from = if matches!(via, Via::Window | Via::Agent(_)) { todos::Via::Window } else { todos::Via::Command { as_me: false } };
-            return self.world(&key)?.tell(text, *kind, by, from, now_ms());
+            let lead = (matches!(via, Via::Agent(_)) && request.starts_with("lead:")).then_some(request);
+            return self.world(&key)?.tell_from(text, *kind, by, from, now_ms(), lead);
         }
         // A group without a factory has questions and rounds too. One that is
         // connected and does not run has another owner of them.
@@ -614,7 +615,7 @@ impl Host {
     }
 
     /// The factory that a request names by key or name, or that of its group.
-    fn named(&self, data: &Value, canvas: &str, group: &str) -> Result<String, String> {
+    pub(crate) fn named(&self, data: &Value, canvas: &str, group: &str) -> Result<String, String> {
         let wanted = data["factory"].as_str().unwrap_or_default().trim();
         if self.factories.contains_key(wanted) {
             return Ok(wanted.to_owned());

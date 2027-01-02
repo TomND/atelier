@@ -167,7 +167,7 @@ fn outside(todo: &Todo) -> bool {
 
 /// The person wrote it in a chat: the account is one of theirs, whatever name
 /// it shows. The service alone writes the account and the origin.
-fn wrote(todo: &Todo, owners: &Owners) -> bool {
+pub(super) fn wrote(todo: &Todo, owners: &Owners) -> bool {
     let (Some(origin), Some(by), false) = (&todo.origin, &todo.requested_by, todo.by_command) else { return false };
     let chat = by.source.to_lowercase();
     !by.account.is_empty() && origin.source == format!("chat:{chat}") && owners.get(&chat).is_some_and(|ids| ids.contains(&by.account))

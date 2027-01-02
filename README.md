@@ -1492,6 +1492,16 @@ explains the three examples; before you approve a file, `atelier factory check
 FOLDER` finds its mistakes and `atelier factory preview FOLDER` shows its page. Both
 only read.
 
+### Follow a Factory request
+
+`atelier factory asks` lists your requests by original time, including finished
+ones. `asks ID` includes the recorded words, checkpoint, next step and proof.
+Use `factory priorities`, `factory now`, `factory outputs` or `factory overview`
+for the plan, runs, results or the complete ledger across sources. Each takes
+`--factory NAME` and `--format json`. The plan includes running work. Its length
+is not a count of steps that can start. A chat name alone does not prove who
+asked: the service checks the account against the approved owner list.
+
 ### Stop it
 
 | What you want | How |

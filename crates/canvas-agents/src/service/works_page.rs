@@ -846,6 +846,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         check: input.check.iter().filter_map(|id| input.handled.iter().find(|h| h.id == *id)).take(2).cloned().collect(),
         requests,
         requests_total,
+        verified_inputs: input.verified_inputs.clone(),
         goals,
         goals_limit: input.goals_limit,
         stages: cut(&input.stages, MAX_STAGES).0,

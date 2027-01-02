@@ -1330,6 +1330,12 @@ impl TodoBook {
             updated_ms: now,
             ..Default::default()
         };
+        if level == Level::Request && todo.requested_by.is_none() && todo.origin.is_none() {
+            use crate::works::origin::{Instruction, Source};
+            let origin = if actor.is_agent() || actor.name.is_some() { Source::Factory }
+                else if actor.is_person() && ctx.via == Via::Window && !ctx.nameless { Source::Owner } else { Source::Unknown };
+            todo.instruction = Some(Instruction { origin, words:todo.title.clone(), channel:if todo.round.is_some() { "Round" } else { "Board" }.into(), ..Default::default() });
+        }
         record(&mut todo, actor, now, LogKind::History, if status == Status::Proposed { "proposed".into() } else { format!("created in {}", status.label()) });
         let board_name = self.board(&board).map(|b| b.name.clone()).unwrap_or_default();
         self.todos.push(todo);

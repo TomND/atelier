@@ -87,6 +87,7 @@ pub struct PageInput {
     pub todos_unknown: bool,
     /// The group's todos.
     pub todos: Vec<Todo>,
+    pub verified_inputs: Vec<String>,
     /// Waiting messages.
     pub messages: Vec<NeedView>,
     /// Something that can need the person could not be read.
@@ -249,6 +250,7 @@ impl PageInput {
             layout: base.page.clone(),
             pinned: person.pinned,
             todos_unknown: around.book.is_none(),
+            verified_inputs: todos.iter().filter(|t| super::book::wrote(t, &file.more.owners)).map(|t| t.id.clone()).collect(),
             todos,
             // A factory has none: its workers ask, they do not write mail.
             messages: Vec::new(),
@@ -1093,7 +1095,9 @@ mod tests {
             queue,
             held,
             unseen,
+            verified_inputs,
         } = input;
+        assert!(verified_inputs.iter().all(|id| todos.iter().any(|t| &t.id == id)));
         let HealthView { links, repairs, budgets, guards, kept_places, machine } = health;
         [
             ("key", !key.is_empty()),

@@ -91,6 +91,8 @@ data! {
         /// The person's requests (50).
         pub requests: Vec<RequestView>,
         pub requests_total: u32,
+        /// Chat requests whose account matches this factory's approved owner list.
+        pub verified_inputs: Vec<String>,
         pub goals: Vec<GoalView>,
         pub goals_limit: u32,
         /// 12.
