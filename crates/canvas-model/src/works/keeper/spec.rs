@@ -75,6 +75,8 @@ data! {
         /// Chat → account → what the owner may do from there (`may`), beside
         /// asking for work. Default: nothing.
         pub may: BTreeMap<String, BTreeMap<String, Vec<May>>>,
+        /// Top-level `may`: capabilities of this factory, not chat accounts.
+        pub rights: Vec<String>,
         /// Programs that tell the owner something outside Atelier.
         pub messages: Vec<MessageSpec>,
         pub keep: KeepSpec,

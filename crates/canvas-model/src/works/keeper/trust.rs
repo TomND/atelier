@@ -229,6 +229,9 @@ pub fn parts(file: &EngineFile, hashes: &BTreeMap<String, String>) -> Vec<TrustP
     if !may.is_empty() {
         whole.push(format!("chat_may {}", list(&may)));
     }
+    if !file.more.rights.is_empty() {
+        whole.push(format!("factory_may {}", list(&file.more.rights)));
+    }
     // Work there is judged less: only what a run did for certain.
     if !file.more.shared.is_empty() {
         whole.push(format!("shared_folders {}", list(&file.more.shared)));
@@ -497,6 +500,7 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
     file.more.folders = old.more.folders.clone();
     file.more.shared.retain(|folder| old.more.shared.contains(folder));
     file.more.features_round &= old.more.features_round;
+    file.more.rights.retain(|right| old.more.rights.contains(right));
     // Fewer starts count at once, more of them only after the approval.
     let starts = &mut file.more.starts;
     (starts.per_hour, starts.per_day) = (starts.per_hour.min(old.more.starts.per_hour), starts.per_day.min(old.more.starts.per_day));
@@ -556,6 +560,17 @@ mod tests {
 
     fn print(file: &EngineFile) -> String {
         fingerprint(&parts(file, &BTreeMap::new()))
+    }
+
+    #[test]
+    fn factory_rights_are_separate_from_account_rights_and_require_approval() {
+        let old = file("name: Paint\nmay: [open-prs]\n");
+        let live = file("name: Paint\nmay: [open-prs, push-branches, merge-prs, run-editor, post-devlog]\n");
+        assert_ne!(print(&old), print(&live));
+        assert_eq!(effective(&live, Some(&approve(&old)), &BTreeMap::new()).file.more.rights, ["open-prs"]);
+        assert_eq!(effective(&old, Some(&approve(&live)), &BTreeMap::new()).file.more.rights, ["open-prs"]);
+        assert!(effective(&live, None, &BTreeMap::new()).file.more.rights.is_empty());
+        assert!(live.more.may.is_empty());
     }
 
     #[test]
