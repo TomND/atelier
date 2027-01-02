@@ -117,6 +117,14 @@ impl<'a> Core<'a> {
     pub fn end_run(&mut self, id: &str, outcome: Outcome, report: Option<&Report>, flags: &[String]) {
         let now = self.now;
         let Some(run) = self.s.runs.get_mut(id) else { return };
+        let diagnostic = match &outcome {
+            Outcome::Failed(why) | Outcome::Crashed(why) => Some(why.as_str()),
+            Outcome::Good => report.filter(|r| r.result == Word::Failed).map(|r| r.line.as_str()),
+            _ => None,
+        };
+        let outcome = if diagnostic.is_some_and(|line| super::budget::fault(&run.program, line, self.c) == Some(Fault::Offline)) {
+            Outcome::Fault(Fault::Offline)
+        } else { outcome };
         // A run that was finished before the stop reached it is finished.
         let outcome = match run.kill {
             Some(why) if outcome != Outcome::Good || report.is_none() => match why {
@@ -236,7 +244,7 @@ impl<'a> Core<'a> {
         match outcome {
             // A run from before the limit says what is known. When the program
             // is to be tried again, only the run that tries it decides.
-            Outcome::Fault(Fault::Limit { .. }) if !probe && budget.hold.as_ref().is_some_and(|h| h.until_ms.is_none_or(|until| until <= clock.wall_ms)) => {}
+            Outcome::Fault(Fault::Limit { .. } | Fault::Offline) if !probe && budget.hold.as_ref().is_some_and(|h| h.until_ms.is_none_or(|until| until <= clock.wall_ms)) => {}
             Outcome::Fault(fault) => budget.hit(fault, clock),
             Outcome::Interrupted if probe && (never_came(run) || (run.kill.is_none() && !self.repair)) => {
                 budget.hold = None;
@@ -308,6 +316,7 @@ impl<'a> Core<'a> {
             rec.yes_free = rec.yes_free.saturating_add(1);
         }
         match outcome {
+            Outcome::Fault(Fault::Offline) => rec.last = Some(Again::Interrupted(format!("{limit_name} is offline; retry after the connection recovers"))),
             Outcome::Fault(Fault::Login) => rec.last = Some(Again::Interrupted(format!("{limit_name} is not signed in"))),
             Outcome::Fault(Fault::Limit { .. }) => {
                 // Others work with the same program: then the step is the reason.

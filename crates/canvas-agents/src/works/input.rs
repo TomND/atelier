@@ -900,7 +900,7 @@ fn wait_shows(wait: &Waits) -> bool {
 /// Why a run counts as failed (`None`: it does not).
 fn failure(outcome: &Outcome) -> Option<String> {
     match outcome {
-        Outcome::Good | Outcome::Interrupted | Outcome::Stopped => None,
+        Outcome::Good | Outcome::Interrupted | Outcome::Stopped | Outcome::Fault(Fault::Offline) => None,
         Outcome::Failed(why) | Outcome::Crashed(why) => Some(if why.is_empty() { "It failed, and did not say why.".into() } else { why.clone() }),
         Outcome::Fault(Fault::Limit { .. }) => Some("The limit of use of its program was reached.".into()),
         Outcome::Fault(Fault::Login) => Some("Its program is not signed in.".into()),

@@ -1534,6 +1534,10 @@ stop` it does not.
 
 ### What it costs
 
+- **Offline** means the agent could not reach its API (DNS failure, connection
+  reset or an API 5xx response). The affected program retries with one probe
+  after 30 seconds, then 1, 2, 4 and at most 5 minutes. A successful probe
+  releases the waiting work. Outages do not use step attempts or pause the factory.
 - Each run is a run of your agent program and uses its subscription or its credit, as
   when you start it yourself. The checks and the loops cost something too, and so do the
   short runs of the planner: after a new request or a result, and from time to time

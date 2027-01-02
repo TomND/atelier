@@ -60,6 +60,32 @@ fn a_finding_never_stands_before_the_owner() {
 }
 
 #[test]
+fn four_simultaneous_api_errors_never_pause_or_spend_a_try() {
+    let mut s = sim().no_planner().stage("build", 4).steps(["A", "B", "C", "D"]);
+    s.tick();
+    assert_eq!(s.active().len(), 4);
+    for id in s.active() {
+        s.end(&id, Outcome::Crashed("API Error: Can't reach the API server (ENOTFOUND)".into()), None);
+    }
+    s.tick();
+    assert!(s.state.failures.is_empty() && s.state.items.values().all(|r| r.tries == 0));
+    assert!(matches!(s.state.engine, Engine::Running) && s.asks().is_empty());
+    assert!(s.waits("A").contains("offline"), "{}", s.waits("A"));
+    s.restart();
+    s.wait(31 * SECOND);
+    assert_eq!((s.active().len(), s.start().role), (1, Role::Probe));
+    s.play(Outcome::Fault(Fault::Offline));
+    s.wait(35 * SECOND);
+    assert!(s.active().is_empty());
+    s.wait(30 * SECOND);
+    assert_eq!(s.start().role, Role::Probe);
+    s.play(Outcome::Good);
+    s.tick();
+    assert_eq!(s.active().len(), 4);
+    assert!(s.state.failures.is_empty());
+}
+
+#[test]
 fn three_tries_a_new_plan_then_an_ask() {
     let mut s = sim().stage("build", 1).step("A");
     for _ in 0..3 {
