@@ -823,7 +823,7 @@ fn draw_report(app: &mut App, buf: &mut Buffer, screen: Rect, viewer: &crate::re
     let status = match (&viewer.content, &viewer.error) {
         (_, Some(error)) => error.clone(),
         (None, None) => "Loading…".into(),
-        (Some(_), None) if viewer.selection.is_some() => "↑↓ select a line · Shift+↑↓ extend · I comment · P clear".into(),
+        (Some(_), None) if viewer.selection.is_some() => "Drag over text · ↑↓ select a line · Shift+↑↓ extend · I comment · P clear".into(),
         (Some(_), None) if web => format!("scroll inside the page · Tab buttons · Esc close{note}"),
         (Some(_), None) => {
             let range = if lines.is_empty() { "empty".to_owned() } else { format!("lines {}–{} of {}", top + 1, (top + rows).min(lines.len()), lines.len()) };
@@ -835,9 +835,20 @@ fn draw_report(app: &mut App, buf: &mut Buffer, screen: Rect, viewer: &crate::re
     for (row, line) in lines.iter().enumerate().skip(top).take(rows) {
         let y = content.y as i32 + (row - top) as i32;
         let mut lx = content.x as i32;
+        let mut column = 0;
         for (text, style, link) in &line.spans {
-            let selected = viewer.selection.is_some_and(|(a,b)| (a.min(b)..=a.max(b)).contains(&row));
-            let style = if selected { bold(MODAL).bg(ACCENT) } else if style.bg.is_none() { style.bg(MODAL) } else { *style };
+            let style = if style.bg.is_none() { style.bg(MODAL) } else { *style };
+            if let Some(cols) = viewer.selected_columns(row) {
+                let start = cols.start().saturating_sub(column);
+                let stop = cols.end().saturating_add(1).saturating_sub(column);
+                let byte = |at| text.char_indices().nth(at).map_or(text.len(), |(i, _)| i);
+                let (from, to) = (byte(start), byte(stop));
+                lx = put(buf, lx, y, &text[..from], style, content);
+                lx = put(buf, lx, y, &text[from..to], bold(MODAL).bg(ACCENT), content);
+                lx = put(buf, lx, y, &text[to..], style, content);
+                column += text.chars().count();
+                continue;
+            }
             let end = put(buf, lx, y, text, style, content);
             if let Some(url) = link
                 && end > lx
@@ -862,6 +873,10 @@ fn draw_report(app: &mut App, buf: &mut Buffer, screen: Rect, viewer: &crate::re
     if ctx.top
         && let Some(Modal::Report(open)) = app.modals.last_mut()
     {
+        if open.total != 0 && open.total != lines.len() && open.selection.is_some() {
+            open.selection = None;
+            open.columns = None;
+        }
         open.rows = rows.max(1);
         open.total = lines.len();
         open.top = top;

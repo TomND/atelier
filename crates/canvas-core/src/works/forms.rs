@@ -161,6 +161,7 @@ pub struct Form {
     pub error: Option<String>,
     /// The todo as it was when this opened, for a verdict.
     pub rev: Option<u64>,
+    pub(super) upload: Option<uuid::Uuid>,
 }
 
 fn entry(label: &'static str, hint: &'static str, text: &str) -> Field {
@@ -169,7 +170,7 @@ fn entry(label: &'static str, hint: &'static str, text: &str) -> Field {
 
 impl Form {
     fn new(what: What, title: &str, text: &str, fields: Vec<Field>, yes: &'static str) -> Form {
-        Form { what, factory: String::new(), title: title.into(), text: text.into(), fields, picks: Vec::new(), focus: 0, yes, error: None, rev: None }
+        Form { what, factory: String::new(), title: title.into(), text: text.into(), fields, picks: Vec::new(), focus: 0, yes, error: None, rev: None, upload: None }
     }
 
     pub fn not_right(todo: &str, title: &str) -> Form {
@@ -196,7 +197,7 @@ impl Form {
             }
             Submission::Reply { id, note } => (format!("Reply to {id}"), note),
         };
-        let fields = vec![entry("Comment", "What should the lead know?", &note.text), entry("Attach file", "Screenshot or file path on the service", &note.attachment)];
+        let fields = vec![entry("Comment", "What should the lead know?", &note.text), entry("Attach file", "Drop, paste or enter a service path", &note.attachment)];
         let at = match note.reaction { Reaction::Useful => 1, Reaction::NotUseful => 2, _ => 0 };
         let mut form = Form::new(What::Feedback(post), "Feedback", &about, fields, "Send feedback");
         form.picks.push(Pick::new("Reaction", &["✎ Comment", "+ Useful", "− Not useful"], at));
@@ -341,6 +342,7 @@ fn approve(app: &mut App, dialog: &Connect) -> Outcome {
 
 /// Sends what a form says; the error stays in the form.
 fn submit(app: &mut App, form: &mut Form) -> Outcome {
+    if form.upload.is_some() { return Outcome::Keep; }
     let Some(page) = app.works.factory(&form.factory) else {
         app.notify("That factory is not on this canvas any more. Nothing was sent.", true);
         return Outcome::Close;
@@ -540,7 +542,31 @@ fn with(mut form: Form, values: &[&String]) -> Form {
     form
 }
 
-/// A note of a round is being written: a dropped file is its picture.
+pub(crate) fn start_upload(app: &mut App) -> Option<uuid::Uuid> {
+    let Modal::Works(dialog) = app.modals.last_mut()? else { return None };
+    let Dialog::Form(form) = &mut **dialog else { return None };
+    form.picture()?;
+    let ticket = uuid::Uuid::new_v4();
+    form.upload = Some(ticket);
+    app.needs_draw = true;
+    Some(ticket)
+}
+
+pub(crate) fn finish_upload(app: &mut App, ticket: uuid::Uuid, result: anyhow::Result<String>) {
+    for modal in &mut app.modals {
+        if let Modal::Works(dialog) = modal && let Dialog::Form(form) = &mut **dialog && form.upload == Some(ticket) {
+            form.upload = None;
+            form.error = match result {
+                Ok(path) => { form.fields[1].input.set(&path); None }
+                Err(e) => Some(format!("Attachment failed: {e:#}")),
+            };
+            app.needs_draw = true;
+            return;
+        }
+    }
+}
+
+/// A round note or feedback form accepts a dropped file.
 pub fn wants_picture(app: &App) -> bool {
     matches!(app.modals.last(), Some(Modal::Works(dialog)) if matches!(&**dialog, Dialog::Form(form) if matches!(form.what, What::Note(_) | What::Feedback(_))))
 }
@@ -633,7 +659,9 @@ pub(super) fn draw(app: &mut App, buf: &mut Buffer, screen: Rect, dialog: &Dialo
                 } else { draw_pick(buf, ctx, rect, y, pick, i, form.focus == i); }
                 y += 2;
             }
-            if let Some(error) = &form.error {
+            if form.upload.is_some() {
+                put(buf, rect.x as i32 + 3, y, "Attaching… Send when ready.", base(fg(ATTENTION)), rect);
+            } else if let Some(error) = &form.error {
                 put(buf, rect.x as i32 + 3, y, &truncate(&format!("! {error}"), room), base(bold(ATTENTION)), rect);
             }
             let y = rect.bottom() as i32 - 2;

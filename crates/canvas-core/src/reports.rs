@@ -110,6 +110,18 @@ pub struct ReportViewer {
     /// Focused button.
     pub sel: usize,
     pub selection: Option<(usize, usize)>,
+    /// Character columns at the anchor and pointer, inclusive, for a mouse drag.
+    pub columns: Option<(usize, usize)>,
+}
+
+impl ReportViewer {
+    pub(crate) fn selected_columns(&self, row: usize) -> Option<std::ops::RangeInclusive<usize>> {
+        let (a, b) = self.selection?;
+        if !(a.min(b)..=a.max(b)).contains(&row) { return None; }
+        let Some((x, y)) = self.columns else { return Some(0..=usize::MAX) };
+        let (first, last) = ((a, x).min((b, y)), (a, x).max((b, y)));
+        Some((if first.0 == row { first.1 } else { 0 })..=if last.0 == row { last.1 } else { usize::MAX })
+    }
 }
 
 /// What a key did in the viewer.
@@ -286,7 +298,7 @@ impl App {
             ReportAction::Open(id) => self.open_report(&id),
             ReportAction::Feedback { id, passage, ask } => feedback::from_reader(self, &id, passage, ask),
             ReportAction::SelectPassage => {
-                if let Some(v) = self.viewer_mut() { v.selection = v.selection.is_none().then_some((v.top, v.top)); }
+                if let Some(v) = self.viewer_mut() { v.selection = v.selection.is_none().then_some((v.top, v.top)); v.columns = None; }
             }
             ReportAction::MarkRead(ids) => self.report_request("read", &ids),
             ReportAction::MarkUnread(ids) => self.report_request("unread", &ids),
@@ -367,7 +379,7 @@ impl App {
         let shown = if thread.ids.first().is_some_and(|first| first == id) || !thread.ids.iter().any(|i| i == id) { thread.latest.id.clone() } else { id.to_owned() };
         let unread: Vec<String> = thread.ids.iter().filter(|i| self.reports.report(i).is_some_and(|r| r.unread())).cloned().collect();
         self.modals.retain(|m| !matches!(m, Modal::Report(_)));
-        self.modals.push(Modal::Report(Box::new(ReportViewer { id: shown.clone(), thread: thread.ids.clone(), content: None, error: None, top: 0, rows: 20, total: 0, sel: 0, selection: None })));
+        self.modals.push(Modal::Report(Box::new(ReportViewer { id: shown.clone(), thread: thread.ids.clone(), content: None, error: None, top: 0, rows: 20, total: 0, sel: 0, selection: None, columns: None })));
         if !unread.is_empty() {
             self.report_request("read", &unread);
         }
@@ -405,6 +417,7 @@ impl App {
         let Some(id) = (next >= 0).then(|| viewer.thread.get(next as usize).cloned()).flatten() else { return };
         viewer.id = id.clone();
         viewer.selection = None;
+        viewer.columns = None;
         viewer.sel = 0;
         viewer.content = None;
         viewer.error = None;
@@ -437,13 +450,16 @@ impl App {
         let mut buttons = Vec::new();
         let report = self.reports.report(&viewer.id);
         if let Some(report) = &report {
-            if let Some(page) = feedback::for_report(self, report) {
+            if let Some(pages) = self.works.page.as_ref().filter(|pages| pages.factories.iter().any(|p| p.feedback_enabled)) {
+                let page = feedback::for_report(self, report);
                 let action = |ask| Action::Report(ReportAction::Feedback { id: viewer.id.clone(), passage: None, ask });
                 buttons.push(("Feedback (I)".into(), action(false)));
                 buttons.push((if viewer.selection.is_some() { "Clear (P)" } else { "Passage (P)" }.into(), Action::Report(ReportAction::SelectPassage)));
-                if !page.chat.agent.is_empty() { buttons.push(("Ask about this (A)".into(), action(true))); }
-                if let Some(t) = page.feedback.iter().find(|t| t.item.kind == canvas_model::works::feedback::Kind::Report && t.item.id == viewer.id) {
+                if page.map_or_else(|| pages.factories.iter().any(|p| p.feedback_enabled && !p.chat.agent.is_empty()), |p| !p.chat.agent.is_empty()) { buttons.push(("Ask about this (A)".into(), action(true))); }
+                for page in pages.factories.iter().filter(|p| p.feedback_enabled) {
+                    let Some(t) = page.feedback.iter().find(|t| t.item.kind == canvas_model::works::feedback::Kind::Report && t.item.id == viewer.id) else { continue };
                     buttons.push((t.state.label().into(), Action::Works(crate::works::Action::Show { factory: page.id.clone(), screen: crate::works::Screen::Feedback, item: t.id.clone() })));
+                    break;
                 }
             }
             let mut viewed = Vec::new();
@@ -495,10 +511,11 @@ impl App {
                 KeyCode::Up => Some(end.saturating_sub(1)),
                 KeyCode::Down => Some((end + 1).min(last)),
                 KeyCode::Home => Some(0), KeyCode::End => Some(last),
-                KeyCode::Esc => { viewer.selection = None; return ViewerOutcome::Keep; }
+                KeyCode::Esc => { viewer.selection = None; viewer.columns = None; return ViewerOutcome::Keep; }
                 _ => None,
             };
             if let Some(next) = next {
+                viewer.columns = None;
                 viewer.selection = Some((if key.modifiers.contains(Modifiers::SHIFT) { anchor } else { next }, next));
                 viewer.top = viewer.top.min(next).max((next + 1).saturating_sub(viewer.rows));
                 return ViewerOutcome::Keep;
@@ -542,6 +559,28 @@ impl App {
         ViewerOutcome::Keep
     }
 
+    pub(crate) fn select_report_text(&mut self, x: u16, y: u16, drag: bool) -> bool {
+        let Some(Modal::Report(v)) = self.modals.last_mut() else { return false };
+        let Some((anchor, _)) = v.selection else { return false };
+        let Some(rect) = self.layout.modal_rect else { return false };
+        let Some((_, _, lines)) = self.reports.rendered.as_ref().filter(|(id, _, _)| id == &v.id) else { return false };
+        let (Some(x), Some(y)) = (x.checked_sub(rect.x + 2), y.checked_sub(rect.y + 4)) else { return false };
+        if y as usize >= v.rows || x >= rect.width.saturating_sub(4) { return false; }
+        let row = v.top + y as usize;
+        let Some(line) = lines.get(row) else { return true };
+        let mut cells = 0;
+        let col = line.text().trim_end().chars().take_while(|c| {
+            cells += crate::paint::text_width(c.encode_utf8(&mut [0; 4]));
+            cells <= x as usize
+        }).count();
+        if drag && v.columns.is_none() { return true; }
+        let start = v.columns.map_or(col, |(a, _)| a);
+        v.selection = Some((if drag { anchor } else { row }, row));
+        v.columns = Some((if drag { start } else { col }, col));
+        self.needs_draw = true;
+        true
+    }
+
     fn report_feedback_action(&mut self, viewer: &ReportViewer, action: Action) -> ViewerOutcome {
         let Action::Report(ReportAction::Feedback { id, ask, .. }) = action else { return ViewerOutcome::Run(action) };
         let mut passage = None;
@@ -549,12 +588,15 @@ impl App {
             let Some((_, _, lines)) = self.reports.rendered.as_ref().filter(|(edition, _, _)| *edition == id) else { return ViewerOutcome::Keep };
             let (first, last) = (a.min(b), a.max(b));
             let Some(range) = lines.get(first..=last) else { return ViewerOutcome::Keep };
-            let quote = richtext::plain(range);
+            let quote = range.iter().enumerate().map(|(i, line)| {
+                let cols = viewer.selected_columns(first + i).unwrap();
+                line.text().trim_end().chars().enumerate().filter_map(|(x, c)| cols.contains(&x).then_some(c)).collect::<String>()
+            }).collect::<Vec<_>>().join("\r\n");
             if quote.trim().is_empty() || quote.chars().count() > 2000 {
                 self.notify("Select 1 to 2000 characters of report text.", true);
                 return ViewerOutcome::Keep;
             }
-            let start = lines[..first].iter().map(|l| l.text().trim_end().chars().count() + 2).sum();
+            let start = lines[..first].iter().map(|l| l.text().trim_end().chars().count() + 2).sum::<usize>() + viewer.selected_columns(first).unwrap().start();
             passage = Some(Passage { start, quote });
         }
         let action = Action::Report(ReportAction::Feedback { id, passage, ask });
@@ -810,7 +852,7 @@ mod tests {
     fn report_bodies_lay_out_and_html_gets_a_safe_document() {
         let (mut app, _sent) = fixture();
         let content = Content { id: "1-a".into(), format: Format::Html, body: "<h1>T</h1><script>alert(1)</script><p>x</p>".into() };
-        let viewer = ReportViewer { id: "1-a".into(), thread: vec!["1-a".into()], content: Some(Arc::new(content)), error: None, top: 0, rows: 10, total: 0, sel: 0, selection: None };
+        let viewer = ReportViewer { id: "1-a".into(), thread: vec!["1-a".into()], content: Some(Arc::new(content)), error: None, top: 0, rows: 10, total: 0, sel: 0, selection: None, columns: None };
         let lines = app.report_lines(&viewer, 40);
         assert_eq!(lines.iter().map(|l| l.text()).filter(|t| !t.trim().is_empty()).collect::<Vec<_>>(), ["T", "━━━", "x"]);
         assert!(Arc::ptr_eq(&lines, &app.report_lines(&viewer, 40)), "cached for the same width");

@@ -139,12 +139,17 @@ pub(crate) fn verdict(todo: &str, keys: bool) -> Vec<Button> {
 
 /// A line of the calm view and the working view.
 pub(crate) fn line(app: &App, need: &NeedView, width: u16) -> Item {
+    let mut actions = buttons(need, false, width);
+    if let Some(page) = data::current(app).filter(|p| p.feedback_enabled && app.works.screen == Screen::Overview) {
+        let item = super::feedback::item(canvas_model::works::feedback::Kind::Need, &need.id, &need.title, &need.reason);
+        actions.extend(super::feedback::buttons(page, item));
+    }
     Item {
         id: format!("need:{}", need.id),
         glyph: need.kind.glyph(),
         tone: Tone::Needs,
         text: need.title.clone(),
-        buttons: buttons(need, false, width),
+        buttons: actions,
         open: Some(show(Screen::Needs, &need.id)),
         busy: data::busy(app, subject(need)),
         ..Item::default()

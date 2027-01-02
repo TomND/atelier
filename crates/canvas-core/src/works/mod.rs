@@ -58,6 +58,7 @@ mod tiles;
 pub(crate) mod tests;
 
 pub use forms::{drop_picture, wants_picture};
+pub(crate) use forms::{start_upload, finish_upload};
 pub use queue::Bulk;
 pub use rows::dashboard::{dashboard_link, dashboard_pane, preview_html};
 pub(crate) use send::todo_refused;
@@ -310,7 +311,7 @@ pub enum Action {
     Feedback(Box<canvas_model::works::feedback::Submission>),
     FeedbackFilter(String),
     AskItem(Box<canvas_model::works::feedback::Item>),
-    ReaderFeedback { factory: String, item: Box<canvas_model::works::feedback::Item>, ask: bool },
+    ReaderFeedback { factory: String, item: Box<canvas_model::works::feedback::Item>, passage: Option<canvas_model::works::feedback::Passage>, ask: bool },
     NewGoal,
     PinTile { tile: String, on: bool },
     Control(ControlAct),
@@ -561,7 +562,7 @@ pub fn run(app: &mut App, action: Action) {
             app.works.target = None;
         }
         Action::AskItem(item) => feedback::ask(app, &item),
-        Action::ReaderFeedback { factory, item, ask } => feedback::open(app, factory, *item, None, ask),
+        Action::ReaderFeedback { factory, item, passage, ask } => feedback::open(app, factory, *item, passage, ask),
         Action::TellStart(kind) => {
             if data::current(app).is_none() {
                 return app.notify("Choose a factory first.", false);
@@ -962,8 +963,12 @@ fn main_rows(app: &App, width: u16) -> rows::Rows {
         Screen::Health => (health::head(app, page, width), health::rows(app, page, width)),
         Screen::Feedback => feedback::rows(app, page, width),
     };
-    if page.feedback_enabled && !app.works.chat_open && matches!(app.works.screen, Screen::Needs | Screen::Loops | Screen::Queue | Screen::Overview) && let Some(item) = feedback::selected(app, page) {
-        head.buttons(feedback::buttons(page, item));
+    if page.feedback_enabled && (!app.works.chat_open || app.works.chat_side) {
+        if app.works.screen == Screen::Overview && !working {
+            head.buttons(feedback::buttons(page, feedback::brief(page)));
+        } else if matches!(app.works.screen, Screen::Needs | Screen::Loops | Screen::Queue) && let Some(item) = feedback::selected(app, page) {
+            head.buttons(feedback::buttons(page, item));
+        }
     }
     let off = data::off(app, page);
     if !app.works.chat_open && !page.chat.agent.is_empty() {
@@ -1204,7 +1209,7 @@ pub(crate) fn lead_target(app: &App) -> Option<String> {
 }
 
 pub fn paste_attachment(app: &mut App) -> bool {
-    if !app.works.tell.active || app.focus != Focus::Canvas || lead_target(app).is_none() { return false; }
+    if !wants_picture(app) && (!app.works.tell.active || app.focus != Focus::Canvas || lead_target(app).is_none()) { return false; }
     #[cfg(windows)]
     if let Ok(paths) = crate::clipboard::files() && !paths.is_empty() {
         app.lead_upload(paths);

@@ -76,6 +76,7 @@ pub fn calm(app: &App, page: &FactoryPage, width: u16) -> Rows {
                 text: note.words.clone(),
                 right: if narrow { String::new() } else { note.state.word().to_owned() },
                 open: Some(show(Screen::Round, &note.id)),
+                buttons: if page.feedback_enabled { super::feedback::buttons(page, super::feedback::round_item(note)) } else { Vec::new() },
                 ..Item::default()
             });
         }
@@ -93,7 +94,8 @@ pub fn calm(app: &App, page: &FactoryPage, width: u16) -> Rows {
     if !calm.ready.is_empty() {
         rows.heading("READY FOR YOU", Some(calm.ready.len() as u32 + calm.ready_more), Some(("open", show(Screen::Needs, ""))));
         for ready in &calm.ready {
-            rows.item(Item { id: format!("ready:{}", ready.id), glyph: "▷", tone: Tone::Good, text: ready.title.clone(), open: Some(show(Screen::Needs, &format!("ready:{}", ready.id))), ..Item::default() });
+            let buttons = if page.feedback_enabled { super::feedback::buttons(page, super::feedback::item(canvas_model::works::feedback::Kind::Step, &ready.id, &ready.title, &ready.said)) } else { Vec::new() };
+            rows.item(Item { id: format!("ready:{}", ready.id), glyph: "▷", tone: Tone::Good, text: ready.title.clone(), buttons, open: Some(show(Screen::Needs, &format!("ready:{}", ready.id))), ..Item::default() });
         }
         more(&mut rows, calm.ready_more, Screen::Needs);
         space(&mut rows);
@@ -380,7 +382,7 @@ pub(crate) fn loop_counts(page: &FactoryPage) -> Vec<String> {
     if parts.is_empty() { vec!["no loops yet".into()] } else { parts }
 }
 
-pub(super) fn request_line(request: &canvas_model::works::RequestView, now: u64) -> Item {
+pub(super) fn request_line(page: &FactoryPage, request: &canvas_model::works::RequestView, now: u64) -> Item {
     if request.question {
         return question(request, now);
     }
@@ -388,6 +390,7 @@ pub(super) fn request_line(request: &canvas_model::works::RequestView, now: u64)
     let steps = if request.of > 0 { format!(" · {} of {}", request.done, request.of) } else { String::new() };
     Item {
         id: format!("request:{}", request.id), glyph: request.state.glyph(), text: request.title.clone(), right: format!("{place}{steps}"),
+        buttons: if page.feedback_enabled { super::feedback::buttons(page, super::feedback::item(canvas_model::works::feedback::Kind::Step, &request.id, &request.title, &request.words)) } else { Vec::new() },
         open: Some(Action::GoTasks(request.id.clone())), ..Item::default()
     }
 }
@@ -452,7 +455,7 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
         let total = page.requests_total.max(page.requests.len() as u32);
         out.heading(label("requests", "YOUR REQUESTS"), Some(total), None);
         for request in page.requests.iter().take(LINES) {
-            out.item(request_line(request, now));
+            out.item(request_line(page, request, now));
         }
         let left = total - page.requests.len().min(LINES) as u32;
         if left > 0 {

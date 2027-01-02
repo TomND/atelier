@@ -11,6 +11,7 @@ pub(super) struct Delivery {
     pub id: String,
     factory: String,
     draft: String,
+    feedback: bool,
     paste: Option<(Instant, u64)>,
 }
 
@@ -80,7 +81,21 @@ pub(crate) fn close(app: &mut App) {
 pub(super) fn start(app: &mut App, words: Option<&str>) {
     let Some(page) = data::current(app) else { return app.notify("No factory selected. Select one and retry.", true) };
     let factory = page.id.clone();
-    let Some(id) = id(app).filter(|s| !s.is_empty()).map(str::to_owned) else { return app.notify("No lead session. Check the configured chat agent and retry.", true) };
+    send(app, factory, words, false);
+}
+
+/// A receipt addresses the original factory even if the reader has moved on.
+pub(super) fn feedback(app: &mut App, factory: String, message: &str) {
+    send(app, factory, Some(message), true);
+}
+
+fn send(app: &mut App, factory: String, words: Option<&str>, feedback: bool) {
+    let Some(page) = app.works.factory(&factory) else { return };
+    if !page.chat.terminal || page.chat.session.is_empty() { return app.notify("No lead session. Check the configured chat agent and retry.", true) }
+    let id = page.chat.session.clone();
+    if feedback && (app.works.delivery.is_some() || app.has_terminal_draft(&id) || app.pending_prompts.contains_key(&id) || app.launching.contains_key(&id) || page.emergency || !page.feedback_enabled || data::off(app, page).is_some()) {
+        return app.notify("Feedback saved. The lead can read it in the feedback list; no terminal input sent.", false);
+    }
     if !app.connected || app.resync_terms || app.restarting.is_some() || app.reconnecting {
         return app.notify("Wait for the service to reconnect, then retry. Draft kept.", true);
     }
@@ -91,9 +106,9 @@ pub(super) fn start(app: &mut App, words: Option<&str>) {
     if app.launching.contains_key(&id) { return app.notify("Lead is starting. Retry when its prompt appears. Draft kept.", false); }
     let Some(node) = app.doc.node(&id) else { return app.notify("No lead box yet. Refresh the factory and retry. Draft kept.", true) };
     if node.source.as_deref() != Some("factory-lead") || node.command.is_some() { return app.notify("This session is not the factory lead. Check the canvas and retry.", true); }
-    let text = words.map(|w| format!("{w}\n\nThe owner looks at: {}", mentions::context(app, w)));
-    if !app.works.chat_open { super::run(app, Action::LeadPanel(true)); }
-    let mut delivery = Delivery { id: id.clone(), factory, draft: app.works.tell.input.text.clone(), paste: None };
+    let text = words.map(|w| if feedback { w.to_owned() } else { format!("{w}\n\nThe owner looks at: {}", mentions::context(app, w)) });
+    if !feedback && !app.works.chat_open { super::run(app, Action::LeadPanel(true)); }
+    let mut delivery = Delivery { id: id.clone(), factory, draft: app.works.tell.input.text.clone(), feedback, paste: None };
     if app.owned_alive(&id) {
         let Some(text) = text else {
             app.show_terminal(&id);
@@ -121,8 +136,9 @@ pub(super) fn start(app: &mut App, words: Option<&str>) {
 
 pub(crate) fn failed(app: &mut App, id: &str, why: &str) {
     if app.works.delivery.as_ref().is_some_and(|d| d.id == id) {
-        app.works.delivery = None;
+        let feedback = app.works.delivery.take().is_some_and(|d| d.feedback);
         app.pending_prompts.remove(id);
+        if feedback { return app.notify(format!("Feedback saved. Lead delivery uncertain: {why}"), true); }
         if panel(app) == Some(id) { app.set_focus(Focus::Canvas); app.works.tell.active = true; }
         app.notify(format!("Lead: {why}. Draft kept. Check the terminal, then retry."), true);
     }
@@ -134,6 +150,7 @@ pub(crate) fn started(app: &mut App, id: &str) {
 
 fn finish(app: &mut App) {
     let Some(d) = app.works.delivery.take() else { return };
+    if d.feedback { return; }
     let history = app.works.history.entry(d.factory.clone()).or_default();
     history.push(d.draft.clone());
     if history.len() > 20 { history.remove(0); }
@@ -155,7 +172,8 @@ pub(super) fn tick(app: &mut App, now: Instant) {
         return;
     };
     if !app.terms.get(&id).is_some_and(|t| t.alive && t.started_ms == started) { return failed(app, &id, "terminal exited before Enter"); }
-    if app.last_input_at.get(&id) != Some(&when) || app.works.factory != d.factory || data::current(app).is_none_or(|p| p.emergency) {
+    if app.last_input_at.get(&id) != Some(&when) || (!d.feedback && app.works.factory != d.factory)
+        || app.works.factory(&d.factory).is_none_or(|p| p.emergency || p.chat.session != id || d.feedback && !p.feedback_enabled) {
         return failed(app, &id, "input or factory changed; Enter not sent");
     }
     if now.saturating_duration_since(when) < Duration::from_millis(SUBMIT_AFTER_PASTE_MS) { return; }

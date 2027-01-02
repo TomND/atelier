@@ -183,6 +183,14 @@ fn factory_lead_terminal_runs_the_interactive_stand_in_with_live_context() {
     };
     wait("interactive fake session", &|| events.exists() && std::fs::read_to_string(&context).is_ok_and(|s| s.contains("Check the headings.")));
     let initial = std::fs::read_to_string(&events).unwrap();
+    let factory = key(CANVAS, "g1");
+    window.does(json!({"op":"feedback","factory":factory,"post":{"kind":"start","item":{"kind":"report","id":"report-1","title":"Digest"},"note":{"reaction":"comment","text":"Compare the weekly totals"}}}));
+    let thread = window.factory("feedback on the owner page", |p| p.feedback.first().cloned());
+    wait("lead notified without copying the owner's comment to the project", &|| std::fs::read_to_string(&context).is_ok_and(|s| s.contains(&thread.id) && !s.contains("Compare the weekly totals")));
+    let reply = canvas_agents::prs_cli::ask_from(&sandbox.instance.home, "works.decide", &id,
+        json!({"factory":factory,"decision":{"op":"feedback_answer","id":thread.id,"rev":thread.rev,"acted":true,"text":"Added the comparison."}})).unwrap().unwrap();
+    assert!(reply.ok, "{}", reply.message);
+    window.factory("lead answered the exact thread", |p| p.feedback.iter().find(|t| t.id == thread.id && t.notes.len() == 2 && t.notes[1].lead && t.notes[1].note.text == "Added the comparison.").map(|_| ()));
     std::fs::write(folder.join("guide.md"), "Check the introduction.").unwrap();
     wait("refresh without input", &|| std::fs::read_to_string(&context).is_ok_and(|s| s.contains("Check the introduction.")));
     assert_eq!(std::fs::read_to_string(&events).unwrap(), initial);
@@ -217,6 +225,7 @@ fn factory_lead_terminal_runs_the_interactive_stand_in_with_live_context() {
     let mut window = sandbox.window();
     window.conn.tx.send(ClientMsg::Routing { json: routing(CANVAS, "g1", "Digest", &folder) }).unwrap();
     window.factory("lead after restart", |p| (p.chat.terminal && p.chat.session == id).then_some(()));
+    window.factory("resolved thread survived restart", |p| p.feedback.iter().find(|t| t.id == thread.id && t.state == canvas_model::works::feedback::State::Acted).map(|_| ()));
     let resume = AgentLaunch { agent: "copilot".into(), resume: true, ..Default::default() };
     window.conn.tx.send(ClientMsg::Launch { id: id.clone(), kind: LaunchKind::Agent(Box::new(resume)), cwd: folder.display().to_string(), cols: 80, rows: 22 }).unwrap();
     wait("same terminal history on resume", &|| std::fs::read_to_string(&events).is_ok_and(|s| s.matches("session.start").count() == 2));

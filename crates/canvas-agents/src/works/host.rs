@@ -1330,6 +1330,33 @@ mod tests {
     }
 
     #[test]
+    fn only_the_configured_terminal_lead_can_answer_feedback_and_never_as_a_decision() {
+        use canvas_model::works::feedback::{Item, Kind, Note, Reaction, Submission, State};
+        let desks = desks("feedback-lead");
+        let mut host = host(&desks);
+        std::fs::write(desks.temp.join("g1/.canvas").join(FILE), "name: Paint app\nagents:\n  writer: { program: claude }\nchat: writer\n").unwrap();
+        let factory = connect(&mut host, &desks, "g1");
+        host.tick();
+        let lead = super::super::chat::terminal(&host.views()[0]).unwrap();
+        let note = Note { reaction: Reaction::Useful, ..Default::default() };
+        let item = Item { kind: Kind::Report, id: "r1".into(), ..Default::default() };
+        let op = Op::Feedback { factory: factory.clone(), post: Box::new(Submission::Start { item, passage: None, note }) };
+        assert!(host.op("owner", &op, &Via::Window, &Actor::human(), "c1").ok);
+        let reply = |host: &mut Host, session: &str, request: &str| {
+            let data = json!({"factory":factory,"request":request,"decision":{"op":"feedback_answer","id":"feedback-1","rev":1,"acted":true,"text":"Corrected the report"}});
+            host.request("decide", &data, &Via::Agent(session.into()), &Actor::agent(session, "Lead"), "c1", "g1")
+        };
+        assert!(!reply(&mut host, "another", "wrong").ok);
+        let answer = reply(&mut host, &lead.session, "correct");
+        assert!(answer.ok, "{answer:?}");
+        assert!(!reply(&mut host, &lead.session, "late").ok);
+        let all = super::super::feedback::read(&host.home, &factory).unwrap();
+        assert_eq!(all[0].state, State::Acted);
+        assert_eq!(all[0].notes.len(), 2);
+        assert!(host.runs(&factory).unwrap().factory.state().runs.is_empty());
+    }
+
+    #[test]
     fn feedback_is_private_to_the_canvas_and_never_an_approval() {
         use canvas_model::works::feedback::{Item, Kind, Note, Reaction, Submission};
         let desks = desks("feedback-rights");

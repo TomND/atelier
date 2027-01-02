@@ -1397,12 +1397,21 @@ program that reads it runs.
 
 **Feedback.** Select an item on a connected Factory page or open a report.
 Press `I` for **Feedback**. Write a comment, attach a screenshot or file by
-dropping it into the form or entering its service path, or Tab to **Reaction** and press ←/→ for
-**Useful** or **Not useful**. Enter sends. In a report, press `P` to select
-lines in the formatted text first. The thread keeps the passage, its position
+dropping it into the form, pasting with Ctrl+V in the GUI, or entering its
+service path. Tab to **Reaction** and press ←/→ for
+**Useful** or **Not useful**. Enter sends. In a report, press `P` and drag
+over words in the formatted text, or use ↑/↓ and Shift+↑/↓ to select lines.
+The thread keeps the passage, its position
 and that edition of the report. `A` opens a draft about the item when the
 factory has a lead. A report without a group or factory uses the sole connected
-factory when there is one.
+factory when there is one. If there are several, choose the destination before
+sending. Only the report's own factory can pass the comment to its original loop.
+
+**Send feedback** saves the thread first. It can start or resume the configured
+lead. The lead receives the thread reference and reads the full comment and
+item through Atelier. If the lead is stopped or has an unsent terminal draft,
+the comment stays **New** for the lead to pick up later. A reaction is never a
+vote to start a step.
 
 **Factory → Feedback** lists open threads newest first. Filter by **New**,
 **Seen**, **Acted on** or **All**. Select a thread and press `I` to reply.

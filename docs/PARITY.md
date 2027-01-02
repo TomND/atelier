@@ -250,6 +250,9 @@ fixed-size chips) have these checks, on a separate canvas of the sandbox
 
 Factory feedback: Windows 53250927900 passed the shared composer, thread list,
 report selection and dashboard checks. Row 66b opens and cancels a feedback draft.
+The feedback form accepts a service path in either client. GUI drop and Ctrl+V
+also upload a file or screenshot. The stand-in lead test checks the reply on
+the page and after service restart.
 
 Factory lead: native providers use the canvas terminal tile in both full and
 side layouts. Row 66b covers the legacy page. Both clients share Ctrl+L, multiline editing, recall, the

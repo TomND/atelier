@@ -791,7 +791,13 @@ in the formatted text with CRLF between rows and keeps the exact quote.
 Old windows ignore it; old services refuse `Feedback` and `FeedbackAnswer`.
 Only a window can post owner feedback. A terminal answer requires the configured
 lead session of that factory and the current revision. Scripted leads receive a
-discussion turn keyed by thread and revision under the normal stop checks.
+`/read` discussion turn keyed by thread and revision under the normal stop checks.
+For native leads the submitting window routes the save receipt to the original
+factory's terminal once, without changing the open view or the lead composer.
+The prompt names the thread and item. The lead reads the private store via
+`atelier factory feedback list`. Live context lists new thread IDs and revisions
+so a busy lead can catch up without replaying terminal input. Draft-specific
+upload IDs keep a late attachment from entering another feedback form.
 
 `FactoryPage.chat` is optional JSON. Only when the service advertises an
 approved agent does the client offer `TellKind::Chat`. Nameless connections

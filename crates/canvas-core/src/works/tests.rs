@@ -1020,6 +1020,118 @@ fn asks_show_once_in_the_inbox() {
 // ---------- the working view and tiles ----------
 
 #[test]
+fn feedback_drag_keeps_only_the_selected_words_and_their_unicode_offset() {
+    let mut page = demo::paint_app();
+    page.feedback_enabled = true;
+    let (mut app, sent) = shown(vec![page]);
+    app.on_reports(&serde_json::json!({"version":1,"reports":[{"id":"a","title":"Chart","format":"markdown","kind":"report","created_ms":demo::NOW,"stored_ms":demo::NOW,"group":"g-paint"}],"total":1,"unread":1}).to_string());
+    app.open_report("a");
+    let Some(Modal::Report(v)) = app.modals.last_mut() else { panic!("report") };
+    v.content = Some(Arc::new(crate::reports_model::Content { id: "a".into(), format: crate::reports_model::Format::Markdown, body: "café and café today".into() }));
+    key(&mut app, KeyCode::Char('p'));
+    screen(&mut app, 120, 40);
+    let rect = app.layout.modal_rect.unwrap();
+    ops(&sent);
+    for (kind, x) in [(MouseEventKind::Down(MouseButton::Left), 12), (MouseEventKind::Drag(MouseButton::Left), 9)] {
+        app.modal_mouse(MouseEvent::at_cell(kind, rect.x + 2 + x, rect.y + 4, Modifiers::NONE));
+    }
+    key(&mut app, KeyCode::Char('i'));
+    type_(&mut app, "Which?");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(ops(&sent)[0].0["post"]["passage"], serde_json::json!({"start":9,"quote":"café"}));
+}
+
+#[test]
+fn unassigned_report_feedback_asks_for_the_destination_and_never_guesses_a_loop() {
+    let mut pages = vec![demo::paint_app(), demo::digest()];
+    for p in &mut pages { p.feedback_enabled = true; }
+    let chosen = pages[1].id.clone();
+    let (mut app, sent) = shown(pages);
+    app.on_reports(&serde_json::json!({"version":1,"reports":[{"id":"outside","title":"Outside","format":"markdown","kind":"report","created_ms":demo::NOW,"stored_ms":demo::NOW}],"total":1,"unread":1}).to_string());
+    app.open_report("outside");
+    ops(&sent);
+    key(&mut app, KeyCode::Char('i'));
+    assert!(matches!(app.modals.last(), Some(Modal::Menu(m)) if m.items.len() == 2));
+    assert!(ops(&sent).is_empty());
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    type_(&mut app, "Use this format");
+    key(&mut app, KeyCode::Enter);
+    let posts = ops(&sent);
+    assert_eq!(posts[0].0["factory"], chosen);
+    assert!(posts[0].0["post"]["item"]["loop_id"].is_null());
+}
+
+#[test]
+fn feedback_targets_the_selected_need_in_the_brief_not_the_whole_brief() {
+    let mut page = demo::paint_app();
+    page.feedback_enabled = true;
+    let need = page.needs[0].clone();
+    let (mut app, sent) = shown(vec![page]);
+    go(&mut app, Screen::Overview, &format!("need:{}", need.id));
+    key(&mut app, KeyCode::Char('i'));
+    type_(&mut app, "More detail please");
+    key(&mut app, KeyCode::Enter);
+    let posts = ops(&sent);
+    assert_eq!(posts[0].0["post"]["item"]["kind"], "need");
+    assert_eq!(posts[0].0["post"]["item"]["id"], need.id);
+}
+
+#[test]
+fn feedback_upload_cannot_cross_drafts_or_send_before_completion() {
+    let mut page = demo::paint_app();
+    page.feedback_enabled = true;
+    let (mut app, sent) = shown(vec![page]);
+    go(&mut app, Screen::Loops, "nightly");
+    key(&mut app, KeyCode::Char('i'));
+    type_(&mut app, "First");
+    let ticket = forms::start_upload(&mut app).unwrap();
+    key(&mut app, KeyCode::Enter);
+    assert!(ops(&sent).is_empty() && wants_picture(&app));
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Char('i'));
+    let next = forms::start_upload(&mut app).unwrap();
+    forms::finish_upload(&mut app, ticket, Ok("old.png".into()));
+    assert!(!screen(&mut app, 120, 40).contains("old.png"));
+    forms::finish_upload(&mut app, next, Ok("new.png".into()));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(ops(&sent)[0].0["post"]["note"]["attachment"], "new.png");
+}
+
+#[test]
+fn feedback_notifies_the_reports_own_lead_once_only_after_storage() {
+    use crate::protocol::{Input, Key, TermInfo};
+    let mut page = demo::paint_app();
+    page.feedback_enabled = true;
+    page.chat.agent = "writer".into();
+    page.chat.program = "claude".into();
+    page.chat.session = uuid::Uuid::new_v4().to_string();
+    page.chat.terminal = true;
+    let id = page.chat.session.clone();
+    for stopped in [false, true] {
+        let (mut app, sent) = shown(vec![page.clone(), demo::digest()]);
+        app.terms.insert(id.clone(), TermInfo { id: id.clone(), alive: true, started_ms: 9, ..Default::default() });
+        let item = feedback::item(canvas_model::works::feedback::Kind::Report, "edition-3", "Weekly totals", "Comparison");
+        feedback::open(&mut app, page.id.clone(), item, None, false);
+        type_(&mut app, "/act yes");
+        key(&mut app, KeyCode::Enter);
+        let request = ops(&sent).remove(0).1;
+        run(&mut app, Action::Show { factory: demo::digest().id, screen: Screen::Overview, item: String::new() });
+        app.works.tell.input.set("Unsent draft");
+        app.works.page.as_mut().unwrap().factories.iter_mut().find(|p| p.id == page.id).unwrap().emergency = stopped;
+        assert!(!sent.try_iter().any(|m| matches!(m, ClientMsg::Input { .. } | ClientMsg::Launch { .. })));
+        for _ in 0..2 { answer(&mut app, &request, true, "Feedback saved: feedback-7"); }
+        lead::tick(&mut app, Instant::now() + Duration::from_secs(1));
+        let inputs: Vec<_> = sent.try_iter().filter_map(|m| match m { ClientMsg::Input { id: t, input } if t == id => Some(input), _ => None }).collect();
+        if stopped { assert!(inputs.is_empty()); } else {
+            assert!(matches!(inputs.as_slice(), [Input::Paste(s), Input::Key { key: Key::Enter, .. }] if s.contains("feedback-7") && s.contains("edition-3") && !s.contains("/act yes")), "{inputs:?}");
+        }
+        assert_eq!(app.works.tell.input.text, "Unsent draft");
+        assert_eq!(app.works.factory, demo::digest().id);
+    }
+}
+
+#[test]
 fn feedback_from_a_transcript_keeps_its_factory_and_run() {
     let mut page = demo::paint_app();
     page.feedback_enabled = true;

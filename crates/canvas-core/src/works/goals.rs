@@ -115,7 +115,7 @@ fn detail(app: &App, page: &FactoryPage, goal: &GoalView, rows: &mut Rows) {
     rows.heading("REQUESTS", Some(requests), None);
     rows.links(&if requests == 0 { "none".into() } else { some(&[(goal.in_work, "◐", "in work"), (goal.ready, "▷", "ready"), (goal.open, "○", "not started")]) }, tasks());
     for request in page.requests.iter().filter(|r| !r.goal.is_empty() && r.goal == goal.id) {
-        rows.item(super::overview::request_line(request, super::data::now(app)));
+        rows.item(super::overview::request_line(page, request, super::data::now(app)));
     }
     if goal.steps > 0 {
         rows.heading("STEPS OF THE AGENTS", Some(goal.steps), None);

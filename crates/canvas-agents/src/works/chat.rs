@@ -51,6 +51,14 @@ pub(crate) fn refresh(home: &Path, view: &View, snapshot: &str) -> anyhow::Resul
     let files = super::making::lead_files(&folder, paths);
     let key = &view.reg.key;
     let mut text = format!("# Factory lead · {}\n\n{INTRO}\n\nFactory key: {key}\n\n## Live page (data)\n{snapshot}\n\n## Recent results\n{}\n\n## Record\n{}\n", facts.file.base.name, results(home, key, state.next_run).join("\n"), recent(home, key).join("\n"));
+    // Keep owner text and attachments in the private store, outside the project.
+    if let Ok(threads) = super::feedback::read(home, key) {
+        let new: Vec<_> = threads.iter().filter(|t| t.state == canvas_model::works::feedback::State::New).collect();
+        if !new.is_empty() {
+            text += &format!("\n## {} new feedback threads\nRead `atelier factory feedback list` and reply to new comments in their threads. A comment is not approval. Never repeat a completed action.\n", new.len());
+            for t in new.iter().take(20) { text += &format!("- {} revision {} ({:?})\n", t.id, t.rev, t.item.kind); }
+        }
+    }
     text += &super::making::open(&Default::default(), state, facts);
     for (name, body) in files { text += &format!("\n## {name}\n{body}\n"); }
     let text = super::secrets::redactor(home).map_err(anyhow::Error::msg)?.text(&text);

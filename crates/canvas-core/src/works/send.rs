@@ -208,6 +208,14 @@ pub(crate) fn on_answer(app: &mut App, request: &str, ok: bool, message: &str) {
     app.needs_draw = true;
     let (whole, message) = (message.to_owned(), super::rows::clean(message));
     if ok {
+        if let What::Works(Op::Feedback { factory, post }) = &pending.what {
+            if pending.done.is_some() { return; }
+            pending.done = Some(Instant::now());
+            let factory = factory.clone();
+            let post = post.clone();
+            super::feedback::saved(app, factory, &post, &message);
+            return;
+        }
         pending.done = Some(Instant::now());
         match &pending.what {
             What::Works(Op::Tell { text, kind, .. }) => {

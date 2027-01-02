@@ -385,7 +385,7 @@ fn html_tile(sb: &Sandbox, gui: &mut Gui) -> Result<String> {
     anyhow::ensure!(calm["result"] == "true", "the brief must not expose the working tile: {calm}");
     let mut chat = page.clone();
     chat["factories"][0]["feedback_enabled"] = json!(true);
-    until(gui, &chat, "Feedback (I)")?;
+    until(gui, &chat, "Brief feedback")?;
     let before = launches(sb);
     gui.chord('i', &[])?;
     gui.wait("feedback composer", 10, |t| t.contains("Send feedback") && t.contains("Reaction"))?;
