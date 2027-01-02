@@ -282,6 +282,7 @@ pub fn key(app: &mut App, key: &KeyEvent) -> bool {
         KeyCode::BackTab => turn(app, KINDS.len() - 1),
         // The text that is on its way is not changed under it.
         _ if !data::busy(app, SUBJECT).is_empty() => {}
+        KeyCode::Char(c) if lead && !key.modifiers.contains(Modifiers::CONTROL) => text(app, &c.to_string()),
         _ => {
             let before = app.works.tell.input.clone();
             let taken = app.works.tell.input.handle(key);
@@ -327,7 +328,7 @@ pub fn text(app: &mut App, text: &str) {
         if app.works.tell.kind == TellKind::Chat {
             app.works.tell.history = 0;
             let input = &mut app.works.tell.input;
-            let clean: String = text.replace("\r\n", "\n").replace('\r', "\n").replace('\t', " ").chars().filter(|c| !c.is_control() || *c == '\n').take(LONGEST + 1).collect();
+            let clean: String = text.replace("\r\n", "\n").replace('\r', "\n").replace('\t', " ").chars().filter(|c| !c.is_control() || *c == '\n').collect();
             let pos = input.text.char_indices().nth(input.cursor).map_or(input.text.len(), |(i, _)| i);
             input.text.insert_str(pos, &clean);
             input.cursor += clean.chars().count();
@@ -360,10 +361,9 @@ fn limit(app: &mut App, before: TextInput) {
 /// Enter: sends the text once. It stays until the service took it.
 pub fn submit(app: &mut App) {
     let text = app.works.tell.input.text.trim().to_owned();
-    if text.is_empty() || !data::busy(app, SUBJECT).is_empty() {
-        return;
-    }
-    let Some(page) = data::current(app) else { return };
+    if text.is_empty() { return app.notify("Type a message first.", false); }
+    if !data::busy(app, SUBJECT).is_empty() { return app.notify("The last request is still sending. Draft kept; retry shortly.", false); }
+    let Some(page) = data::current(app) else { return app.notify("Select a factory and retry. Draft kept.", true) };
     let mut kind = app.works.tell.kind;
     let factory = page.id.clone();
     let mut text = text;

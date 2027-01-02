@@ -186,12 +186,43 @@ fn factory_lead_terminal_runs_the_interactive_stand_in_with_live_context() {
     std::fs::write(folder.join("guide.md"), "Check the introduction.").unwrap();
     wait("refresh without input", &|| std::fs::read_to_string(&context).is_ok_and(|s| s.contains("Check the introduction.")));
     assert_eq!(std::fs::read_to_string(&events).unwrap(), initial);
+    let answer = canvas_agents::prs_cli::ask_from(&sandbox.instance.home, "works.request", &id,
+        json!({"factory":key(CANVAS,"g1"),"text":"Keep the heading short."})).unwrap().unwrap();
+    assert!(answer.ok, "{}", answer.message);
+    wait("terminal actions attributed", &|| std::fs::read_to_string(sandbox.instance.log_path()).is_ok_and(|s| s.contains("done by the factory lead for the owner")));
     for input in [Input::Paste("Second message".into()), Input::Key { key: Key::Enter, mods: 0 }] {
         window.conn.tx.send(ClientMsg::Input { id: id.clone(), input }).unwrap();
         std::thread::sleep(Duration::from_millis(canvas_common::protocol::SUBMIT_AFTER_PASTE_MS));
     }
     wait("real terminal took Enter", &|| std::fs::read_to_string(&events).is_ok_and(|s| s.len() > initial.len()));
     assert!(folder.join(".canvas/lead/MEMORY.md").is_file());
+    std::fs::write(folder.join(".canvas/lead/MEMORY.md"), "Keep this decision.").unwrap();
+    window.conn.tx.send(ClientMsg::Input { id: id.clone(), input: Input::Raw(vec![3]) }).unwrap();
+    wait("provider released its history", &|| !std::fs::read_dir(events.parent().unwrap()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("inuse.")));
+    // The provider drops its file before the host reaps its PTY. A Launch
+    // while the host still sees a live terminal only reattaches to that PTY.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(Instant::now() < deadline, "no terminal exit from the host");
+        match window.conn.rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(ServiceMsg::Terminals(list)) if list.iter().any(|t| t.id == id && !t.alive) => break,
+            Ok(ServiceMsg::Error { message, .. }) => panic!("{message}"),
+            _ => {}
+        }
+    }
+    window.conn.tx.send(ClientMsg::Shutdown).unwrap();
+    wait("service stopped", &|| !conn::service_answers(&sandbox.instance));
+    drop(window);
+    conn::spawn_service_exe(Path::new(EXE), &sandbox.instance, &env).unwrap();
+    let mut window = sandbox.window();
+    window.conn.tx.send(ClientMsg::Routing { json: routing(CANVAS, "g1", "Digest", &folder) }).unwrap();
+    window.factory("lead after restart", |p| (p.chat.terminal && p.chat.session == id).then_some(()));
+    let resume = AgentLaunch { agent: "copilot".into(), resume: true, ..Default::default() };
+    window.conn.tx.send(ClientMsg::Launch { id: id.clone(), kind: LaunchKind::Agent(Box::new(resume)), cwd: folder.display().to_string(), cols: 80, rows: 22 }).unwrap();
+    wait("same terminal history on resume", &|| std::fs::read_to_string(&events).is_ok_and(|s| s.matches("session.start").count() == 2));
+    assert!(std::fs::read_to_string(&context).unwrap().contains("Keep this decision."));
+    assert_eq!(std::fs::read_to_string(events).unwrap().matches("user.message").count(), 1);
+    assert!(std::fs::read_to_string(sandbox.instance.log_path()).unwrap().contains(&format!("terminal {id}: copilot resume")));
 }
 
 #[test]

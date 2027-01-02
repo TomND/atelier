@@ -68,7 +68,7 @@ pub(crate) fn close(app: &mut App) {
 pub(super) fn start(app: &mut App, words: Option<&str>) {
     let Some(page) = data::current(app) else { return app.notify("No factory selected. Select one and retry.", true) };
     let factory = page.id.clone();
-    let Some(id) = id(app).map(str::to_owned) else { return app.notify("No lead session. Check the configured chat agent and retry.", true) };
+    let Some(id) = id(app).filter(|s| !s.is_empty()).map(str::to_owned) else { return app.notify("No lead session. Check the configured chat agent and retry.", true) };
     if !app.connected || app.resync_terms || app.restarting.is_some() || app.reconnecting {
         return app.notify("Wait for the service to reconnect, then retry. Draft kept.", true);
     }
@@ -83,7 +83,11 @@ pub(super) fn start(app: &mut App, words: Option<&str>) {
     if !app.works.chat_open { super::run(app, Action::LeadPanel(true)); }
     let mut delivery = Delivery { id: id.clone(), factory, draft: app.works.tell.input.text.clone(), paste: None };
     if app.owned_alive(&id) {
-        let Some(text) = text else { return focus(app) };
+        let Some(text) = text else {
+            app.show_terminal(&id);
+            app.works.tell.active = false;
+            return app.set_focus(Focus::Terminal);
+        };
         let started = app.terms[&id].started_ms;
         if !app.queue(ClientMsg::Input { id: id.clone(), input: Input::Paste(text) }) {
             return app.notify("The terminal input queue is unavailable. Retry. Draft kept.", true);

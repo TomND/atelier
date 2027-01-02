@@ -1060,6 +1060,40 @@ fn lead_terminal_uses_one_real_tile_and_submits_only_once() {
 }
 
 #[test]
+fn lead_terminal_never_presses_enter_after_a_restart_or_user_typing() {
+    use crate::protocol::{Input, Key, TermInfo};
+    let mut page = demo::paint_app();
+    page.chat.agent = "writer".into();
+    page.chat.program = "claude".into();
+    page.chat.session = uuid::Uuid::new_v4().to_string();
+    page.chat.terminal = true;
+    let id = page.chat.session.clone();
+    for restart in [true, false] {
+        let (mut app, sent) = shown(vec![page.clone()]);
+        app.terms.insert(id.clone(), TermInfo { id: id.clone(), alive: true, started_ms: 9, ..Default::default() });
+        tell::text(&mut app, "Check the proof");
+        tell::submit(&mut app);
+        if restart { app.terms.get_mut(&id).unwrap().started_ms += 1; }
+        else { app.send(ClientMsg::Input { id: id.clone(), input: Input::Key { key: Key::Char('a'), mods: 0 } }); }
+        lead::tick(&mut app, std::time::Instant::now() + Duration::from_secs(1));
+        assert!(!sent.try_iter().any(|m| matches!(m, ClientMsg::Input { input: Input::Key { key: Key::Enter, .. }, .. })));
+        assert!(told(&app).contains("retry") && app.works.tell.input.text == "Check the proof");
+    }
+}
+
+#[test]
+fn lead_terminal_missing_box_and_missing_provider_are_actionable() {
+    let mut page = demo::paint_app();
+    page.chat.agent = "writer".into();
+    page.chat.terminal = true;
+    let (mut app, sent) = shown(vec![page]);
+    tell::text(&mut app, "Where is the draft?");
+    tell::submit(&mut app);
+    assert!(told(&app).contains("retry") && app.works.tell.input.text == "Where is the draft?");
+    assert!(!sent.try_iter().any(|m| matches!(m, ClientMsg::Launch { .. })));
+}
+
+#[test]
 fn lead_terminal_keeps_a_draft_on_lock_restart_exit_and_overflow() {
     let mut page = demo::paint_app();
     page.chat.agent = "writer".into();
@@ -1082,6 +1116,11 @@ fn lead_terminal_keeps_a_draft_on_lock_restart_exit_and_overflow() {
     tell::text(&mut app, &"x".repeat(tell::LONGEST));
     tell::submit(&mut app);
     assert!(told(&app).contains("2000") && app.works.tell.input.text.len() > tell::LONGEST);
+    app.works.tell.input.set("");
+    let long = "多".repeat(3200);
+    tell::text(&mut app, &long);
+    key(&mut app, KeyCode::Char('a'));
+    assert_eq!(app.works.tell.input.text, format!("{long}a"));
     assert_eq!(sent.try_iter().filter(|m| matches!(m, ClientMsg::Launch { .. })).count(), 2);
 }
 

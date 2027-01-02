@@ -1383,13 +1383,10 @@ impl Hands for World {
                     }
                 }) { return RunFact::Unknown(why); }
             }
-            let stream = super::chat::output(dir, &spec.chat);
-            if let Some(session) = stream.session.filter(|_| spec.conversation.is_none() && self.asks.get().is_ok_and(|a| a.chat_session.is_empty()))
-                && let Err(why) = self.asks.change(None, |asks| asks.chat_session = session)
-            { return RunFact::Unknown(why); }
-            if let RunFact::Result(Outcome::Good, None, flags) = &fact && !stream.text.is_empty() {
+            let line = super::chat::output(dir, &spec.chat);
+            if let RunFact::Result(Outcome::Good, None, flags) = &fact && !line.is_empty() {
                 use canvas_model::works::keeper::talk::{Report, Word};
-                return RunFact::Result(Outcome::Good, Some(Report { line: stream.text, result: Word::Done, ..Default::default() }), flags.clone());
+                return RunFact::Result(Outcome::Good, Some(Report { line, result: Word::Done, ..Default::default() }), flags.clone());
             }
         }
         // The work of a maker counts when code has seen what it changed.

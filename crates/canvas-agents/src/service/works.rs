@@ -204,12 +204,14 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
 }
 
 pub(super) fn chat_receipt(shared: &Shared, canvas: &str, source: &str, action: &str, ok: bool) {
-    if !source.starts_with("chat-") { return; }
+    if source.is_empty() { return; }
     let views = factories(shared);
-    if let Some((reg, turn)) = crate::works::chat::delegated(&views.list, canvas, source) {
+    let terminal = terminal_owner(shared, &views, canvas, source);
+    if let Some((reg, turn)) = terminal.map(|reg| (reg, "")).or_else(|| crate::works::chat::delegated(&views.list, canvas, source)) {
         let result = if ok { "done by the factory lead for the owner" } else { "refused for the factory lead" };
         let text = format!("{}: {result}", canvas_model::reports::clean_line(action, 120));
         log_action(shared, &format!("{source}: {text}"));
+        if turn.is_empty() { return; }
         let _ = shared.works.jobs.send(Job::Receipt { factory: reg.key.clone(), turn: turn.to_owned(), text });
     }
 }
@@ -292,6 +294,11 @@ pub(super) fn watch_entry(shared: Arc<Shared>) {
 /// for a factory.
 pub(super) fn factories(shared: &Shared) -> Arc<Factories> {
     lock(&shared.works.now).clone()
+}
+
+pub(super) fn terminal_owner<'a>(shared: &Shared, views: &'a Factories, canvas: &str, id: &str) -> Option<&'a Registration> {
+    if id.is_empty() || !super::prs::running(shared, id) { return None; }
+    views.list.iter().find(|v| v.reg.canvas == canvas && crate::works::chat::terminal(v).is_some_and(|lead| lead.session == id)).map(|v| &v.reg)
 }
 
 fn refresh_lead(shared: &Shared, view: &crate::works::host::View) -> anyhow::Result<()> {
@@ -393,12 +400,13 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event) {
     let passive = routing.passive_by_session(&event.source);
     let snapshot = factories(shared);
     let delegated = crate::works::chat::delegated(&snapshot.list, &routing.canvas, &event.source);
+    let lead = terminal_owner(shared, &snapshot, &routing.canvas, &event.source);
     let decision = if event.kind == ASK_REQUEST { event.data["op"] == "answer" } else {
         use canvas_model::rights::{Right, command};
         matches!(command("works", event.kind.trim_start_matches(REQUESTS)), Right::Person | Right::ChatControl | Right::Export | Right::Proposal)
     };
     if decision && !event.source.is_empty() && passive.is_none() && !routing.names.contains_key(&event.source)
-        && delegated.is_none()
+        && delegated.is_none() && lead.is_none()
         && !snapshot.list.iter().any(|view| view.reg.canvas == routing.canvas && view.keeper.as_ref().is_some_and(|state| state.runs.get(&event.source).is_some_and(|run| run.active())))
     {
         let refused = Answer { ok: false, message: "the session is not on this canvas".into(), state: "refused".into(), data: None };
@@ -407,8 +415,8 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event) {
     }
     let mut name = passive.map(|p| p.name.clone()).or_else(|| routing.names.get(&event.source).cloned()).unwrap_or_default();
     let mut group = group_of(routing, event);
-    if let Some((reg, _)) = delegated {
-        name = "factory lead".into();
+    if let Some(reg) = lead.or_else(|| delegated.map(|(reg, _)| reg)) {
+        name = "the factory lead".into();
         group.clone_from(&reg.group);
     }
     let mut command = event.clone();

@@ -367,11 +367,7 @@ fn known(ctx: &RunCtx, kind: AgentKind, agent: &AgentSpec, more: &AgentMore, mod
         group_folder: Some(run.clone()),
         // Claude Code goes with a `cd` to the folder of the run, and then takes
         // that one for its working folder, which is deleted later.
-        headless_prompt: Some(if spec.chat.is_empty() {
-            format!("Read the file {} in the folder {run} and do what it says. Your working folder is {}: only the report belongs in the other one.", spawn::PROMPT, spec.cwd)
-        } else {
-            format!("Read the current factory chat turn in {run}/prompt.md. Answer it directly in text, without writing a report.")
-        }),
+        headless_prompt: Some(format!("Read the file {} in the folder {run} and do what it says. Your working folder is {}: only the report belongs in the other one.", spawn::PROMPT, spec.cwd)),
         env,
         ..AgentLaunch::default()
     };
@@ -379,13 +375,6 @@ fn known(ctx: &RunCtx, kind: AgentKind, agent: &AgentSpec, more: &AgentMore, mod
     let integration = Integration { plugin_dir: plugin.is_dir().then_some(plugin), ..Integration::default() };
     let command = provider.command(&spec.id, &launch, &integration).map_err(|e| format!("{e:#}"))?;
     let mut words = command.args;
-    if !spec.chat.is_empty() {
-        match kind {
-            AgentKind::Claude => words.extend(["--output-format", "stream-json", "--verbose", "--include-partial-messages"].map(String::from)),
-            AgentKind::OpenCode => words.extend(["--format", "json"].map(String::from)),
-            AgentKind::Copilot => words.push("--silent".into()),
-        }
-    }
     if more.prompt_by == PromptBy::Stdin {
         // All three read a prompt from standard input: Claude Code after `-p`,
         // Copilot without `-p`, OpenCode after `run`.
