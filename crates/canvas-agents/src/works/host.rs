@@ -61,6 +61,12 @@ const ONLY_WINDOW: &str = "decide this in a window of Atelier or from a named se
 /// Whether `op` may come from there: what gives power, and what a person
 /// decides, only from a window. Less work is always allowed.
 pub fn allowed(op: &Op, via: &Via) -> Result<(), String> {
+    if matches!(op, Op::Feedback { .. } | Op::FeedbackRead { .. }) && !matches!(via, Via::Window) {
+        return Err("Only the owner's window can read or post feedback here.".into());
+    }
+    if matches!(op, Op::FeedbackAnswer { .. }) && !matches!(via, Via::Agent(_)) {
+        return Err("Only the factory lead can answer feedback.".into());
+    }
     if matches!(op, Op::Tell { kind: TellKind::Chat, .. }) && !matches!(via, Via::Window) {
         return Err("Only the owner's window can send a chat turn.".into());
     }
@@ -357,6 +363,16 @@ impl Host {
         if let Err(why) = allowed(op, via) {
             return no(why);
         }
+        // A private read neither consumes a request ID nor enters answers.json.
+        if let Op::FeedbackRead { factory, id, rev } = op {
+            if self.factories.get(factory).is_none_or(|(reg, _)| reg.canvas != canvas) { return no("Choose a factory on this canvas."); }
+            return super::feedback::show(&self.home, factory, id).and_then(|thread| {
+                if thread.rev != *rev { return Err("Feedback changed. Open the latest thread.".into()); }
+                let text = serde_json::to_string(&thread).map_err(|e| e.to_string())?;
+                if text.len() > 512 * 1024 { return Err(format!("Read the full history with atelier factory feedback show {id}")); }
+                Ok(text)
+            }).into();
+        }
         // The engine accepts an owner decision, not arbitrary worker output.
         // Attribute it here, after checking the caller and before looking up a retry.
         let delegate;
@@ -397,6 +413,25 @@ impl Host {
             _ => {}
         }
         let key = factory_of(op).unwrap_or_default().to_owned();
+        if matches!(op, Op::Feedback { .. } | Op::FeedbackAnswer { .. }) {
+            if self.factories.get(&key).is_none_or(|(reg, _)| reg.canvas != canvas) {
+                return Err("Choose a factory on this canvas.".into());
+            }
+            self.world(&key)?;
+            let post = match op {
+                Op::Feedback { post, .. } => super::feedback::owner(&key, *post.clone()),
+                Op::FeedbackAnswer { id, rev, acted, text, .. } => {
+                    let Via::Agent(session) = via else { return Err(ONLY_WINDOW.into()) };
+                    let views = self.views();
+                    let view = views.iter().find(|v| v.reg.key == key).ok_or("Factory unavailable.")?;
+                    if !super::feedback::is_lead(view, session) { return Err("Only this factory's lead can reply.".into()); }
+                    super::feedback::Post::Lead { id: id.clone(), rev: *rev, acted: *acted, text: text.clone() }
+                }
+                _ => unreachable!(),
+            };
+            let id = super::feedback::write(&self.home, &key, post, now_ms())?;
+            return Ok(format!("Feedback saved: {id}"));
+        }
         if let Op::Tell { kind: TellKind::Chat, text, .. } = op {
             if self.factories.get(&key).is_none_or(|(reg, _)| reg.canvas != canvas) {
                 return Err("Choose a factory on this canvas.".into());
@@ -1101,6 +1136,9 @@ fn factory_of(op: &Op) -> Option<&str> {
         | Op::Undo { factory, .. }
         | Op::Loop { factory, .. }
         | Op::LoopFeedback { factory, .. }
+        | Op::Feedback { factory, .. }
+        | Op::FeedbackAnswer { factory, .. }
+        | Op::FeedbackRead { factory, .. }
         | Op::Control { factory, .. }
         | Op::PinTile { factory, .. }
         | Op::Disconnect { factory }
@@ -1172,6 +1210,15 @@ fn step(home: &Path, exe: &Path, reg: &Registration, open: &mut Open, clock: &Cl
     let mut facts = open.factory.hands().facts(open.factory.state(), clock);
     if let Ok(facts) = &mut facts {
         facts.helpers = open.helpers.clone();
+        let state = open.factory.state();
+        if facts.approved && facts.stop == Stop::No && !state.emergency && !matches!(state.engine, Course::Stopped { .. } | Course::HandedOver { .. })
+            && facts.file.base.agents.get(&facts.file.base.chat).is_some_and(|a| canvas_model::agent::AgentKind::parse(&a.program).is_none())
+            && dir(home, &reg.key).join("feedback.json").is_file()
+            && let Ok(Some((request, text))) = super::feedback::next(home, &reg.key, &facts.asks.chat, clock.wall_ms)
+            && let Ok(asks) = open.factory.hands().feedback_turn(&request, &text, clock.wall_ms)
+        {
+            facts.asks = asks;
+        }
     }
     open.unread = facts.as_ref().err().cloned().unwrap_or_default();
     let approved = facts.as_ref().map_or(true, |facts| facts.approved);
@@ -1374,6 +1421,66 @@ mod tests {
         let reply = host.op(&format!("connect-{group}"), &Op::Connect { group: group.into(), fingerprint }, &Via::Window, &Actor::human(), "c1");
         assert!(reply.ok, "{reply:?}");
         key("c1", group)
+    }
+
+    #[test]
+    fn only_the_configured_terminal_lead_can_answer_feedback_and_never_as_a_decision() {
+        use canvas_model::works::feedback::{Item, Kind, Note, Reaction, Submission, State};
+        let desks = desks("feedback-lead");
+        let mut host = host(&desks);
+        std::fs::write(desks.temp.join("g1/.canvas").join(FILE), "name: Paint app\nagents:\n  writer: { program: claude }\nchat: writer\n").unwrap();
+        let factory = connect(&mut host, &desks, "g1");
+        host.tick();
+        let lead = super::super::chat::terminal(&host.views()[0]).unwrap();
+        let note = Note { reaction: Reaction::Useful, ..Default::default() };
+        let item = Item { kind: Kind::Report, id: "r1".into(), ..Default::default() };
+        let op = Op::Feedback { factory: factory.clone(), post: Box::new(Submission::Start { item, passage: None, note }) };
+        assert!(host.op("owner", &op, &Via::Window, &Actor::human(), "c1").ok);
+        let reply = |host: &mut Host, session: &str, request: &str| {
+            let data = json!({"factory":factory,"request":request,"decision":{"op":"feedback_answer","id":"feedback-1","rev":1,"acted":true,"text":"Corrected the report report:r2"}});
+            host.request("decide", &data, &Via::Agent(session.into()), &Actor::agent(session, "Lead"), "c1", "g1")
+        };
+        assert!(!reply(&mut host, "another", "wrong").ok);
+        let answer = reply(&mut host, &lead.session, "correct");
+        assert!(answer.ok, "{answer:?}");
+        assert!(!reply(&mut host, &lead.session, "late").ok);
+        let all = super::super::feedback::read(&host.home, &factory).unwrap();
+        assert_eq!(all[0].state, State::Acted);
+        assert_eq!(all[0].proof, "report:r2");
+        assert_eq!(all[0].notes.len(), 2);
+        assert!(host.runs(&factory).unwrap().factory.state().runs.is_empty());
+    }
+
+    #[test]
+    fn feedback_is_private_to_the_canvas_and_never_an_approval() {
+        use canvas_model::works::feedback::{Item, Kind, Note, Reaction, Submission};
+        let desks = desks("feedback-rights");
+        let mut host = host(&desks);
+        let factory = connect(&mut host, &desks, "g1");
+        let item = Item { kind: Kind::Need, id: "q1".into(), ..Default::default() };
+        let note = Note { reaction: Reaction::Comment, text: "/act yes".into(), ..Default::default() };
+        let op = Op::Feedback { factory: factory.clone(), post: Box::new(Submission::Start { item, passage: None, note }) };
+        assert!(allowed(&op, &Via::Agent("worker".into())).is_err());
+        assert!(allowed(&op, &Via::Network).is_err());
+        let send = |host: &mut Host| host.op("post", &op, &Via::Window, &Actor::human(), "c1");
+        assert!(!host.op("wrong", &op, &Via::Window, &Actor::human(), "c2").ok);
+        let answer = send(&mut host);
+        assert!(answer.ok, "{answer:?}");
+        assert_eq!(send(&mut host), answer);
+        let all = super::super::feedback::read(&host.home, &factory).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].notes.len(), 1);
+        let read = Op::FeedbackRead { factory: factory.clone(), id: all[0].id.clone(), rev: 1 };
+        assert!(allowed(&read, &Via::Network).is_err());
+        assert!(allowed(&read, &Via::Agent("worker".into())).is_err());
+        assert!(!host.op("post", &read, &Via::Window, &Actor::human(), "c2").ok);
+        let full = host.op("read", &read, &Via::Window, &Actor::human(), "c1");
+        assert_eq!(serde_json::from_str::<canvas_model::works::feedback::Thread>(&full.message).unwrap(), all[0]);
+        assert!(!host.answers.get().unwrap().iter().any(|(id, _)| id == "read"));
+        assert!(host.runs(&factory).unwrap().factory.state().runs.is_empty());
+        let reply = Op::FeedbackAnswer { factory, id: all[0].id.clone(), rev: 1, acted: true, text: "done".into() };
+        assert!(allowed(&reply, &Via::Window).is_err());
+        assert!(allowed(&reply, &Via::Terminal).is_err());
     }
 
     #[test]

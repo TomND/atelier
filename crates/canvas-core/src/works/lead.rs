@@ -8,6 +8,7 @@ use ratatui::layout::Rect;
 
 #[derive(Clone, Debug)]
 pub(super) struct Delivery {
+    feedback: bool,
     factory: String,
     draft: String,
     waiting: Option<String>,
@@ -158,6 +159,22 @@ pub(super) fn start(app: &mut App, words: Option<&str>) {
     let Some(page) = data::current(app) else { return app.notify("No factory selected. Select one and retry.", true) };
     let factory = page.id.clone();
     let Some(id) = id(app).filter(|s| !s.is_empty()).map(str::to_owned) else { return app.notify("No lead session. Check the configured chat agent and retry.", true) };
+    send(app, factory, id, words.map(|_| plain(app)), false);
+}
+
+/// A storage receipt belongs to the report's factory even after navigation.
+pub(super) fn feedback(app: &mut App, factory: String, message: &str) {
+    let Some(page) = app.works.factory(&factory) else { return };
+    let id = page.chat.session.clone();
+    if !page.chat.terminal || !page.feedback_enabled || page.emergency || data::off(app,page).is_some()
+        || app.works.delivery.contains_key(&id) || app.has_terminal_draft(&id) || app.pending_prompts.contains_key(&id) || app.launching.contains_key(&id) {
+        return app.notify("Feedback saved. The lead can read it in the feedback list; no terminal input sent.", false);
+    }
+    send(app, factory, id, Some(message.into()), true);
+}
+
+fn send(app: &mut App, factory: String, id: String, text: Option<String>, feedback: bool) {
+    let Some(page) = app.works.factory(&factory) else { return };
     if !app.connected || app.resync_terms || app.restarting.is_some() || app.reconnecting { return refuse(app, &id, "Wait for the service to reconnect"); }
     if page.emergency || super::looks_only(app) { return refuse(app, &id, "Emergency stop or read-only window"); }
     if let Some(d) = app.works.delivery.get(&id) {
@@ -165,11 +182,10 @@ pub(super) fn start(app: &mut App, words: Option<&str>) {
     }
     let Some(node) = app.doc.node(&id) else { return refuse(app, &id, "No lead box yet. Refresh Factory") };
     if !super::threads::belongs(node, page) { return app.notify("This session is not the factory lead. Check the canvas and retry.", true); }
-    let text = words.map(|_| plain(app));
     let starting = app.launching.contains_key(&id) || app.preparing.contains(&id) || app.bus.restore.as_ref().is_some_and(|r| r.is_resuming(&id));
     let busy = app.owned_alive(&id) && matches!(app.node_status(node), crate::status::Status::Working | crate::status::Status::Waiting);
-    if panel(app).is_none() { super::run(app, Action::LeadPanel(true)); }
-    let mut delivery = Delivery { factory, draft: app.works.tell.input.text.clone(), paste: None, waiting: None, since: Instant::now(), sent_ms: data::now(app), echoed: false };
+    if !feedback && panel(app).is_none() { super::run(app, Action::LeadPanel(true)); }
+    let mut delivery = Delivery { factory, feedback, draft: if feedback { String::new() } else { app.works.tell.input.text.clone() }, paste: None, waiting: None, since: Instant::now(), sent_ms: data::now(app), echoed: false };
     if starting || busy && text.is_some() {
         if text.is_some() {
             delivery.waiting = text;
@@ -229,6 +245,7 @@ pub(crate) fn failed(app: &mut App, id: &str, why: &str) {
     if active.is_none() && late.is_none() { return; }
     app.pending_prompts.remove(id);
     if let Some(once) = app.launch_once.get_mut(id) { once.prompt = None; }
+    if active.is_some_and(|d| d.feedback) { return app.notify(format!("Feedback saved. Lead delivery uncertain: {why}"), true); }
     if let Some(draft) = late {
         let input = if tell::topic(app) == id { &mut app.works.tell.input } else { app.works.drafts.entry((id.into(), tell::kind_name(TellKind::Chat))).or_default() };
         if input.text.is_empty() { input.set(&draft); }
@@ -247,6 +264,7 @@ pub(crate) fn started(app: &mut App, id: &str) {
 }
 
 fn finish(app: &mut App, id: &str, d: Delivery, note: &str) {
+    if d.feedback { return receipt(app, id, note.into(), false, None); }
     super::threads::first_title(app, id, &d.draft);
     app.works.pinned_context.remove(id);
     app.works.no_context.remove(id);
@@ -333,6 +351,7 @@ pub(super) fn tick(app: &mut App, now: Instant) {
 
 fn advance(app: &mut App, id: &str, now: Instant) {
     let Some(d) = app.works.delivery.get(id) else { return };
+    if d.feedback && app.works.factory(&d.factory).is_none_or(|p| !p.feedback_enabled || p.chat.session != id) { return failed(app,id,"Factory changed"); }
     if !app.connected || app.resync_terms || app.restarting.is_some() || app.reconnecting { return failed(app, id, "Service reconnecting; delivery uncertain"); }
     if app.works.factory(&d.factory).is_none_or(|p| p.emergency || !p.chat.terminal || app.doc.node(id).is_none_or(|node| !super::threads::belongs(node, p))) || super::looks_only(app) { return failed(app, id, "Factory unavailable"); }
     if d.waiting.is_some() {

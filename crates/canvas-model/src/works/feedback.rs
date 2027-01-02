@@ -6,6 +6,13 @@ words! {
     pub enum State { New, Seen, Acted, }
 }
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Submission {
+    Start { item: Item, passage: Option<Passage>, note: Note },
+    Reply { id: String, note: Note },
+}
+
 data! {
     pub struct Item {
         pub kind: Kind,
@@ -13,6 +20,8 @@ data! {
         pub title: String,
         pub context: String,
         pub loop_id: String,
+        /// Width of the formatted edition when the reader captured a passage.
+        pub report_width: u16,
     }
     pub struct Passage {
         /// Zero-based Unicode scalar offset in the edition's displayed text.
@@ -42,6 +51,8 @@ data! {
         pub closed: bool,
         pub changed_ms: u64,
         pub proof: String,
+        /// Only set on a compact page. The service store always has the full thread.
+        pub abridged: bool,
     }
 }
 

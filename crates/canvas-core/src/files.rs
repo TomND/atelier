@@ -23,7 +23,7 @@ impl App {
             return;
         }
         if crate::works::wants_picture(self) {
-            return self.drop_note_picture(&paths[0]);
+            return self.lead_upload(paths);
         }
         let (x, y) = (at.0.max(0.0) as u16, at.1.max(0.0) as u16);
         let inside = |r: &ratatui::layout::Rect| x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
@@ -57,10 +57,14 @@ impl App {
 
     /// Empty paths mean a pasted screenshot. Attach only to the originating factory.
     pub(crate) fn lead_upload(&mut self, paths: Vec<String>) {
-        let Some(factory) = crate::works::lead_target(self) else { return };
-        crate::works::uploading(self, &factory, true);
+        let ticket = crate::works::start_upload(self);
+        let factory = crate::works::lead_target(self);
+        if let Some(factory) = &factory { crate::works::uploading(self, factory, true); }
+        else if ticket.is_none() { return; }
+        let mut paths = paths;
+        if ticket.is_some() { paths.truncate(1); }
         let (bulk, max, platform) = (self.upload_target(), self.upload_fallback_max(), self.platform.clone());
-        self.notify("Attaching to the lead draft…", false);
+        self.notify("Attaching…", false);
         self.in_background(move |backend| -> anyhow::Result<Vec<String>> {
             if paths.is_empty() {
                 let png = platform.clipboard_image_png()?;
@@ -71,6 +75,10 @@ impl App {
             let size = paths.iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum();
             over_upload_connection(backend, bulk, size, max, |backend| paths.iter().map(|p| upload_file(backend, Path::new(p))).collect())
         }, move |result| AppEvent::Run(Box::new(move |app| {
+            if let Some(ticket) = ticket {
+                return crate::works::finish_upload(app, ticket, result.and_then(|paths| paths.into_iter().next().ok_or_else(|| anyhow::anyhow!("No file was uploaded."))));
+            }
+            let Some(factory) = factory else { return };
             crate::works::uploading(app, &factory, false);
             match result {
                 Ok(paths) => crate::works::attach_lead(app, &factory, &paths),
@@ -79,29 +87,6 @@ impl App {
         })));
     }
 
-    /// A picture for a note of a round: its path on the service's machine
-    /// (a remote one gets the file first).
-    fn drop_note_picture(&mut self, path: &str) {
-        if !self.target.as_ref().is_some_and(|t| t.is_remote()) {
-            crate::works::drop_picture(self, path);
-            return;
-        }
-        self.notify("Uploading the picture…", false);
-        let (bulk, fallback_max, path) = (self.upload_target(), self.upload_fallback_max(), path.to_owned());
-        self.in_background(
-            move |backend| {
-                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                over_upload_connection(backend, bulk, size, fallback_max, |backend| upload_file(backend, Path::new(&path)))
-            },
-            |sent| {
-                AppEvent::Run(Box::new(move |app: &mut App| match sent {
-                    Ok(path) if crate::works::drop_picture(app, &path) => app.notify("The picture is uploaded.", false),
-                    Ok(_) => app.notify("The picture is uploaded, but its note is closed.", true),
-                    Err(error) => app.notify(format!("The picture is not uploaded: {error:#}"), true),
-                }))
-            },
-        );
-    }
 
     /// Pastes paths into a terminal, quoted when they contain spaces.
     pub fn paste_paths(&mut self, id: &str, paths: &[String]) {

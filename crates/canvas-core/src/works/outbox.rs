@@ -42,6 +42,7 @@ pub(crate) fn line(app: &App, report: &Report, count: usize, unread: bool) -> It
         right: format!("{right}{}", if unread { " · new" } else { "" }),
         detail: if clean(&report.preview) == clean(&report.title) { String::new() } else { report.preview.clone() },
         open: Some(Action::OpenReport(report.id.clone())),
+        buttons: data::current(app).filter(|p| p.feedback_enabled).map(|p| super::feedback::buttons(p, super::feedback::report(report))).unwrap_or_default(),
         ..Item::default()
     }
 }

@@ -261,6 +261,20 @@ Factory Overview: 66b also waits for the live Overview DOM before opening
 the lead. The HTML ledger, search and source switch are GUI-only. Both
 clients send composer text to the lead.
 
+Factory feedback: Windows 53250927900 passed the shared composer, thread list,
+report selection and dashboard checks. Row 66b opens and cancels a feedback draft.
+The feedback form accepts a service path in either client. GUI drop and Ctrl+V
+also upload a file or screenshot. The stand-in lead test checks the reply on
+the page and after service restart.
+The HTML and text lists share single-thread expansion, `F` search, `I` reply
+and navigation back to the source. The feedback snapshots cover the populated
+and narrow empty states. Golden runs capture `factory-feedback-html.look.png`
+with a quoted conversation and a second, collapsed thread for visual review.
+**Show passage** uses the same formatted text in both clients. The report test
+selects the second of two identical passages and reopens it at a narrower width.
+On Loops, ←/→ and the dashboard's older/newer buttons select the same result
+by timestamp. Focused tests cover a new run arriving and returning from Feedback.
+
 Factory beside canvas: `factory_split_shares_selection_live_runs_and_one_terminal`
 checks both renderers; Windows golden capture writes `factory-beside-canvas.look.png`
 with the HTML child composited at its actual bounds. Picture review pending integration.

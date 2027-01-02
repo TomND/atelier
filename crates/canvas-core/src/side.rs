@@ -620,6 +620,9 @@ impl App {
             let (icon, color) = if thread.unread > 0 { ("●", ATTENTION) } else { (canvas_model::reports::kind_glyph(&report.kind), report_color(&report.kind)) };
             rows.push(ListRow::row(ItemRef::Report(report.id.clone()), icon, color, report.title.clone(), crate::reports::age(report.created_ms, self.visual_now())));
             let mut line = Vec::new();
+            if let Some(page) = crate::works::feedback::for_report(self, report)
+                && let Some(t) = page.feedback.iter().find(|t| t.item.kind == canvas_model::works::feedback::Kind::Report && t.item.id == report.id)
+            { line.push(t.state.label().into()); }
             let source = self.report_source(report);
             if !source.is_empty() {
                 line.push(source);

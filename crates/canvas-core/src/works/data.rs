@@ -59,6 +59,10 @@ pub fn on_works(app: &mut App, json: &str) {
             app.works.link.elsewhere.get_or_insert(now);
         }
         Ok(Msg::Page(page)) => {
+            if let Some((factory, full)) = &app.works.feedback_full
+                && !page.factories.iter().any(|p| p.feedback_enabled && &p.id == factory && p.feedback.iter().any(|t| t.abridged && t.id == full.id && t.rev == full.rev)) {
+                app.works.feedback_full = None;
+            }
             let had_lead = super::tell::available(app);
             if !page.look_only {
                 for factory in &page.factories { lead_box(app, factory); }

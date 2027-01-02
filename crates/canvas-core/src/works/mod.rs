@@ -32,6 +32,7 @@ use crate::ui_modals::Ctx;
 pub mod data;
 pub mod demo;
 mod examples;
+pub(crate) mod feedback;
 mod finished;
 mod forms;
 mod goals;
@@ -62,6 +63,7 @@ mod tiles;
 pub(crate) mod tests;
 
 pub use forms::{drop_picture, wants_picture};
+pub(crate) use forms::{start_upload, finish_upload};
 pub use queue::Bulk;
 pub use rows::dashboard::{dashboard_link, dashboard_pane, preview_html};
 pub(crate) use send::todo_refused;
@@ -79,11 +81,12 @@ pub enum Screen {
     Rules,
     Outbox,
     Health,
+    Feedback,
 }
 
 impl Screen {
     /// In the sidebar's order.
-    pub const ALL: [Screen; 9] = [Screen::Overview, Screen::Round, Screen::Needs, Screen::Goals, Screen::Queue, Screen::Loops, Screen::Rules, Screen::Outbox, Screen::Health];
+    pub const ALL: [Screen; 10] = [Screen::Overview, Screen::Round, Screen::Needs, Screen::Goals, Screen::Queue, Screen::Loops, Screen::Rules, Screen::Outbox, Screen::Health, Screen::Feedback];
 
     /// Its name in the sidebar (a factory has its own word for a round).
     pub fn name(self, page: &FactoryPage) -> String {
@@ -97,6 +100,7 @@ impl Screen {
             Screen::Rules => "Rules & skills".into(),
             Screen::Outbox => "Outbox".into(),
             Screen::Health => "Health".into(),
+            Screen::Feedback => "Feedback".into(),
         }
     }
 
@@ -111,6 +115,7 @@ impl Screen {
             Screen::Rules => "rules",
             Screen::Outbox => "outbox",
             Screen::Health => "health",
+            Screen::Feedback => "feedback",
         }
     }
 
@@ -129,6 +134,10 @@ pub struct State {
     /// The factory shown (its key; empty or gone: the first).
     pub factory: String,
     pub screen: Screen,
+    feedback_filter: String,
+    loop_result: Option<(String, u64)>,
+    feedback_search: String,
+    feedback_full: Option<(String, canvas_model::works::feedback::Thread)>,
     /// What the queue shows.
     pub(crate) queue: queue::Filter,
     work_source: String,
@@ -287,6 +296,7 @@ pub enum Action {
     /// A file or an address that shows a result: opened, never executed.
     OpenProof(String),
     OpenReport(String),
+    OpenPassage { id: String, passage: canvas_model::works::feedback::Passage, width: u16 },
     MarkRead(Vec<String>),
     /// What is known of a note of a round.
     NoteFacts(String),
@@ -338,6 +348,14 @@ pub enum Action {
     Undo(String),
     Loop { id: String, act: LoopAct },
     LoopFeedback(String),
+    LoopResult { id: String, at_ms: u64 },
+    Feedback(Box<canvas_model::works::feedback::Submission>),
+    FeedbackFilter(String),
+    FeedbackSearch,
+    FeedbackSelect(String),
+    FeedbackRead(String),
+    AskItem(Box<canvas_model::works::feedback::Item>),
+    ReaderFeedback { factory: String, item: Box<canvas_model::works::feedback::Item>, passage: Option<canvas_model::works::feedback::Passage>, ask: bool },
     NewGoal,
     PinTile { tile: String, on: bool },
     Control(ControlAct),
@@ -377,6 +395,7 @@ impl Action {
         use Action::*;
         matches!(
             self,
+            Feedback(_) |
             Answer { .. } | AnswerLines { .. } | AskBack(_) | NeedNote(_) | Reopen(_) | Propose { .. } | Good(_) | NotRight(_) | GoodAsk(_) | GoodMany { .. } | EndRound(_) | Undo(_) | Loop { .. } | LoopFeedback(_) | PinTile { .. } | Control(_) | StopNow(_) | Send(_) | Grant { .. } | TakeOver | EndStanding(_) | QueueAsk { .. } | QueueMany { .. } | BudgetAsk(_) | ClaimAsk(_) | DisconnectAsk
         )
     }
@@ -398,6 +417,7 @@ fn refused(app: &App, action: &Action) -> bool {
         return false;
     }
     match action {
+        Action::Feedback(_) | Action::AskItem(_) => true,
         Action::Answer { .. } | Action::AnswerLines { .. } | Action::GoodAsk(_) | Action::GoodMany { .. } | Action::Grant { .. } | Action::TakeOver | Action::Connect(_) | Action::Example { .. } | Action::Loop { act: LoopAct::Up, .. } | Action::Control(ControlAct::EndEmergency) => true,
         // A pause can end from here, a stop cannot.
         Action::Control(ControlAct::Resume) => data::current(app).is_some_and(|page| page.emergency || page.state == RunState::Stopped),
@@ -505,6 +525,11 @@ pub fn run(app: &mut App, action: Action) {
             }
         }
         Action::Show { factory: other, screen, item } => {
+            if screen == Screen::Loops { app.works.loop_result = None; }
+            if screen == Screen::Feedback {
+                app.works.feedback_filter = if item.is_empty() { String::new() } else { "all".into() };
+                app.works.feedback_search.clear();
+            }
             let factory = if other.is_empty() { factory } else { other };
             app.navigate(Space::Works, NavTarget::Works { factory, screen, item });
         }
@@ -550,6 +575,7 @@ pub fn run(app: &mut App, action: Action) {
         Action::OpenNote(path) => app.navigate(Space::Notebook, NavTarget::Note(path)),
         Action::OpenProof(target) => app.open_link(&target),
         Action::OpenReport(id) => app.report_action(ReportAction::Open(id)),
+        Action::OpenPassage { id, passage, width } => app.open_report_passage(&id, passage, width),
         Action::MarkRead(ids) => app.report_action(ReportAction::MarkRead(ids)),
         Action::NoteFacts(id) => note_facts(app, &id),
         Action::Difference(id) => {
@@ -665,6 +691,30 @@ pub fn run(app: &mut App, action: Action) {
                 app.works.scroll.remove(&screen);
             }
         }
+        Action::Feedback(post) => {
+            if ready(app) && let Some(page) = data::current(app).filter(|p| p.feedback_enabled) {
+                let mut draft = forms::Form::feedback(post);
+                draft.describe_reply(page);
+                form(app, draft);
+            }
+        }
+        Action::FeedbackSearch => form(app, forms::Form::feedback_search(&app.works.feedback_search)),
+        Action::FeedbackRead(id) => {
+            if let Some(t) = data::current(app).filter(|p| p.feedback_enabled).and_then(|p| p.feedback.iter().find(|t| t.id == id && t.abridged)) {
+                data::send(app, Op::FeedbackRead { factory, id, rev: t.rev });
+            }
+        }
+        Action::FeedbackSelect(id) => {
+            app.works.selected.insert(Screen::Feedback, id);
+            app.works.reveal = true;
+            app.works.button = None;
+        }
+        Action::FeedbackFilter(filter) => {
+            app.works.feedback_filter = filter;
+            feedback::reset(app);
+        }
+        Action::AskItem(item) => feedback::ask(app, &item),
+        Action::ReaderFeedback { factory, item, passage, ask } => feedback::open(app, factory, *item, passage, ask),
         Action::TellStart(_) | Action::TellKind(_) if !app.works.reading.is_empty() && lead::id(app).is_none() => run(app, Action::LeadPanel(true)),
         Action::TellStart(_) => {
             if data::current(app).is_none() {
@@ -749,6 +799,13 @@ pub fn run(app: &mut App, action: Action) {
             }
         }
         Action::Loop { id, act } => loops::act(app, &id, act),
+        Action::LoopResult { id, at_ms } => {
+            if app.works.screen != Screen::Loops || app.works.selected.get(&Screen::Loops) != Some(&id) {
+                run(app, overview::show(Screen::Loops, &id));
+            }
+            app.works.loop_result = Some((id, at_ms));
+            app.works.button = None;
+        }
         Action::LoopFeedback(id) => {
             let name = data::current(app).and_then(|p| p.loops.iter().find(|l| l.id == id)).map(|l| l.name.clone()).unwrap_or_default();
             form(app, forms::Form::loop_feedback(&id, &name));
@@ -977,6 +1034,7 @@ pub fn open(app: &mut App, target: NavTarget) {
                 app.works.selected.clear();
                 app.works.work_source.clear();
                 app.works.expanded_need = None;
+                app.works.loop_result = None;
                 app.works.custom_view.clear();
                 app.works.sel_at.clear();
                 app.works.chosen.clear();
@@ -1067,6 +1125,7 @@ fn main_rows(app: &App, width: u16) -> rows::Rows {
         Screen::Rules => (rules::head(app, page, width), rules::rows(app, page, width)),
         Screen::Outbox => (outbox::head(app, page, width), outbox::rows(app, page, width)),
         Screen::Health => (health::head(app, page, width), health::rows(app, page, width)),
+        Screen::Feedback => feedback::rows(app, page, width),
     };
     if !page.work_sources.is_empty() && matches!(app.works.screen, Screen::Needs | Screen::Goals | Screen::Queue) {
         let ids: Vec<&str> = match app.works.screen {
@@ -1089,6 +1148,13 @@ fn main_rows(app: &App, width: u16) -> rows::Rows {
             rows::Button::new(&format!("{mark}{name} {count}"), Action::WorkSource(key.into()))
         }).collect();
         head.buttons(buttons);
+    }
+    if page.feedback_enabled && (!app.works.chat_open || app.works.chat_side) {
+        if app.works.screen == Screen::Overview && !working {
+            head.buttons(feedback::buttons(page, feedback::brief(page)));
+        } else if matches!(app.works.screen, Screen::Needs | Screen::Loops | Screen::Queue) && let Some(item) = feedback::selected(app, page) {
+            head.buttons(feedback::buttons(page, item));
+        }
     }
     let off = data::off(app, page);
     if page.chat.terminal {
@@ -1212,9 +1278,11 @@ fn page_key(app: &mut App, key: &KeyEvent) -> bool {
     let page = app.works.drawn.height.saturating_sub(1) as i32;
     let judges = matches!(screen, Screen::Round | Screen::Needs);
     match key.code {
+        KeyCode::Char(c @ ('i' | 'I' | 'a' | 'A')) => feedback::key(app, c.eq_ignore_ascii_case(&'a')),
         KeyCode::Char('s' | 'S') => run(app, Action::Split(app.works.factory.clone())),
         KeyCode::Char('h' | 'H') => app.works.native = !app.works.native,
         KeyCode::Char('c' | 'C') => run(app, Action::Chat(true)),
+        KeyCode::Left | KeyCode::Right if screen == Screen::Loops => loops::browse(app, key.code == KeyCode::Right),
         KeyCode::Esc if app.works.chat_side => run(app, Action::LeadPanel(false)),
         KeyCode::Esc if app.works.chat_open => run(app, Action::Chat(false)),
         KeyCode::Esc if !app.works.reading.is_empty() => app.works.reading.clear(),
@@ -1245,6 +1313,7 @@ fn page_key(app: &mut App, key: &KeyEvent) -> bool {
         KeyCode::Char('n' | 'N') => run(app, Action::NextNeed),
         KeyCode::Char('v' | 'V') => run(app, Action::View { working: !app.works.working }),
         KeyCode::Char('f' | 'F') if screen == Screen::Queue => run(app, Action::QueueFilter { clear: false }),
+        KeyCode::Char('f' | 'F') if screen == Screen::Feedback => run(app, Action::FeedbackSearch),
         KeyCode::Char('f' | 'F') if app.works.drawn.buttons.iter().any(|(a, _)| *a == Action::FinishedFilter { clear: false }) => run(app, Action::FinishedFilter { clear: false }),
         KeyCode::Char(c @ '1'..='4') if screen == Screen::Needs => needs::digit(app, c as u8 - b'1'),
         KeyCode::Char(c @ ('g' | 'G' | 'b' | 'B')) if judges => match round::ready_todo(app) {
@@ -1333,7 +1402,7 @@ pub(crate) fn lead_target(app: &App) -> Option<String> {
 }
 
 pub fn paste_attachment(app: &mut App) -> bool {
-    if !app.works.tell.active || app.focus != Focus::Canvas || lead_target(app).is_none() { return false; }
+    if !wants_picture(app) && (!app.works.tell.active || app.focus != Focus::Canvas || lead_target(app).is_none()) { return false; }
     #[cfg(windows)]
     if let Ok(paths) = crate::clipboard::files() && !paths.is_empty() {
         app.lead_upload(paths);

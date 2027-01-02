@@ -17,6 +17,8 @@ use crate::doc::Node;
 use crate::input::{KeyCode, KeyEvent, Modifiers};
 use crate::protocol::ClientMsg;
 use canvas_model::reports_route::{self, Wish};
+use canvas_model::works::feedback::Passage;
+use crate::works::feedback;
 
 use crate::reports_model::{Content, Format, Report, Snapshot};
 use crate::richtext::{self, Line};
@@ -26,6 +28,8 @@ use crate::richtext::{self, Line};
 pub enum ReportAction {
     /// Opens the viewer on a report (its thread, newest first).
     Open(String),
+    Feedback { id: String, passage: Option<Passage>, ask: bool },
+    SelectPassage,
     MarkRead(Vec<String>),
     MarkUnread(Vec<String>),
     MarkAllRead,
@@ -105,6 +109,64 @@ pub struct ReportViewer {
     pub total: usize,
     /// Focused button.
     pub sel: usize,
+    pub selection: Option<(usize, usize)>,
+    /// Character columns at the anchor and pointer, inclusive, for a mouse drag.
+    pub columns: Option<(usize, usize)>,
+    pub(crate) anchor: Option<(Passage, u16)>,
+}
+
+impl ReportViewer {
+    /// Recreate the captured layout, then count non-space characters to the
+    /// selection. A soft wrap can change whitespace but not the quoted words.
+    pub(crate) fn reveal(&mut self, lines: &[Line], width: usize) -> bool {
+        let Some((passage, old_width)) = self.anchor.take() else { return false };
+        let plain = richtext::plain(lines);
+        let reflowed;
+        let old = if old_width != 0 && old_width as usize != width {
+            let Some(content) = &self.content else { return false };
+            reflowed = richtext::plain(&richtext::layout(&blocks(content), usize::from(old_width.min(140))));
+            &reflowed
+        } else { &plain };
+        let offset = old.char_indices().nth(passage.start).map(|(i, _)| i);
+        let compact = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        let quote = compact(&passage.quote);
+        if quote.is_empty() { return false; }
+        let current = compact(&plain);
+        let before = offset.filter(|i| old[*i..].starts_with(&passage.quote))
+            .map(|i| old[..i].chars().filter(|c| !c.is_whitespace()).map(char::len_utf8).sum::<usize>());
+        let start = match before.filter(|i| current.get(*i..).is_some_and(|tail| tail.starts_with(&quote))) {
+            Some(i) => i,
+            None => {
+                let Some(i) = current.find(&quote) else { return false };
+                if current.rfind(&quote) != Some(i) { return false; }
+                i
+            }
+        };
+        let mut pos = 0;
+        let mut first = None;
+        for (row, line) in lines.iter().enumerate() {
+            for (col, c) in line.text().chars().enumerate() {
+                if c.is_whitespace() { continue; }
+                if pos == start { first = Some((row, col)); }
+                pos += c.len_utf8();
+                if pos == start + quote.len() && let Some((from, x)) = first {
+                    self.selection = Some((from, row));
+                    self.columns = Some((x, col));
+                    self.top = from.saturating_sub(2);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub(crate) fn selected_columns(&self, row: usize) -> Option<std::ops::RangeInclusive<usize>> {
+        let (a, b) = self.selection?;
+        if !(a.min(b)..=a.max(b)).contains(&row) { return None; }
+        let Some((x, y)) = self.columns else { return Some(0..=usize::MAX) };
+        let (first, last) = ((a, x).min((b, y)), (a, x).max((b, y)));
+        Some((if first.0 == row { first.1 } else { 0 })..=if last.0 == row { last.1 } else { usize::MAX })
+    }
 }
 
 /// What a key did in the viewer.
@@ -130,6 +192,9 @@ pub fn age(ms: u64, now: u64) -> String {
 pub const HTML_VIEW_MAX: usize = 2_000_000;
 
 impl ReportsState {
+    pub(crate) fn layout_width(&self, id: &str) -> u16 {
+        self.rendered.as_ref().filter(|(edition, _, _)| edition == id).map_or(0, |(_, width, _)| *width as u16)
+    }
     /// The reports as this client shows them (its own changes applied before the service confirms them).
     pub fn reports(&self) -> Vec<Report> {
         let Some(inbox) = &self.inbox else { return Vec::new() };
@@ -279,6 +344,10 @@ impl App {
         self.needs_draw = true;
         match action {
             ReportAction::Open(id) => self.open_report(&id),
+            ReportAction::Feedback { id, passage, ask } => feedback::from_reader(self, &id, passage, ask),
+            ReportAction::SelectPassage => {
+                if let Some(v) = self.viewer_mut() { v.selection = v.selection.is_none().then_some((v.top, v.top)); v.columns = None; }
+            }
             ReportAction::MarkRead(ids) => self.report_request("read", &ids),
             ReportAction::MarkUnread(ids) => self.report_request("unread", &ids),
             ReportAction::MarkAllRead => self.report_request("read_all", &[]),
@@ -347,18 +416,27 @@ impl App {
     /// Opens the viewer on a report's thread (the newest report on top) and
     /// marks the thread read. Nothing is started.
     pub fn open_report(&mut self, id: &str) {
-        let threads = self.reports.threads();
+        let threads = match self.reports.report(id) {
+            Some(r) if r.filed => self.reports.filed(&r.factory),
+            Some(r) if r.archived_ms > 0 => self.reports.archived(&r.factory),
+            _ => self.reports.threads(),
+        };
         let Some(thread) = threads.iter().find(|t| t.ids.iter().any(|i| i == id)) else {
             return self.notify("This report is no longer in the inbox.", true);
         };
         let shown = if thread.ids.first().is_some_and(|first| first == id) || !thread.ids.iter().any(|i| i == id) { thread.latest.id.clone() } else { id.to_owned() };
         let unread: Vec<String> = thread.ids.iter().filter(|i| self.reports.report(i).is_some_and(|r| r.unread())).cloned().collect();
         self.modals.retain(|m| !matches!(m, Modal::Report(_)));
-        self.modals.push(Modal::Report(Box::new(ReportViewer { id: shown.clone(), thread: thread.ids.clone(), content: None, error: None, top: 0, rows: 20, total: 0, sel: 0 })));
+        self.modals.push(Modal::Report(Box::new(ReportViewer { id: shown.clone(), thread: thread.ids.clone(), content: None, error: None, top: 0, rows: 20, total: 0, sel: 0, selection: None, columns: None, anchor: None })));
         if !unread.is_empty() {
             self.report_request("read", &unread);
         }
         self.load_report(&shown);
+    }
+
+    pub(crate) fn open_report_passage(&mut self, id: &str, passage: Passage, width: u16) {
+        self.open_report(id);
+        if let Some(v) = self.viewer_mut().filter(|v| v.id == id) { v.anchor = Some((passage, width)); }
     }
 
     fn viewer_mut(&mut self) -> Option<&mut ReportViewer> {
@@ -391,6 +469,10 @@ impl App {
         let next = at as i64 + delta as i64;
         let Some(id) = (next >= 0).then(|| viewer.thread.get(next as usize).cloned()).flatten() else { return };
         viewer.id = id.clone();
+        viewer.anchor = None;
+        viewer.selection = None;
+        viewer.columns = None;
+        viewer.sel = 0;
         viewer.content = None;
         viewer.error = None;
         viewer.top = 0;
@@ -422,6 +504,18 @@ impl App {
         let mut buttons = Vec::new();
         let report = self.reports.report(&viewer.id);
         if let Some(report) = &report {
+            if let Some(pages) = self.works.page.as_ref().filter(|pages| pages.factories.iter().any(|p| p.feedback_enabled)) {
+                let page = feedback::for_report(self, report);
+                let action = |ask| Action::Report(ReportAction::Feedback { id: viewer.id.clone(), passage: None, ask });
+                buttons.push(("Feedback (I)".into(), action(false)));
+                buttons.push((if viewer.selection.is_some() { "Clear (P)" } else { "Passage (P)" }.into(), Action::Report(ReportAction::SelectPassage)));
+                if page.map_or_else(|| pages.factories.iter().any(|p| p.feedback_enabled && !p.chat.agent.is_empty()), |p| !p.chat.agent.is_empty()) { buttons.push(("Ask about this (A)".into(), action(true))); }
+                for page in pages.factories.iter().filter(|p| p.feedback_enabled) {
+                    let Some(t) = page.feedback.iter().find(|t| t.item.kind == canvas_model::works::feedback::Kind::Report && t.item.id == viewer.id) else { continue };
+                    buttons.push((t.state.label().into(), Action::Works(crate::works::Action::Show { factory: page.id.clone(), screen: crate::works::Screen::Feedback, item: t.id.clone() })));
+                    break;
+                }
+            }
             let mut viewed = Vec::new();
             for reference in [&report.source, &report.session] {
                 if let Some(node) = self.report_node(reference).filter(|n| !viewed.contains(&n.id)) {
@@ -465,6 +559,26 @@ impl App {
     pub fn report_key(&mut self, viewer: &mut ReportViewer, key: &KeyEvent) -> ViewerOutcome {
         let page = viewer.rows.max(2) as i64 - 1;
         let buttons = self.report_buttons(viewer);
+        if let Some((anchor, end)) = viewer.selection {
+            let last = viewer.total.saturating_sub(1);
+            let next = match key.code {
+                KeyCode::Up => Some(end.saturating_sub(1)),
+                KeyCode::Down => Some((end + 1).min(last)),
+                KeyCode::Home => Some(0), KeyCode::End => Some(last),
+                KeyCode::Esc => { viewer.selection = None; viewer.columns = None; return ViewerOutcome::Keep; }
+                _ => None,
+            };
+            if let Some(next) = next {
+                viewer.columns = None;
+                viewer.selection = Some((if key.modifiers.contains(Modifiers::SHIFT) { anchor } else { next }, next));
+                viewer.top = viewer.top.min(next).max((next + 1).saturating_sub(viewer.rows));
+                return ViewerOutcome::Keep;
+            }
+        }
+        if let KeyCode::Char(c) = key.code && key.modifiers.is_empty() {
+            let shortcut = match c { 'i' => "Feedback (I)", 'a' => "Ask about this (A)", 'p' if viewer.selection.is_some() => "Clear (P)", 'p' => "Passage (P)", _ => "" };
+            if let Some((_, action)) = buttons.iter().find(|(label, _)| label == shortcut) { return self.report_feedback_action(viewer, action.clone()); }
+        }
         let ctrl = key.modifiers.contains(Modifiers::CONTROL);
         let mut scroll = |delta: i64| {
             let max = viewer.total.saturating_sub(viewer.rows) as i64;
@@ -486,6 +600,8 @@ impl App {
             KeyCode::Enter => {
                 let action = buttons.get(viewer.sel.min(buttons.len() - 1)).map(|(_, a)| a.clone()).unwrap_or(Action::Nothing);
                 return match action {
+                    Action::Report(ReportAction::Feedback { .. }) => self.report_feedback_action(viewer, action),
+                    Action::Works(_) => ViewerOutcome::CloseAndRun(action),
                     Action::Nothing => ViewerOutcome::Close,
                     // Viewing a session or marking the report unread leaves the report.
                     Action::Report(ReportAction::ViewSession(_) | ReportAction::MarkUnread(_)) => ViewerOutcome::CloseAndRun(action),
@@ -495,6 +611,50 @@ impl App {
             _ => {}
         }
         ViewerOutcome::Keep
+    }
+
+    pub(crate) fn select_report_text(&mut self, x: u16, y: u16, drag: bool) -> bool {
+        let Some(Modal::Report(v)) = self.modals.last_mut() else { return false };
+        let Some((anchor, _)) = v.selection else { return false };
+        let Some(rect) = self.layout.modal_rect else { return false };
+        let Some((_, _, lines)) = self.reports.rendered.as_ref().filter(|(id, _, _)| id == &v.id) else { return false };
+        let (Some(x), Some(y)) = (x.checked_sub(rect.x + 2), y.checked_sub(rect.y + 4)) else { return false };
+        if y as usize >= v.rows || x >= rect.width.saturating_sub(4) { return false; }
+        let row = v.top + y as usize;
+        let Some(line) = lines.get(row) else { return true };
+        let mut cells = 0;
+        let col = line.text().trim_end().chars().take_while(|c| {
+            cells += crate::paint::text_width(c.encode_utf8(&mut [0; 4]));
+            cells <= x as usize
+        }).count();
+        if drag && v.columns.is_none() { return true; }
+        let start = v.columns.map_or(col, |(a, _)| a);
+        v.selection = Some((if drag { anchor } else { row }, row));
+        v.columns = Some((if drag { start } else { col }, col));
+        self.needs_draw = true;
+        true
+    }
+
+    fn report_feedback_action(&mut self, viewer: &ReportViewer, action: Action) -> ViewerOutcome {
+        let Action::Report(ReportAction::Feedback { id, ask, .. }) = action else { return ViewerOutcome::Run(action) };
+        let mut passage = None;
+        if let Some((a, b)) = viewer.selection {
+            let Some((_, _, lines)) = self.reports.rendered.as_ref().filter(|(edition, _, _)| *edition == id) else { return ViewerOutcome::Keep };
+            let (first, last) = (a.min(b), a.max(b));
+            let Some(range) = lines.get(first..=last) else { return ViewerOutcome::Keep };
+            let quote = range.iter().enumerate().map(|(i, line)| {
+                let cols = viewer.selected_columns(first + i).unwrap();
+                line.text().trim_end().chars().enumerate().filter_map(|(x, c)| cols.contains(&x).then_some(c)).collect::<String>()
+            }).collect::<Vec<_>>().join("\r\n");
+            if quote.trim().is_empty() || quote.chars().count() > 2000 {
+                self.notify("Select 1 to 2000 characters of report text.", true);
+                return ViewerOutcome::Keep;
+            }
+            let start = lines[..first].iter().map(|l| l.text().trim_end().chars().count() + 2).sum::<usize>() + viewer.selected_columns(first).unwrap().start();
+            passage = Some(Passage { start, quote });
+        }
+        let action = Action::Report(ReportAction::Feedback { id, passage, ask });
+        if ask { ViewerOutcome::CloseAndRun(action) } else { ViewerOutcome::Run(action) }
     }
 
     /// The open report laid out `width` cells wide (cached per report and width).
@@ -628,6 +788,11 @@ mod tests {
         assert!(app.reports.filed("todo").is_empty());
         assert_eq!(app.reports.unread_rows(), 1);
         assert!(app.notice.as_ref().is_some_and(|n| n.text.contains("3-a") && !n.text.contains("more")), "only the inbox is announced");
+        for id in ["2-a", "1-a"] {
+            app.open_report(id);
+            assert!(matches!(app.modals.last(), Some(Modal::Report(v)) if v.id == id));
+            assert_eq!(ids(app.reports.threads()), ["3-a"]);
+        }
     }
 
     #[test]
@@ -738,10 +903,25 @@ mod tests {
     }
 
     #[test]
+    fn feedback_never_guesses_between_duplicate_quotes_when_the_position_is_stale() {
+        let (mut app, _) = fixture();
+        app.on_reports(&inbox(vec![report("1-a", "Updated", "", true)]));
+        let quote = Passage { start: 500, quote: "same".into() };
+        app.open_report_passage("1-a", quote.clone(), 0);
+        let viewer = app.viewer_mut().unwrap();
+        let line = |s: &str| richtext::Line { spans: vec![(s.into(), Default::default(), None)] };
+        assert!(!viewer.reveal(&[line("same"), line("same")], 40));
+        assert!(viewer.selection.is_none());
+        viewer.anchor = Some((quote, 0));
+        assert!(viewer.reveal(&[line("The same value")], 40));
+        assert_eq!(viewer.columns, Some((4, 7)));
+    }
+
+    #[test]
     fn report_bodies_lay_out_and_html_gets_a_safe_document() {
         let (mut app, _sent) = fixture();
         let content = Content { id: "1-a".into(), format: Format::Html, body: "<h1>T</h1><script>alert(1)</script><p>x</p>".into() };
-        let viewer = ReportViewer { id: "1-a".into(), thread: vec!["1-a".into()], content: Some(Arc::new(content)), error: None, top: 0, rows: 10, total: 0, sel: 0 };
+        let viewer = ReportViewer { id: "1-a".into(), thread: vec!["1-a".into()], content: Some(Arc::new(content)), error: None, top: 0, rows: 10, total: 0, sel: 0, selection: None, columns: None, anchor: None };
         let lines = app.report_lines(&viewer, 40);
         assert_eq!(lines.iter().map(|l| l.text()).filter(|t| !t.trim().is_empty()).collect::<Vec<_>>(), ["T", "━━━", "x"]);
         assert!(Arc::ptr_eq(&lines, &app.report_lines(&viewer, 40)), "cached for the same width");

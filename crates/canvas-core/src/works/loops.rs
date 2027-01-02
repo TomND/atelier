@@ -135,6 +135,47 @@ pub(super) fn freedom(level: u8) -> String {
     }
 }
 
+fn picked(app: &App, l: &LoopView) -> Option<u64> {
+    app.works.loop_result.as_ref().filter(|(id, _)| *id == l.id).map(|(_, at)| *at)
+}
+
+fn result<'a>(app: &App, l: &'a LoopView) -> Option<&'a LoopResult> {
+    match picked(app, l) {
+        Some(at) => l.history.iter().find(|r| r.at_ms == at),
+        None => l.history.last(),
+    }
+}
+
+fn adjacent(app: &App, l: &LoopView, newer: bool) -> Option<Action> {
+    let at = result(app, l)?.at_ms;
+    let i = l.history.iter().position(|r| r.at_ms == at)?;
+    let next = l.history.get(if newer { i + 1 } else { i.checked_sub(1)? })?;
+    if newer && i + 2 == l.history.len() { return Some(show(Screen::Loops, &l.id)); }
+    Some(Action::LoopResult { id: l.id.clone(), at_ms: next.at_ms })
+}
+
+pub(super) fn browse(app: &mut App, newer: bool) {
+    let Some(l) = data::current(app).filter(|p| p.feedback_enabled).and_then(|p| selected(app, p)) else { return };
+    if let Some(action) = adjacent(app, l, newer) { super::run(app, action); }
+    else if newer && picked(app, l).is_some() { app.works.loop_result = None; }
+}
+
+pub(super) fn feedback_result(app: &App, l: &LoopView) -> Option<(u64, String)> {
+    if picked(app, l).is_some() {
+        return result(app, l).map(|r| (r.at_ms, result_text(r)));
+    }
+    let text = if l.last.is_empty() { l.history.last().map(result_text).unwrap_or_default() } else { l.last.clone() };
+    Some((l.last_ms, text))
+}
+
+fn result_text(r: &LoopResult) -> String {
+    let state = match r.word { LoopWord::Found => "Found", LoopWord::Nothing => "Nothing found", LoopWord::Failed => "Failed", LoopWord::Unknown => "Result unknown" };
+    let mut text = state.to_owned();
+    if let Some(n) = r.number { text.push_str(&format!(" · {}", number(n))); }
+    if !r.line.trim().is_empty() { text.push_str(&format!(": {}", r.line)); }
+    text
+}
+
 fn detail(app: &App, page: &FactoryPage, l: &LoopView, rows: &mut Rows) {
     let now = data::now(app);
     rows.text(&format!("{}  {} {}", clean(&l.name), l.state.glyph(), state(l, now)), bold(TEXT));
@@ -182,11 +223,23 @@ fn detail(app: &App, page: &FactoryPage, l: &LoopView, rows: &mut Rows) {
         }
         rows.gap();
     }
-    rows.heading("LAST RESULT", None, (!l.report.is_empty()).then(|| ("open", Action::OpenReport(l.report.clone()))));
-    if l.last.trim().is_empty() {
-        rows.text("none yet", fg(TEXT));
+    if picked(app, l).is_some() {
+        rows.heading("EARLIER RESULT", None, Some(("Latest", show(Screen::Loops, &l.id))));
+        if let Some(r) = result(app, l) {
+            rows.text(&format!("{} ago", format_age(r.at_ms, now)), fg(GRAY));
+            rows.quote(&result_text(r), fg(TEXT));
+        } else { rows.text("This result is no longer in the history.", fg(ATTENTION)); }
     } else {
-        rows.quote(&l.last, fg(TEXT));
+        rows.heading("LAST RESULT", None, (!l.report.is_empty()).then(|| ("open", Action::OpenReport(l.report.clone()))));
+        if !l.last.trim().is_empty() { rows.quote(&l.last, fg(TEXT)); }
+        else if page.feedback_enabled && let Some(r) = l.history.last() { rows.quote(&result_text(r), fg(TEXT)); }
+        else { rows.text("none yet", fg(TEXT)); }
+    }
+    if page.feedback_enabled && l.history.len() > 1 {
+        let controls = [(false, "← Older result"), (true, "Newer result →")].into_iter().filter_map(|(newer, label)| {
+            adjacent(app, l, newer).map(|a| Button::new(label, a))
+        }).collect();
+        rows.buttons(controls);
     }
     if let Some(last) = l.numbers.iter().rev().find(|n| n.is_finite()) {
         rows.gap();

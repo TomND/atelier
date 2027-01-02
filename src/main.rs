@@ -351,6 +351,7 @@ FACTORIES (a group's work done by agents, from its .canvas/factory.yaml)
   atelier factory view-undo           restore the last layout before a view-set
   atelier factory release ID     return a resource
   atelier factory first|last|unhold TODO · hold|aside TODO WHY · loop pause|resume|run ID
+  atelier factory feedback list | show ID | seen ID REV | reply ID REV TEXT | acted ID REV TEXT --factory KEY
   atelier factory export FILE    gives the factory to another engine (this one starts nothing more)
   atelier factory replay FILE    decides again on a record of a factory and names each difference; it
                                         starts and writes nothing (docs/FACTORY-RECORD.md)

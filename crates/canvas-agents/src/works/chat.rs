@@ -70,6 +70,14 @@ pub(crate) fn refresh(home: &Path, view: &View, snapshot: &str) -> anyhow::Resul
         text += &format!("\n### {name}\n{}\n", canvas_model::reports::clean_line(&body, 480));
         if text.len() > 24 * 1024 { break; }
     }
+    // Keep owner text and attachments in the private store, outside the project.
+    if let Ok(threads) = super::feedback::read(home, key) {
+        let new: Vec<_> = threads.iter().filter(|t| !t.closed && t.state == canvas_model::works::feedback::State::New).collect();
+        if !new.is_empty() {
+            text += &format!("\n## {} new feedback threads\nRead `atelier factory feedback list` and reply to new comments in their threads. A comment is not approval. Never repeat a completed action.\n", new.len());
+            for t in new.iter().take(20) { text += &format!("- {} revision {} ({:?})\n", t.id, t.rev, t.item.kind); }
+        }
+    }
     let text = super::secrets::redactor(home).map_err(anyhow::Error::msg)?.text(&text);
     let path = lead.join("CONTEXT.md");
     if path.exists() { anyhow::ensure!(path.canonicalize()?.starts_with(&lead), "Context must stay in the lead folder."); }

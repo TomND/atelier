@@ -792,6 +792,32 @@ must match the thread revision. A new owner reply reopens the thread. Agent
 loops read the newest five owner notes across this store and **Tell it**;
 the service derives these at prompt time so saving feedback takes one write.
 
+`FactoryPage.feedback` is optional JSON and excluded from look-only pages.
+`feedback_enabled` advertises the operation to owner windows on connected
+factories. It defaults to false. The report reader counts Unicode characters
+in the formatted text with CRLF between rows and keeps the exact quote.
+`feedback::Item.report_width` is optional and omitted when zero. It lets a
+reader reconstruct the original wrapping before mapping the quote to the
+current layout. Older readers ignore it. Without a matching offset the reader
+only highlights a unique match.
+Old windows ignore it; old services refuse `Feedback` and `FeedbackAnswer`.
+Only a window can post owner feedback. A terminal answer requires the configured
+lead session of that factory and the current revision. Scripted leads receive a
+`/read` discussion turn keyed by thread and revision under the normal stop checks.
+For native leads the submitting window routes the save receipt to the original
+factory's terminal once, without changing the open view or the lead composer.
+The prompt names the thread and item. The lead reads the private store via
+`atelier factory feedback list`. Live context lists new thread IDs and revisions
+so a busy lead can catch up without replaying terminal input. Draft-specific
+upload IDs keep a late attachment from entering another feedback form.
+
+When the page exceeds its size budget, the service sends summaries
+(`Thread.abridged`, absent by default), then omits resolved threads before cutting
+live work. `FeedbackRead` returns the full JSON thread in a private Works answer
+only to the requesting owner window, scoped to the canvas and revision. The
+read bypasses the saved action receipts. Older clients ignore the summary flag;
+older services never send it and refuse the new operation.
+
 `FactoryPage.chat` is optional JSON. Only when the service advertises an
 approved agent does the client offer `TellKind::Chat`. Nameless connections
 get no chat history. The factory's `asks.json` keeps turns and the provider

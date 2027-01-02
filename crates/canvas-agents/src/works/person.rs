@@ -527,6 +527,7 @@ mod tests {
             Op::Connect { .. } | Op::Disconnect { .. } => "factories.json",
             Op::Approve { .. } => "approval.json",
             Op::Standing { .. } => "standing.json",
+            Op::Feedback { .. } | Op::FeedbackAnswer { .. } | Op::FeedbackRead { .. } => "feedback.json",
             // No window sends it yet, and the service refuses it.
             Op::ConnectTask { .. } => "nothing",
             Op::Example { .. } => "the folder of the group",

@@ -165,6 +165,13 @@ impl App {
             Modal::Viewer(viewer) => match viewer.key(&key) {
                 crate::viewer::ViewerKey::Keep => Outcome::Keep,
                 crate::viewer::ViewerKey::Close => Outcome::Close,
+                crate::viewer::ViewerKey::Button(button @ (crate::viewer::FEEDBACK | crate::viewer::ASK)) if let Some(request) = viewer.factory_request.as_ref() => {
+                    let text = viewer.lines.as_deref().unwrap_or_default().iter().skip(viewer.top).take(viewer.rows).cloned().collect::<Vec<_>>().join("\n");
+                    let item = crate::works::feedback::item(canvas_model::works::feedback::Kind::Transcript, request.run.as_deref().unwrap_or_default(), &viewer.path, &text);
+                    let ask = button == crate::viewer::ASK;
+                    let action = Action::Works(crate::works::Action::ReaderFeedback { factory: request.factory.clone(), item: Box::new(item), passage: None, ask });
+                    if ask { Outcome::CloseAndRun(action) } else { Outcome::KeepAndRun(action) }
+                }
                 crate::viewer::ViewerKey::Button(crate::viewer::REFRESH) => match viewer.factory_request.as_deref() {
                     Some(crate::viewer::FactoryRequest { factory, run: Some(run), .. }) => Outcome::CloseAndRun(Action::FactoryLog { factory: factory.clone(), run: run.clone() }),
                     Some(request) => Outcome::CloseAndRun(Action::FactoryRuns { factory: request.factory.clone(), offset: request.offset }),
@@ -749,6 +756,8 @@ impl App {
 
     pub fn modal_mouse(&mut self, mouse: MouseEvent) {
         let (x, y) = (mouse.column, mouse.row);
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left))
+            && self.select_report_text(x, y, matches!(mouse.kind, MouseEventKind::Drag(_))) { return; }
         // The Notebook's, Tasks' and Factory's dialogs, the skill folders editor and the agent dialogs get every mouse event themselves.
         if matches!(self.modals.last(), Some(Modal::Notebook(_) | Modal::Tasks(_) | Modal::Works(_) | Modal::SkillFolders(_) | Modal::NewAgent(_) | Modal::AgentRules(_))) {
             let hit = self.layout.hits.iter().rev().find(|(r, _)| rect_contains(*r, x, y)).map(|(_, h)| h.clone());

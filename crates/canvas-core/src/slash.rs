@@ -122,6 +122,10 @@ struct Scope {
 }
 
 impl App {
+    pub(crate) fn has_terminal_draft(&self, id: &str) -> bool {
+        self.slash.lines.get(id).is_some_and(|line| !line.is_empty())
+    }
+
     /// An agent session's terminal (not a shell box, not the demo).
     fn slash_scope(&self, id: &str) -> Option<Scope> {
         let node = self.doc.node(id).filter(|n| n.kind == NodeKind::Session && n.command.is_none() && !self.demo)?;

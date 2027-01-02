@@ -176,6 +176,9 @@ pub enum Op {
     /// The same for many todos ([`QUEUE_MANY`] at most), as one act. The
     /// answer names those that it is refused for, with the reason.
     QueueMany { factory: String, todos: Vec<String>, act: QueueAct },
+    Feedback { factory: String, post: Box<super::feedback::Submission> },
+    FeedbackAnswer { factory: String, id: String, rev: u64, acted: bool, text: String },
+    FeedbackRead { factory: String, id: String, rev: u64 },
 }
 
 /// So many todos in one [`Op::QueueMany`].
@@ -187,7 +190,7 @@ impl Op {
     /// too, but only the engine knows of the stop.
     pub fn decides(&self) -> bool {
         match self {
-            Op::Answer { .. } | Op::AnswerLines { .. } | Op::Approve { .. } | Op::Connect { .. } | Op::ConnectTask { .. } | Op::TakeOver { .. } | Op::Example { .. } => true,
+            Op::Feedback { .. } | Op::Answer { .. } | Op::AnswerLines { .. } | Op::Approve { .. } | Op::Connect { .. } | Op::ConnectTask { .. } | Op::TakeOver { .. } | Op::Example { .. } => true,
             // A rule is read by each run; the rest of what the person tells is not.
             Op::Tell { kind, .. } => matches!(kind, TellKind::Rule | TellKind::Chat),
             Op::Offer { accept, .. } => *accept,
