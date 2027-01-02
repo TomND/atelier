@@ -574,6 +574,10 @@ pub fn run(app: &mut App, action: Action) {
             app.works.button = None;
         }
         Action::CustomView(id) => {
+            if app.works.screen != Screen::Overview || !app.works.reading.is_empty() {
+                run(app, overview::show(Screen::Overview,""));
+            }
+            app.works.working = true;
             app.works.custom_view = id;
             app.works.scroll.insert(Screen::Overview, 0);
             app.works.selected.remove(&Screen::Overview);

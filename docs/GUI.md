@@ -1185,6 +1185,31 @@ view over the viewer) with `CANVAS_GUI_SCREENS`.
 - Cursor blink, the Copilot-only hollow cursor for unfocused tiles, and
   hinting (text is grayscale, unhinted as in the spike).
 
+### Factory view composition
+
+`.canvas/factory-views.json` is optional. `atelier factory check` validates it.
+The service overlays it on the approved `page` section every refresh. A Factory
+agent can replace the complete file with `atelier factory view-set JSON` or
+undo the most recent CLI edit with `atelier factory view-undo`.
+
+```json
+{"version":1,"pages":{"overview":["round","runs","requests","outputs"],"queue":["resources"]},
+ "limits":{"runs":2},"labels":{"round":"Release review"},
+ "views":[{"id":"edition","title":"Edition","sections":["round","requests","outbox"]}]}
+```
+
+`working` and named views are ordered section lists. Needs you is mandatory.
+The overview always keeps requests, priorities, runs and outputs. Their order
+and labels can change. Other entries are extra cards above them. The other
+pages (`queue`, `goals`, `round`, `needs`, `loops`, `rules`, `outbox`, `health`)
+keep their main content and take extra cards. The reader (`activity`, `step`,
+`run`, `report`, `request`) shows these after the record. A card can reference
+`stages`, `loops`, `runs`, `waits`, `requests`, `goals`, `needs`, `resources`,
+`round`, `ready`, `queue`, `priorities`, `outputs`, `outbox`, `tiles`, an approved
+panel ID or `tile:ID`. Card lists show 1–8 entries, three by default. The text
+client shares Working and named views. Extra dashboard cards are GUI-only.
+Changing a view does not change the schedule, grant rights or run a tile.
+
 ### Factory terminals and worker cards
 
 The dashboard mounts `factory_ui.js` and `factory_ui.css` once per document.

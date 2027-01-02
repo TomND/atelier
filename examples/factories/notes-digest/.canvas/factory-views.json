@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "pages": {"overview": ["loops", "outputs", "requests", "runs", "priorities"], "outbox": ["loops", "goals"]},
+  "labels": {"requests": "Assignments", "outputs": "Recent editions", "loops": "Publication schedule"},
+  "limits": {"requests": 2},
+  "views": [{"id": "edition", "title": "Publishing", "sections": ["outbox", "requests", "loops", "goals"]}]
+}

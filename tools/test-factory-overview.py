@@ -48,4 +48,10 @@ with sync_playwright() as pw:
     for width in (1100, 760, 320):
         page.set_viewport_size({'width': width, 'height': 800})
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), width
+    page.set_viewport_size({'width':1440,'height':900})
+    data.update(health=8,order=['outputs','requests'],labels={'requests':'Assignments <draft>'},limits={'requests':1})
+    mount()
+    assert page.locator('.grid h2').all_text_contents() == ['Outputs','Assignments <draft>','Priorities','Now']
+    assert page.locator('.ask:visible').count() == 1 and not page.locator('draft').count()
+    assert 'Publish?' in page.inner_text('body') and 'WENT WRONG' in page.inner_text('body')
     browser.close()

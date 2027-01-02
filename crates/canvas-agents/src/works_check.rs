@@ -85,6 +85,7 @@ fn named(dir: &Path, text: &str, file: &FactoryFile, more: &EngineSpec, found: &
         }
     }
     let page = works_page::preview(&input(file, dir, 0), 0);
+    if let Err(why) = crate::works::views::load(dir, &file.page) { wrong(".canvas/factory-views.json", FindingLevel::Error, why); }
     if !page.layout.error.is_empty() { wrong(&file.page.theme, FindingLevel::Error, page.layout.error); }
     for panel in page.layout.panels.iter().filter(|p| !p.error.is_empty()) {
         wrong(&panel.template, FindingLevel::Error, format!("panel {}: {}", panel.id, panel.error));

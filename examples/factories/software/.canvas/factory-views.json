@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "pages": {"overview": ["round", "resources", "runs", "priorities", "requests", "outputs"], "outbox": ["stages", "ready"]},
+  "labels": {"round": "Release review", "runs": "Live checks", "resources": "Test equipment"},
+  "limits": {"runs": 4},
+  "views": [{"id": "release", "title": "Release review", "sections": ["round", "ready", "stages", "runs", "resources"]}]
+}

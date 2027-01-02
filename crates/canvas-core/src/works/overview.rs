@@ -398,6 +398,28 @@ pub(super) fn request_line(request: &canvas_model::works::RequestView, now: u64)
     }
 }
 
+/// Compact data cards for the text view, the dashboard and named workflows.
+type Component = (String, Screen, Vec<(String,String)>);
+
+pub(super) fn component(page: &FactoryPage, key: &str, limit: usize) -> Option<Component> {
+    let (title, screen, items): (_,_,Vec<_>) = match key {
+        "round" => (calm::round_label(page), Screen::Round, page.rounds.iter().flat_map(|r| &r.notes).take(limit).map(|n| (n.id.clone(),format!("{} {} · {}",n.state.glyph(),n.state.word(),n.words))).collect()),
+        "ready" | "outputs" | "outbox" => ("Ready for you".into(), Screen::Needs, page.ready.iter().take(limit).map(|r|(format!("ready:{}",r.id),r.title.clone())).collect()),
+        "goals" => ("Goals".into(), Screen::Goals, page.goals.iter().take(limit).map(|g|(g.id.clone(),format!("{} · {}",g.title,super::goals::state(g)))).collect()),
+        "needs" => ("Needs you".into(), Screen::Needs, page.needs.iter().take(limit).map(|n|(n.id.clone(),format!("◆ {}",n.title))).collect()),
+        "loops" => ("Loops".into(), Screen::Loops, page.loops.iter().take(limit).map(|l|(l.id.clone(),format!("{} {} · {}",l.state.glyph(),l.name,l.state.word()))).collect()),
+        "requests" => ("Requests".into(), Screen::Overview, page.requests.iter().take(limit).map(|r|(format!("request:{}",r.id),format!("{} {} · {}",r.state.glyph(),r.title,r.state.word()))).collect()),
+        "runs" => ("Now".into(), Screen::Health, page.runs.iter().take(limit).map(|r|(format!("run:{}",r.id),format!("{} {} · {} · {}",r.live_state().glyph(),r.agent,r.stage,r.title))).collect()),
+        "waits" => ("Waiting".into(), Screen::Queue, page.waits.iter().take(limit).map(|w|(format!("step:{}",w.id),format!("{} · {}",w.title,w.why))).collect()),
+        "queue" | "priorities" => ("Priorities".into(), Screen::Queue, page.queue.iter().take(limit).enumerate().map(|(i,id)| (format!("step:{id}"),format!("{}. {} · {}",i+1,id,page.plan_reasons.get(id).map_or("Queue order",String::as_str)))).collect()),
+        "resources" => ("Resources".into(),Screen::Health,page.resources.iter().take(limit).map(|r|(format!("resource:{}",r.id),format!("{} · {}",r.name,if r.ready {"Ready"} else {"Waiting"}))).collect()),
+        "stages" => ("Stages".into(),Screen::Overview,page.stages.iter().take(limit).map(|s| (String::new(),format!("{} · {} running",s.name,s.running))).collect()),
+        _ => return None,
+    };
+    let label = if key == "needs" { title } else { page.layout.labels.get(key).cloned().unwrap_or(title) };
+    Some((label,screen,items))
+}
+
 /// The working view below its first lines.
 pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
     const LINES: usize = 6;
@@ -542,6 +564,17 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
                 rows.gap();
                 rows.heading(label("resources", "SHARED: ONE AT A TIME"), None, None);
                 for r in &page.resources { rows.item(super::health::resource(r, now)); }
+            }
+            key if key.starts_with("tile:") => {
+                if let Some(tile) = page.tiles.iter().find(|t| t.id == key[5..]) { rows.append(tiles::draw_tile(app,page,tile,width)); }
+                else { rows.text("? Tile data unavailable.",fg(MUTED)); }
+            }
+            "round" | "ready" | "outputs" | "priorities" | "queue" => {
+                if let Some((name,screen,items)) = component(page,key,layout.limit(key)) {
+                    rows.heading(&name,None,Some(("open",show(screen,""))));
+                    if items.is_empty() { rows.text("No items reported.",fg(MUTED)); }
+                    for (id,text) in items { rows.item(Item {id:format!("{key}:{id}"),text,open:Some(show(screen,&id)),..Item::default()}); }
+                }
             }
             "tiles" if !page.tiles.is_empty() => {
                 rows.gap();

@@ -17,7 +17,9 @@ function factoryOverview(root, data) {
     const origin = a => `<span class="origin ${esc(a?.origin)}">${({owner:'You',factory:'Factory',imported:'Imported'})[a?.origin] || 'Source unknown'}</span>`;
     const match = a => s.source === 'all' || (a?.origin || 'unknown') === s.source;
     const paths = ['M3 4h18v13H9l-5 4v-4H3z M7 9h10M7 13h6','M4 6h2m4 0h10M4 12h2m4 0h7M4 18h2m4 0h4','M2 12h5l3-8 4 16 3-8h5','M4 4h10l6 6v10H4zM14 4v6h6M8 14h8M8 17h5'];
-    const head = (i,title,count,sub) => `<div class="head"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="${paths[i]}"/></svg><h2>${title}</h2><span class="count">${count}</span><span class="push meta">${sub}</span></div>`;
+    const keys = ['requests','priorities','runs','outputs'];
+    const limit = key => Math.min(8,Math.max(1,d.limits?.[key] || 3));
+    const head = (i,title,count,sub) => `<div class="head" data-section="${keys[i]}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="${paths[i]}"/></svg><h2>${esc(d.labels?.[keys[i]] || title)}</h2><span class="count">${count}</span><span class="push meta">${sub}</span></div>`;
     const state = a => `<span class="state ${esc(a.state.split(' ')[0].toLowerCase())}">${({'Working':'▶','Done':'✓','Not started':'○','Stopped':'Ⅱ','Waiting for you':'◇','Waiting':'◇','Aside':'Ⅱ','Canceled':'×'})[a.state] || '·'} ${esc(a.state)}</span>`;
     const quote = (a,n) => a.origin === 'owner' ? `“${cap(a.words,n)}”` : cap(a.words,n);
     const rank = a => a.rank ? `Plan #${a.rank}` : '';
@@ -85,13 +87,24 @@ function factoryOverview(root, data) {
         let body;
         if (ledger) body = '<section><div class="head ledger label"><span>Source / time</span><span>Original request</span><span>State / priority</span><span>Last update and next step</span><span>Open</span></div><div class="rows"></div></section>';
         else if (!home) body = `<section>${s.view==='plan'?paged(plan,priority,empty('No rank')):s.view==='runs'?paged(runs,agent,empty('Idle')):paged(out,result,empty('No output yet'))}</section>`;
-        else body = `${decision()}<div class="grid"><div class="stack"><section>${head(0,['all','owner'].includes(s.source)?'Your asks':'Requests',asks.length,'Newest first')}${asks.slice(0,3).map(ask).join('')||empty('No requests yet.')}<div class="base flex">${button('Open full ledger →','view','asks')}<span class="push meta">${Math.min(3,asks.length)} of ${asks.length}</span></div></section>
+        else body = `${decision()}<div class="grid"><div class="stack"><section>${head(0,['all','owner'].includes(s.source)?'Your asks':'Requests',asks.length,'Newest first')}${asks.slice(0,limit('requests')).map(ask).join('')||empty('No requests yet.')}<div class="base flex">${button('Open full ledger →','view','asks')}<span class="push meta">${Math.min(limit('requests'),asks.length)} of ${asks.length}</span></div></section>
         ${s.source==='all'?['factory','imported','unknown'].map(k=>{const group=items.filter(a=>a.origin===k);return group.length?`<section><details class="base"><summary><b>${sources[k]}</b> · ${group.length}</summary>${group.slice(0,3).map(ask).join('')}${button('Show all →','filter',k)}</details></section>`:''}).join(''):''}</div>
-        <div class="stack"><section>${head(1,'Priorities',plan.length,'Order across all sources')}${plan.slice(0,3).map(priority).join('')||empty('No rank')}${more('plan',plan.length)}</section><section>${head(2,'Now',total,'Active agents')}${runs.slice(0,3).map(agent).join('')||empty(d.unknownLive?'Live state unknown':'Idle')}${more('runs',runs.length)}</section></div>
+        <div class="stack"><section>${head(1,'Priorities',plan.length,'Order across all sources')}${plan.slice(0,limit('priorities')).map(priority).join('')||empty('No rank')}${more('plan',plan.length,limit('priorities'))}</section><section>${head(2,'Now',total,'Active agents')}${runs.slice(0,limit('runs')).map(agent).join('')||empty(d.unknownLive?'Live state unknown':'Idle')}${more('runs',runs.length,limit('runs'))}</section></div>
         <section class="outputs">${head(3,'Outputs',out.length,button('All outputs →','view','outputs'))}<div class="sub label ${waiting.length?'amber':''}">Waiting for your review · ${waiting.length}</div>${waiting.slice(0,1).map(result).join('')||'<p></p>'}${more('outputs',waiting.length,1)}<div class="sub label recent">Recent results</div>${recent.slice(0,3).map(result).join('')||empty('No output yet')}</section></div>`;
         const footer = `<footer><span>${esc(d.name)} · ${esc(d.state)}</span>${link('WENT WRONG · '+(d.wrongTotal||d.wrong.length||(d.stale?'Unknown':'✓ No failures')),d.health)}<span>Stopped requests: ${d.requests.filter(a=>a.state==='Stopped').length}</span>${link('Round',d.round)}${link('Working view',d.working)}${link('Health',d.health)}</footer>`;
         if (d.counts || d.outputsTotal>d.outputs.length) body=`<p class="amber">Preview: ${d.requests.length} of ${totalInputs} inputs · ${d.outputs.length} of ${d.outputsTotal} outputs. Ask the lead for the full record.</p>`+body;
         box.innerHTML = header+`<div class="body">${d.stale?`<p class="amber">${esc(d.stale)}</p>`:''}${d.wrong.slice(0,3).map(w=>`<p class="amber">! ${cap(w)}</p>`).join('')}${tools}${body}${footer}</div><dialog aria-labelledby="overview-title"></dialog>`;
+        if (home && d.order?.length) {
+            const grid = box.querySelector('.grid');
+            const cards = new Map(Array.from(grid.querySelectorAll('[data-section]'), h => [h.dataset.section, h.parentElement]));
+            cards.set('requests', cards.get('requests').parentElement);
+            // Keep the four core answers even when a file omits one.
+            const order = [...new Set([...d.order,...keys])].filter(key => cards.has(key));
+            const middle = document.createElement('div');
+            middle.className = 'stack';
+            middle.append(cards.get(order[1]), cards.get(order[2]));
+            grid.replaceChildren(cards.get(order[0]), middle, cards.get(order[3]));
+        }
         if (ledger) { box.querySelector('input').value=s.query; rows(); }
         if (s.modal) show(...s.modal);
     }

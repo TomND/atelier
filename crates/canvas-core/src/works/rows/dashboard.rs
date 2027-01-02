@@ -16,6 +16,7 @@ use crate::works::{Screen, data, health, loops, main_rows, overview, pages, tell
 
 const URL: &str = "https://factory.canvas.invalid/";
 mod inputs;
+mod composition;
 mod reading;
 pub(in crate::works) use reading::load_reading_report;
 
@@ -180,6 +181,10 @@ fn render(app: &App, token: Option<&str>) -> Frame {
     if let Some(page) = reading {
         w.reading(page, &app.works.reading);
         return w.frame;
+    }
+    if token.is_some() && let Some(p) = page {
+        let key = if screen == Screen::Overview && !calm { "working" } else { screen.key() };
+        w.composition(p, key);
     }
     if calm && token.is_some() && let Some(page) = page.filter(|p| p.source != canvas_model::works::PageSource::Group) {
         inputs::write(&mut w, page);

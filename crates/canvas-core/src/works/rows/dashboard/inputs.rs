@@ -113,6 +113,11 @@ pub(super) fn write(w: &mut Writer, p: &FactoryPage) {
         "readOnly":stale.is_some() || p.source == PageSource::Watched || crate::works::looks_only(w.app),"wrongTotal":p.wrong_total,"outputsTotal":outputs.len(),
         "wrong":p.wrong.iter().map(|item| &item.text).collect::<Vec<_>>(),"working":slot(w,Action::View {working:true}),"lead":slot(w,Action::AskLead),
         "health":slot(w,overview::show(Screen::Health,"")),"round":slot(w,overview::show(Screen::Round,""))});
+    if p.layout.version == 1 {
+        model["order"] = json!(p.layout.pages.get("overview"));
+        model["labels"] = json!(p.layout.labels);
+        model["limits"] = json!(p.layout.limits);
+    }
     let start = w.frame.body.len();
     let mut text = escape(&model.to_string());
     if text.len() > 850_000 {

@@ -1398,6 +1398,13 @@ program that reads it runs.
 
 ## Factories
 
+**Factory views.** Ask a Factory agent to put a review round first, add a
+publishing view or bring an approved graph into the page. The agent can use
+`atelier factory view-set JSON` and `atelier factory view-undo`. The service
+reloads `.canvas/factory-views.json` without a restart. See the
+[composition format](docs/GUI.md#factory-view-composition) and the Software
+and Notes digest examples. `S` shows the canvas beside the page.
+
 **Read with a Factory agent.** On the HTML pages of a factory with a terminal,
 select text and choose **Talk about this**. Use **Threads** to return to a
 conversation or **+ New thread** to start another. Give orders in the terminal.

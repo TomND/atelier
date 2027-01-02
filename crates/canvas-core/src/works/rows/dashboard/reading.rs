@@ -105,7 +105,7 @@ impl Writer<'_> {
         i
     }
 
-    fn glance(&mut self, p:&FactoryPage, d:&mut Value) {
+    pub(super) fn glance(&mut self, p:&FactoryPage, d:&mut Value) {
         use canvas_model::works::{LinkState,RunState};
         let stale = data::off(self.app,p).is_some();
         let count = p.runs_total.max(p.runs.len() as u32);
@@ -212,6 +212,7 @@ impl Writer<'_> {
         let start = self.frame.body.len();
         let _ = write!(self.frame.body, "<template id='reading-data'>{}</template>", escape(&d.to_string()));
         self.end_part(start);
+        self.composition(p,key.split(':').next().unwrap_or_default());
         self.frame.body.push_str("</main>");
     }
 
