@@ -652,8 +652,9 @@ impl<H: Hands> Factory<H> {
 
     fn report(&mut self, mut health: Vec<String>) -> Tick {
         health.append(&mut self.trouble);
-        health.extend(self.older.clone());
-        health.extend(self.strays.values().cloned());
+        if !matches!(self.state.engine, Course::Running) { health.extend(self.older.clone()); }
+        health.extend(self.strays.iter().filter(|(id, _)| self.others.get(*id).is_some_and(FolderFact::open)).map(|(_, line)| line.clone()));
+        health.retain(|line| !line.trim().is_empty());
         if self.lost {
             health.push("Another engine runs this factory now, so this one has ended.".into());
         }
@@ -812,10 +813,15 @@ impl<H: Hands> Factory<H> {
             let text = if open(&fact) {
                 format!("The run {id}{of} works, but the state of the factory does not know it: the state was lost or is an older one. It is not ended, and the factory is paused. Stop the factory to end it.")
             } else {
-                format!("The run {id}{of} has ended, and the state of the factory did not know it. Its files are in {}. Look at it before you resume.", dir.display())
+                format!("The run {id}{of} has ended, and the state of the factory did not know it. Its files are in {}. Check the result.", dir.display())
             };
             if self.strays.get(&id) != Some(&text) {
                 let fold = format!("stray:{id}");
+                if !open(&fact) {
+                    self.state.alerts.entry(fold.clone()).or_insert_with(|| canvas_model::works::keeper::state::AlertRec {
+                        kind: AlertKind::Wrong, text: text.clone(), since_ms: clock.wall_ms, told_ms: clock.wall_ms, on: true,
+                    });
+                }
                 if !self.ends_all(facts) {
                     self.hands.apply(&Effect { key: format!("alert:{fold}:{}", clock.wall_ms), what: What::Alert { fold, kind: AlertKind::Wrong, text: text.clone() } });
                 }
@@ -1707,7 +1713,14 @@ mod tests {
             t.tick();
         }
         assert_eq!((world.count("start"), world.count("kill")), (1, 0));
-        assert!(t.tick().health.iter().any(|line| line.contains("Its files are in")));
+        assert!(!t.tick().health.iter().any(|line| line.contains("Its files are in")));
+        let alerts = &t.factory.state().alerts;
+        assert!(alerts["stray:r7"].on && alerts["stray:r7"].text.contains("Its files are in"));
+        assert!(alerts["stray:r8"].on);
+        t.factory.act(PersonAct { id: "seen".into(), by: Actor::human(), act: Act::Control(ControlAct::CloseAlert { run: "r7".into() }) });
+        for _ in 0..70 { t.tick(); }
+        assert!(!t.factory.state().alerts.contains_key("stray:r7"));
+        assert!(world.disk.borrow().as_ref().unwrap().alerts["stray:r8"].on);
         assert_eq!(world.alerts.borrow().iter().filter(|fold| *fold == "stray:r7").count(), 2, "that it works, and that it ended");
     }
 
@@ -1764,7 +1777,8 @@ mod tests {
             world.log();
             t.factory = Factory::open(Path::new("works/paint-app-1"), Loaded::Previous(older, "it is not whole".into()), "two", &world);
             let health = t.tick().health;
-            assert!(!folder || health.iter().any(|line| line.contains(&format!("The run {run} (the todo A, build) has ended"))), "{health:?}");
+            assert!(health.iter().all(|line| !line.trim().is_empty() && !line.contains("has ended")), "{health:?}");
+            assert!(!folder || t.factory.state().alerts[&format!("stray:{run}")].text.contains(&format!("The run {run} (the todo A, build) has ended")));
             assert!(matches!(t.factory.state().engine, Course::Paused { .. }));
             t.factory.act(PersonAct { id: "go".into(), by: Actor::human(), act: Act::Control(ControlAct::Resume) });
             for _ in 0..70 {

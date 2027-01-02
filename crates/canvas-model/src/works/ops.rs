@@ -80,6 +80,8 @@ pub enum ControlAct {
     Release { resource: String },
     /// Reserve all named resources until release and interrupt their current users.
     ClaimNow { resources: Vec<String> },
+    /// Acknowledge a finished run recovered outside the saved state.
+    CloseAlert { run: String },
 }
 
 fn not_said(number: &u32) -> bool {

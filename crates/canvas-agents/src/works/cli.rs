@@ -146,6 +146,7 @@ fn of(factory: Option<String>) -> String {
 pub(super) fn request(words: &[&str], factory: Option<String>) -> Option<(String, Value)> {
     // Keep the service's normal named-session check and one request id for the whole decision.
     let decision = match words {
+        ["close-alert", run] if !run.trim().is_empty() => Some(json!({"op":"control","act":{"do":"close_alert","run":run}})),
         ["claim", ids @ ..] if !ids.is_empty() => Some(json!({"op":"control","act":{"do":"claim_now","resources":ids}})),
         ["release", id] => Some(json!({"op":"control","act":{"do":"release","resource":id}})),
         [act @ ("first" | "last" | "unhold"), id] => Some(json!({"op":"queue","todo":id,"act":{"do":if *act == "unhold" { "release" } else { *act }}})),
@@ -210,6 +211,7 @@ mod tests {
 
     #[test]
     fn a_command_becomes_a_request() {
+        assert_eq!(request(&["close-alert", "r7"], Some("guide".into())), Some(("works.decide".into(), json!({"factory":"guide","decision":{"op":"control","act":{"do":"close_alert","run":"r7"}}}))));
         let (kind, data) = request(&["request", "Make", "it red"], Some("Paint app".into())).unwrap();
         assert_eq!((kind.as_str(), data["text"].as_str(), data["factory"].as_str()), ("works.request", Some("Make it red"), Some("Paint app")));
         assert_eq!((request(&["pause"], None).unwrap().0, request(&["list"], None).unwrap().0), ("works.pause".into(), "works.status".into()));

@@ -434,6 +434,15 @@ impl Host {
         if let Op::QueueMany { todos, act, .. } = op {
             return self.queue_many(request, &key, todos, act, by);
         }
+        if let Op::Control { act: act @ ControlAct::CloseAlert { run }, .. } = op {
+            let fold = format!("stray:{run}");
+            if !self.runs(&key)?.factory.state().alerts.get(&fold).is_some_and(|a| a.on) {
+                return Err(format!("No open recovery alert for {run}."));
+            }
+            self.give(request, &key, by, Act::Control(act.clone()), String::new())?;
+            if self.runs(&key)?.factory.state().alerts.contains_key(&fold) { return Err("Alert is still open.".into()); }
+            return Ok(format!("Closed the recovery alert for {run}."));
+        }
         if let Op::Control { act: act @ (ControlAct::ClaimNow { .. } | ControlAct::Release { .. }), .. } = op {
             let ids = match act {
                 ControlAct::ClaimNow { resources } => resources.as_slice(),
@@ -888,6 +897,9 @@ impl Host {
         let lines: Vec<String> = views.iter().zip(&approvals).map(|(view, file)| [vec![format!("{} ({}): {}", view.reg.name, view.reg.key, super::input::summary(view))], file.words(&view.clock).map(|line| format!("  {line}")).into_iter().collect(), view.health.iter().map(|line| format!("  {line}")).collect()].concat().join("\n")).collect();
         let data = views.iter().zip(&approvals).map(|(view, file)| {
             let mut status = json!({ "key": view.reg.key, "name": view.reg.name, "state": view.state, "summary": view.summary, "health": view.health, "approval": file.state, "changed_ms": file.changed_ms, "approved_ms": file.approved_ms });
+            status["recovery_alerts"] = Value::Array(view.keeper.iter().flat_map(|s| &s.alerts).filter(|(_, a)| a.on).filter_map(|(id, a)| {
+                Some(json!({"run":id.strip_prefix("stray:")?, "text":a.text, "at_ms":a.since_ms}))
+            }).collect());
             if let (Some(facts), Some(state)) = (&view.facts, &view.keeper) {
                 status["emergency"] = state.emergency.into();
                 status["resources"] = Value::Array(facts.file.more.resources.iter().map(|(id, r)| {
@@ -1226,7 +1238,7 @@ fn words(state: &KeeperState, tick: &Tick) -> (RunState, String) {
         Course::Stopped { by: who, .. } => (RunState::Stopped, format!("Stopped{}.", by(who))),
         Course::HandedOver { to, .. } => (RunState::Stopped, format!("{to} runs this factory.")),
         Course::Paused { by: who, why, .. } => (RunState::Paused, format!("Paused{}: {runs} to finish. {why}", by(who)).trim().to_owned()),
-        Course::Running if !tick.health.is_empty() => (RunState::Held, tick.health[0].clone()),
+        Course::Running if let Some(reason) = tick.health.iter().map(|line| line.trim()).find(|line| !line.is_empty()) => (RunState::Held, reason.into()),
         Course::Running if !state.approved => (RunState::Held, NOT_APPROVED.into()),
         Course::Running if active > 0 => (RunState::Running, format!("{runs}.")),
         Course::Running => (RunState::Idle, "Nothing to do.".into()),
@@ -1237,6 +1249,7 @@ fn health(open: &Open) -> Vec<String> {
     let mut lines = open.tick.health.clone();
     lines.extend(unclear(open.factory.state()));
     lines.extend(open.factory.hands().health());
+    lines.retain(|line| !line.trim().is_empty());
     lines.sort();
     lines.dedup();
     lines
@@ -1257,6 +1270,15 @@ fn uses(state: &KeeperState) -> BTreeMap<String, u64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn blank_health_neither_holds_nor_hides_the_real_problem() {
+        let state = KeeperState { approved: true, engine: Course::Running, ..KeeperState::default() };
+        let mut tick = Tick { health: vec![String::new(), " \n".into()], lost: false };
+        assert_eq!(words(&state, &tick), (RunState::Idle, "Nothing to do.".into()));
+        tick.health.push("\n  Disk full".into());
+        assert_eq!(words(&state, &tick), (RunState::Held, "Disk full".into()));
+    }
+
     use std::sync::Mutex;
 
     use canvas_model::todos::{Ctx, Level, NewTodo, Status, TodoBook, TodoOp};

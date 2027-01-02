@@ -344,6 +344,7 @@ FACTORIES (a group's work done by agents, from its .canvas/factory.yaml)
   atelier factory take-over FILE · factory pin|unpin TILE · factory loop-up|loop-down|loop-keep ID
   atelier factory decide JSON    a Factory page operation (--factory NAME selects the factory)
   atelier factory claim ID [ID ...]   reserve resources until release and stop their users
+  atelier factory close-alert RUN     close one ended-run notice after review
   atelier factory release ID     return a resource
   atelier factory first|last|unhold TODO · hold|aside TODO WHY · loop pause|resume|run ID
   atelier factory export FILE    gives the factory to another engine (this one starts nothing more)

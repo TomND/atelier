@@ -1394,6 +1394,11 @@ program that reads it runs.
 
 ## Factories
 
+**Recovery alerts.** A run that ended outside the saved state appears once in
+*Went wrong*. It does not hold new work. Ask a Factory agent to review it, or
+use `atelier factory status --format json` (`recovery_alerts`) and
+`atelier factory close-alert RUN`. Closing a notice does not resume work.
+
 **Factory lead.** Choose **Talk to the lead** or press `C` on an approved,
 managed factory. **Side panel** keeps the lead beside other Factory screens.
 Opening either view costs nothing. The first agent declared in `factory.yaml`

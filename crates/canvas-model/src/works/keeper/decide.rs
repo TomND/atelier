@@ -1236,7 +1236,9 @@ impl<'a> Core<'a> {
 
     fn alerts(&mut self) {
         let now = self.c.wall_ms;
-        let raised = std::mem::take(&mut self.raised);
+        let mut raised = std::mem::take(&mut self.raised);
+        // Recovery notices describe a past event. They stay until acknowledged.
+        raised.extend(self.s.alerts.iter().filter(|(fold, rec)| rec.on && fold.starts_with("stray:")).map(|(fold, _)| fold.clone()));
         let old: Vec<String> = self.s.alerts.iter().filter(|(fold, a)| !raised.contains(*fold) && now.abs_diff(a.told_ms) >= self.repeat_ms(a.kind)).map(|(f, _)| f.clone()).collect();
         for fold in old {
             self.s.alerts.remove(&fold);

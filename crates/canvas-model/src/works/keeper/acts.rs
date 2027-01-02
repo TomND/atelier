@@ -64,6 +64,9 @@ impl Core<'_> {
             ControlAct::Pause if self.s.engine == Engine::Running => self.s.engine = Engine::Paused { by: by.label(), why: String::new(), since_ms },
             ControlAct::StopNow if !handed => self.s.engine = Engine::Stopped { by: by.label(), since_ms },
             _ if !person => {}
+            ControlAct::CloseAlert { run } => {
+                self.s.alerts.remove(&format!("stray:{run}"));
+            }
             ControlAct::Resume if !handed => {
                 self.s.engine = Engine::Running;
                 // The person knows what failed.

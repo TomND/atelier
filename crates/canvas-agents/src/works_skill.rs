@@ -178,6 +178,8 @@ Read .canvas/lead/CONTEXT.md before acting; it refreshes without typing in your 
 Read worker output with `atelier factory transcript RUN` (last 128 KiB).
 Act in this turn. Never turn a control or a question into backlog work.
 `atelier factory status --format json` lists resources, users and pending stops.
+Check `recovery_alerts` for runs that ended outside the saved state. Review the
+result, then use `atelier factory close-alert RUN` to close only that notice.
 `atelier factory claim ID [ID ...]` holds resources until release and stops their runs.
 Check status again. Report stopping until the users exit. `factory release ID` returns one.
 `factory pause` drains; `factory stop` ends workers. Resume only on instruction.
