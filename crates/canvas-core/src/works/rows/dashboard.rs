@@ -113,6 +113,7 @@ pub fn dashboard_link(app: &mut App, url: &str) {
     }
     if tile {
         app.works.native = true;
+        app.works.working = true;
     }
 }
 
@@ -256,6 +257,7 @@ fn render(app: &App, token: Option<&str>) -> Frame {
             let mut end = y;
             w.frame.body.push_str("<div class='tiles'>");
             for p in rows.places.iter().filter(|p| p.top >= y && p.id.starts_with("tile:")) {
+                if p.top > end { break; }
                 w.tile(&rows, p);
                 end = end.max(p.bottom);
             }

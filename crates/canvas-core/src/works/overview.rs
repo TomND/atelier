@@ -519,7 +519,11 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
         a.append(b);
         a
     };
-    let order = layout.order(&app.works.custom_view);
+    let mut order = layout.order(&app.works.custom_view);
+    if let Some(tile) = app.works.selected.get(&Screen::Overview).filter(|id|id.starts_with("tile:"))
+        && !order.contains(&"tiles") && !order.contains(&tile.as_str()) {
+        order.push(tile);
+    }
     let mut sections = order.as_slice();
     while let Some((&key, rest)) = sections.split_first() {
         sections = rest;
@@ -553,7 +557,7 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
             "runs" => rows.append(running(width)),
             "waits" => rows.append(waiting(width)),
             "requests" => rows.append(requests(width)),
-            "outbox" => rows.append(reports(width)),
+            "outbox" | "outputs" => rows.append(reports(width)),
             "goals" if !page.goals.is_empty() || page.todos_unknown => {
                 rows.gap();
                 rows.heading(label("goals", "GOALS"), None, Some(("open", show(Screen::Goals, ""))));
@@ -574,7 +578,7 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
                 if let Some(tile) = page.tiles.iter().find(|t| t.id == key[5..]) { rows.append(tiles::draw_tile(app,page,tile,width)); }
                 else { rows.text("? Tile data unavailable.",fg(MUTED)); }
             }
-            "round" | "ready" | "outputs" | "priorities" | "queue" => {
+            "round" | "ready" | "priorities" | "queue" => {
                 if let Some((name,screen,items)) = component(page,key,layout.limit(key)) {
                     rows.heading(&name,None,Some(("open",show(screen,""))));
                     if items.is_empty() { rows.text("No items reported.",fg(MUTED)); }

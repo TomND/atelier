@@ -4,6 +4,20 @@ use std::fmt::Write;
 use serde_json::json;
 
 #[test]
+fn separate_tiles_do_not_swallow_sections_or_hide_needs() {
+    use crate::works::{demo, tests::shown};
+    let mut page = demo::paint_app();
+    page.tiles = ["first","second"].map(|id| canvas_model::works::TileView { id:id.into(),title:id.into(),body:canvas_model::works::TileBody::Page,..Default::default() }).into();
+    page.layout = page.layout.compose(r#"{"version":1,"pages":{"working":["tile:first","runs","tile:second","needs"]}}"#).unwrap();
+    let (mut app,_) = shown(vec![page]);
+    app.works.working = true;
+    let frame = super::render(&app,Some("test"));
+    let at = |s:&str| frame.body.find(s).unwrap();
+    assert!(at("NEEDS YOU") < at("<h3>first") && at("<h3>first") < at("RUNNING NOW") && at("RUNNING NOW") < at("<h3>second"));
+    assert_eq!(frame.body.matches("Open in its frame").count(),2);
+}
+
+#[test]
 fn a_custom_composition_keeps_safety_and_routes_to_the_same_items() {
     use crate::works::{demo, tests::shown};
     let mut page = demo::paint_app();
@@ -70,6 +84,20 @@ impl Writer<'_> {
 
     pub(super) fn component(&mut self, page:&FactoryPage, key:&str) {
         let limit = page.layout.limit(key);
+        if key == "outbox" || key == "outputs" {
+            let title = page.layout.labels.get(key).map_or("Reports",String::as_str);
+            let href = self.link(&overview::show(Screen::Outbox,""));
+            let _ = write!(self.frame.body,"<article><h3><a{href}>{}</a></h3>",escape(&clean(title)));
+            let threads = crate::works::outbox::threads(self.app,page);
+            if threads.is_empty() { self.frame.body.push_str(if self.app.reports.inbox.is_none() { "Waiting for the inbox." } else { "No reports yet." }); }
+            for thread in threads.iter().take(limit) {
+                let report = &thread.latest;
+                let href = self.link(&Action::Reading(format!("report:{}",report.id)));
+                let _ = write!(self.frame.body,"<div><a{href}>{}</a></div>",escape(&clean(&report.title)));
+            }
+            self.frame.body.push_str("</article>");
+            return;
+        }
         if key == "tiles" || key.starts_with("tile:") {
             let id = key.strip_prefix("tile:");
             let mut found = false;

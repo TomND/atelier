@@ -123,7 +123,10 @@ impl Layout {
         for key in keys {
             if !result.contains(&key.as_str()) { result.push(key.as_str()); }
         }
-        if !result.contains(&"needs") && (!keys.is_empty() || custom.is_some() || self.pages.contains_key("working")) { result.insert(0, "needs"); }
+        if custom.is_some() || self.pages.contains_key("working") {
+            result.retain(|key| *key != "needs");
+            result.insert(0,"needs");
+        } else if !result.contains(&"needs") && !keys.is_empty() { result.insert(0, "needs"); }
         if custom.is_none() && !self.pages.contains_key("working") {
             for key in SECTIONS.into_iter().chain(self.panels.iter().map(|p| p.id.as_str())) {
                 if !result.contains(&key) { result.push(key); }
