@@ -290,6 +290,20 @@ fn a_person_sees_what_shows_the_result() {
 }
 
 #[test]
+fn an_owner_wait_is_visible_without_opening_health() {
+    let mut page = demo::nothing_to_do();
+    page.waits = vec![canvas_model::works::WaitView { id: "O".into(), title: "Prepare playtest".into(), why: "Editor A is used by the background check".into(), ..Default::default() }];
+    page.work_sources.insert("O".into(), "owner".into());
+    let (mut app, sent) = shown(vec![page]);
+    for at in [Screen::Overview, Screen::Queue] {
+        go(&mut app, at, "");
+        let body = text(&app, 130).join("\n");
+        assert!(body.contains("Prepare playtest") && body.contains("Editor A is used by the background check"), "{body}");
+    }
+    assert!(ops(&sent).is_empty());
+}
+
+#[test]
 fn health_names_the_rules_and_the_step_each_one_answered() {
     let mut page = demo::paint_app();
     page.health.rule_answers = Some(vec!["PA-5 · Prepare a playtest · owner request PA-4".into()]);

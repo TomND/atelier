@@ -193,6 +193,16 @@ fn line(app: &App, page: &FactoryPage, book: &Book, id: &str, held: bool, place:
     Item { open: Some(show(Screen::Queue, &item)), id: item, glyph: if held { " " } else { "⋯" }, text, right, buttons, busy: data::busy(app, &subject(id)), ..Item::default() }
 }
 
+pub(super) fn owner_waits(page: &FactoryPage, rows: &mut Rows, limit: usize) {
+    let mut waits = page.waits.iter().filter(|w| page.work_sources.get(&w.id).is_some_and(|s| s == "owner") && w.why != "it is next").take(limit).peekable();
+    if waits.peek().is_none() { return; }
+    rows.heading("YOUR WORK IS WAITING", None, Some(("queue", show(Screen::Queue, ""))));
+    for wait in waits {
+        rows.whole(&format!("{}: {}", canvas_model::works::need_text(&wait.title), clean(&wait.why)), fg(TEXT));
+    }
+    rows.gap();
+}
+
 pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let mut rows = Rows::new(width);
     if page.source != PageSource::Engine {
@@ -200,6 +210,7 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         return rows;
     }
     let now = data::now(app);
+    if app.works.work_source.is_empty() || app.works.work_source == "owner" { owner_waits(page, &mut rows, FOUND); }
     let book = Book::new(app, page);
     let filtered = app.works.queue != Filter::default() || !app.works.work_source.is_empty();
     let most = if filtered { FOUND } else { LINES };

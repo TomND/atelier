@@ -238,6 +238,20 @@ impl Core<'_> {
         let pause = self.only_paused();
         let file = self.file();
         let mut due: Vec<(bool, u64, String, LoopDue)> = self.s.due.iter().map(|(id, d)| (!self.care_loop(id), d.since_ms, id.clone(), d.clone())).collect();
+        // Loops are considered before the work queue. Do not let a recurring
+        // check take the editor just released for an owner's runnable step.
+        let mut reserved = BTreeSet::new();
+        if !halted && due.iter().any(|(_, _, id, _)| file.more.loops.get(id).is_some_and(|l| !l.uses.is_empty()))
+            && self.f.items.iter().any(|i| i.level == Level::Step && i.owner_request.is_some())
+        {
+            for (id, wait) in self.queue(false) {
+                if matches!(wait, Waits::Ready | Waits::Resource(..)) && self.item(&id).is_some_and(|i| i.owner_request.is_some())
+                    && let Some(stage) = self.s.items.get(&id).and_then(|rec| file.more.stages.get(&rec.stage))
+                {
+                    reserved.extend(stage.uses.iter().cloned());
+                }
+            }
+        }
         due.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
         for (_, _, id, one) in due {
             let Some(spec) = file.loop_spec(&id) else { continue };
@@ -272,7 +286,7 @@ impl Core<'_> {
                 _ => false,
             });
             // A step waits for the same thing, and a loop had it last.
-            let first = |thing: &String| !care && self.s.line.contains(thing) && self.s.loop_had.contains(thing);
+            let first = |thing: &String| !care && (reserved.contains(thing) || self.s.line.contains(thing) && self.s.loop_had.contains(thing));
             if blocked || more.uses.iter().any(first) {
                 continue;
             }
@@ -527,7 +541,7 @@ impl Core<'_> {
             let Some(rec) = self.s.items.get(id).cloned() else { continue };
             let class = class_of(item);
             // A place that is kept for goals is not kept from what live work needs.
-            let first = matches!(class, ItemClass::Goal | ItemClass::Live) || live && helps.get(id) == Some(&ItemClass::Live);
+            let first = item.owner_request.is_some() || matches!(class, ItemClass::Goal | ItemClass::Live) || live && helps.get(id) == Some(&ItemClass::Live);
             let uses = file.more.stages.get(&rec.stage).map(|s| s.uses.clone()).unwrap_or_default();
             if *wait == Waits::Ready {
                 let one = used.entry(rec.stage.clone()).or_default();

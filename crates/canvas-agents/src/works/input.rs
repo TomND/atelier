@@ -715,16 +715,27 @@ impl Seen<'_> {
             Places::None { why, .. } => Some((format!("{program}: {why}"), format!("{program}: {}", self.holds(&program)?.0))),
             _ => None,
         }).collect();
-        self.waits.iter().filter(|(_, wait)| wait_shows(wait)).map(|(id, wait)| WaitView {
+        let by_id: BTreeMap<_, _> = self.facts.items.iter().map(|item| (item.id.as_str(), item)).collect();
+        let owner = |id: &str| by_id.get(id).is_some_and(|i| i.owner_request.is_some() && i.level == canvas_model::todos::Level::Step);
+        let mut list: Vec<_> = self.waits.iter().filter(|(_, wait)| wait_shows(wait)).map(|(id, wait)| WaitView {
             id: id.clone(),
-            title: self.facts.items.iter().find(|item| item.id == *id).map_or_else(|| id.clone(), |item| item.title.clone()),
+            title: by_id.get(id.as_str()).map_or_else(|| id.clone(), |item| item.title.clone()),
             why: match (wait.words(), wait.until_ms()) {
+                (words, _) if owner(id) && matches!(wait, Waits::Resource(..)) => {
+                    let holder = self.active().find(|(run, _)| words.contains(&format!("the run {run} uses it")));
+                    match holder {
+                        Some((run, rec)) => format!("{words} for {}. Your request is first when it is free.", canvas_model::works::need_text(&self.title(run, rec))),
+                        None => words,
+                    }
+                }
                 (words, _) if rests.iter().any(|(engine, _)| *engine == words) => rests.iter().find(|(engine, _)| *engine == words).map_or(words, |(_, page)| page.clone()),
                 (words, Some(at)) => format!("{words} (until {})", time(at, &self.clock)),
                 (words, None) => words,
             },
             since_ms: self.state.items.get(id).and_then(|rec| rec.queued_ms).unwrap_or(0),
-        }).collect()
+        }).collect();
+        list.sort_by_key(|w| !owner(&w.id));
+        list
     }
 
     /// Steps, open and closed, of which the last worker said that a user sees
@@ -1237,6 +1248,21 @@ mod tests {
         book.todos[0].requested_by = Some(RequestedBy { source: "chat".into(), account: "42".into(), ..Default::default() });
         let input = page(&view, Some(&book), person, &offer, NOW);
         assert!(input.owner_messages.contains(&book.todos[0].id));
+    }
+
+    #[test]
+    fn an_owner_wait_names_the_resource_and_the_work_using_it() {
+        let mut state = KeeperState::default();
+        state.runs.insert("r8".into(), RunRec { phase: Phase::Running, item: Some("F".into()), uses: vec!["editor".into()], ..Default::default() });
+        state.resources.entry("editor".into()).or_default().run = Some("r8".into());
+        let mut file = spec();
+        file.more.resources.entry("editor".into()).or_default().name = "Editor A".into();
+        let facts = Facts { file, items: vec![WorkItem { title: "Background check".into(), ..item("F") }, WorkItem { owner_request: Some("R".into()), ..item("O") }], ..Default::default() };
+        let waits = vec![("F".into(), Waits::StageFull), ("O".into(), Waits::Resource("Editor A".into(), "the run r8 uses it".into()))];
+        let seen = Seen { state: &state, facts: &facts, clock: Clock::default(), waits };
+        let list = seen.waits();
+        assert_eq!(list[0].id, "O");
+        assert!(list[0].why.contains("Editor A") && list[0].why.contains("Background check"), "{:?}", list[0]);
     }
 
     #[test]

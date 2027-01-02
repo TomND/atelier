@@ -795,7 +795,7 @@ pub fn order(items: &[WorkItem], recs: &BTreeMap<String, ItemRec>, live: bool) -
         let goal = if class == ItemClass::Goal { item.goal_rank } else { 0 };
         let place = rec.and_then(|r| r.place).unwrap_or(0);
         let priority = rec.map_or(0, |r| r.settings.priority);
-        (class, !item.not_right, place, goal, Reverse(priority), Rank(item.rank), item.created_ms, item.id.clone())
+        (class, item.owner_request.is_none(), !item.not_right, place, goal, Reverse(priority), Rank(item.rank), item.created_ms, item.id.clone())
     });
     all
 }

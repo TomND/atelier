@@ -1514,6 +1514,9 @@ stop` it does not.
 - **One request covers its work.** An accepted owner request covers its build,
   playtest preparation, work-branch push and opening a pull request. The planner
   orders worker findings under the goal instead of asking about every fault.
+  Your steps get the next free place before background work in the same lane.
+  Overview and Queue show what holds up your work, including which run is using
+  a shared device. A running check finishes before the device changes hands.
   A design decision stays a question. **Health → Answered for you by rules today**
   lists the steps and reasons. **Edit factory rules** opens `.canvas/factory.yaml`.
   The top-level `may: [push-branches, open-prs, merge-prs, run-editor, post-devlog]`

@@ -60,6 +60,40 @@ fn a_finding_never_stands_before_the_owner() {
 }
 
 #[test]
+fn owner_request_gets_the_next_two_editors_before_another_factory_check() {
+    let mut s = sim().no_planner().stage("edit", 1).resource("left").resource("right").step("running");
+    s.stage_more("edit").uses = vec!["left".into(), "right".into()];
+    let running = s.start();
+    let other = s.add("other", ItemClass::Request);
+    other.owner = false;
+    other.discovery = true;
+    other.kind = "audit".into();
+    s.facts.file.more.mix.insert("audit".into(), 1.0);
+    let play = s.add("play", ItemClass::Request);
+    play.owner_request = Some("R".into());
+    s.state.goal_turn.insert("edit".into());
+    s.add_loop("scan", Some(HOUR));
+    s.loop_more("scan").uses = vec!["left".into()];
+    s.tick();
+    assert_eq!(s.active().as_slice(), std::slice::from_ref(&running.id));
+    assert!(s.waits("play").contains("left"));
+    s.end(&running.id, Outcome::Good, Some(good()));
+    s.tick();
+    let next = s.start();
+    assert_eq!(next.item.as_deref(), Some("play"));
+    assert_eq!(s.state.resources["right"].run.as_ref(), Some(&next.id));
+    assert_eq!(s.state.resources["left"].run.as_ref(), Some(&next.id));
+}
+
+#[test]
+fn an_owner_request_is_not_skipped_for_a_reserved_goal_place() {
+    let mut s = sim().no_planner().stage("edit", 1).step("factory").request("owner");
+    s.item("owner").owner_request = Some("R".into());
+    s.state.goal_turn.insert("edit".into());
+    assert_eq!(s.start().item.as_deref(), Some("owner"));
+}
+
+#[test]
 fn four_simultaneous_api_errors_never_pause_or_spend_a_try() {
     let mut s = sim().no_planner().stage("build", 4).steps(["A", "B", "C", "D"]);
     s.tick();

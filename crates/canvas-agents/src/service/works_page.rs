@@ -614,7 +614,8 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize) -> FactoryPage {
         if todo.level == Level::Step && matches!(todo.status, Status::Backlog | Status::Todo) && (todo.status == Status::Backlog || !by_id.get(goal.as_str()).is_some_and(|g| g.status.open() && g.archived_ms.is_none())) {
             backlog.insert(&todo.id);
         }
-        let source = if todo.made.as_ref().is_some_and(|m| m.by == "planner") && !request.is_empty() {
+        let source = if todo.level == Level::Step && !request.is_empty() && !todo.by_command && todo.origin.is_none()
+            && todo.made.as_ref().is_none_or(|m| m.by == "planner" || m.by == "keeper") && !todo.created_by.session.as_deref().is_some_and(|id| id.starts_with("worker-")) {
             by_id.get(request.as_str()).map_or_else(|| origin(todo), |r| origin(r))
         } else { origin(todo) };
         work_sources.insert(todo.id.clone(), source.to_owned());
@@ -863,7 +864,7 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize) -> FactoryPage {
     let (runs, runs_total) = cut(&input.runs, MAX_LONG);
     let (failed, failed_total) = cut(&input.failed, MAX_SHORT);
     let (waits, waits_total) = cut(&input.waits, MAX_LONG);
-    let displayed: HashSet<_> = queue.iter().take(MAX_QUEUE).chain(goals.iter().map(|g| &g.id)).chain(needs.iter().map(|n| &n.id))
+    let displayed: HashSet<_> = queue.iter().take(MAX_QUEUE).chain(waits.iter().filter(|w| work_sources.get(&w.id).is_some_and(|s| s == "owner")).map(|w| &w.id)).chain(goals.iter().map(|g| &g.id)).chain(needs.iter().map(|n| &n.id))
         .chain(ready.iter().chain(&quiet).map(|r| &r.id)).collect();
     work_sources.retain(|id, _| displayed.contains(id) || held_ids.contains(id.as_str()));
     let mut health = input.health.clone();
@@ -1625,6 +1626,15 @@ mod tests {
         let page = project(&input, 100);
         assert_eq!((page.ready_total, page.needs_total), (2, 0));
         assert!(page.ready.iter().all(|r| r.goal == "G"));
+    }
+
+    #[test]
+    fn ownership_follows_the_request_even_when_an_agent_filed_the_step() {
+        let mut input = input();
+        input.todos = vec![Todo { created_by: Actor::human(), ..todo("R", Level::Request, Status::Todo) },
+            Todo { parent: Some("R".into()), created_by: Actor::agent("s1", "Builder"), ..todo("S", Level::Step, Status::Todo) }];
+        input.waits.push(canvas_model::works::WaitView { id: "S".into(), why: "Editor is busy".into(), ..Default::default() });
+        assert_eq!(project(&input, 100).work_sources["S"], "owner");
     }
 
     #[test]

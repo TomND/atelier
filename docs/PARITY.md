@@ -248,6 +248,7 @@ fixed-size chips) have these checks, on a separate canvas of the sandbox
 
 Factory Queue, Needs you and Goals use the same source buttons and counts in the dashboard and text view. Filtering is local and changes no work. Bulk actions use only matching items.
 Health shows today's rule decisions and opens the factory file in the Notebook in both views. The controls self-test reorders five visible steps of an accepted goal during a manual pause.
+Overview and Queue show owner waits and the current holder of a shared resource. A provider outage appears as an offline wait with a retry time, not a failed step.
 
 ## Last run
 
