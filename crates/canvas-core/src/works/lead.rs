@@ -22,10 +22,24 @@ pub(super) struct Receipt {
     recover: Option<String>,
 }
 
+pub(super) fn pin(app: &mut App) {
+    let key = tell::topic(app);
+    if !app.works.no_context.contains(&key) && !app.works.pinned_context.contains_key(&key) {
+        let context = mentions::context(app, "");
+        app.works.pinned_context.insert(key, context);
+    }
+}
+
+pub(super) fn context(app: &App) -> String {
+    app.works.pinned_context.get(&tell::topic(app)).cloned().unwrap_or_else(|| mentions::context(app, ""))
+}
+
 pub(super) fn plain(app: &App) -> String {
     let words = &app.works.tell.input.text;
     if app.works.no_context.contains(&tell::topic(app)) { return words.clone(); }
-    format!("{words}\n\nThe owner looks at: {}", mentions::context(app, words))
+    let mut parts = vec![context(app)];
+    mentions::references(app, words, &mut parts);
+    format!("{words}\n\nThe owner looks at: {}", parts.join(" · "))
 }
 
 fn receipt(app: &mut App, id: &str, note: String, error: bool, recover: Option<String>) {
@@ -38,6 +52,16 @@ pub(super) fn stop(app: &mut App) {
     if app.owned_alive(&id) && app.queue(ClientMsg::Input { id: id.clone(), input: Input::Key { key: Key::Esc, mods: 0 } }) {
         receipt(app, &id, "■ Interrupt sent · Factory unchanged".into(), false, None);
     }
+}
+
+pub(crate) fn find(app: &mut App, id: &str, query: &str) -> Result<(), String> {
+    let view = app.views.get(id).filter(|_| panel(app) == Some(id)).ok_or("No terminal output available")?;
+    if query.is_empty() { return Err("Enter text to find".into()); }
+    let lower = query.to_lowercase();
+    let mut lines: Vec<_> = (0..view.lines.len()).map(|i| view.row_cells(i).concat()).filter(|s| s.to_lowercase().contains(&lower)).collect();
+    if lines.is_empty() { lines.push("No matches on this screen".into()); }
+    super::info(app, "Find in terminal", lines);
+    Ok(())
 }
 
 pub(crate) fn id(app: &App) -> Option<&str> {
@@ -90,13 +114,10 @@ pub(crate) fn draw_full(app: &mut App, buf: &mut ratatui::buffer::Buffer, canvas
 
 pub(super) fn buttons(app: &App, id: &str) -> Vec<super::rows::Button> {
     use super::rows::Button;
-    let mut buttons = vec![Button::new(if app.owned_alive(id) { "Focus" } else { "Start / Resume" }, Action::LeadStart)];
-    buttons.push(Button::new("Threads", Action::Threads));
-    buttons.push(Button::new("+ New thread", Action::NewThread(false)));
-    buttons.push(if full(app) { Button::new("Side panel", Action::LeadPanel(true)) } else { Button::new("Full screen ↗", Action::Chat(true)) });
-    buttons.push(Button::new("Show box", Action::ViewNode(id.into())));
-    buttons.push(Button::new("Close", Action::LeadPanel(false)));
-    buttons
+    vec![Button::new(if app.owned_alive(id) { "Focus" } else { "Start / Resume" }, Action::LeadStart),
+        Button::new("Find", Action::LeadFind), Button::new("Threads", Action::Threads), Button::new("+ New thread", Action::NewThread(false)),
+        if full(app) { Button::new("Side panel", Action::LeadPanel(true)) } else { Button::new("Full screen ↗", Action::Chat(true)) },
+        Button::new("Show box", Action::ViewNode(id.into())), Button::new("Close", Action::LeadPanel(false))]
 }
 
 pub(super) fn focus(app: &mut App) {
@@ -207,6 +228,8 @@ pub(crate) fn started(app: &mut App, id: &str) {
 }
 
 fn finish(app: &mut App, id: &str, d: Delivery, note: &str) {
+    app.works.pinned_context.remove(id);
+    app.works.no_context.remove(id);
     let history = app.works.history.entry(id.into()).or_default();
     history.push(d.draft.clone());
     if history.len() > 20 { history.remove(0); }
@@ -238,7 +261,7 @@ pub(super) fn tick(app: &mut App, now: Instant) {
 fn advance(app: &mut App, id: &str, now: Instant) {
     let Some(d) = app.works.delivery.get(id) else { return };
     if !app.connected || app.resync_terms || app.restarting.is_some() || app.reconnecting { return failed(app, id, "Service reconnecting; delivery uncertain"); }
-    if app.works.factory(&d.factory).is_none_or(|p| p.emergency || !p.chat.terminal) || super::looks_only(app) { return failed(app, id, "Factory unavailable"); }
+    if app.works.factory(&d.factory).is_none_or(|p| p.emergency || !p.chat.terminal || app.doc.node(id).is_none_or(|node| !super::threads::belongs(node, p))) || super::looks_only(app) { return failed(app, id, "Factory unavailable"); }
     if d.waiting.is_some() {
         if now.saturating_duration_since(d.since) > Duration::from_secs(120) { return failed(app, id, "Session not ready"); }
         if !app.owned_alive(id) || !app.views.get(id).is_some_and(|v| v.modes & crate::protocol::MODE_BRACKETED_PASTE != 0 || v.cursor.is_some()) { return; }

@@ -139,6 +139,7 @@ pub struct State {
     delivery: HashMap<String, lead::Delivery>,
     receipts: HashMap<String, lead::Receipt>,
     no_context: std::collections::HashSet<String>,
+    pinned_context: HashMap<String, String>,
     history: HashMap<String, Vec<String>>,
     chat_side: bool,
     chat_search: String,
@@ -245,7 +246,9 @@ pub enum Action {
     Chat(bool),
     LeadPanel(bool),
     LeadStart,
+    AskLead,
     LeadStop,
+    LeadFind,
     LeadContext,
     LeadPreview,
     LeadCopy,
@@ -515,10 +518,19 @@ pub fn run(app: &mut App, action: Action) {
             app.works.button = None;
         }
         Action::LeadStart => lead::start(app, None),
+        Action::AskLead => {
+            run(app, Action::LeadPanel(true));
+            run(app, Action::TellStart(Some(TellKind::Chat)));
+        }
         Action::LeadStop => lead::stop(app),
+        Action::LeadFind => if let Some(id) = lead::panel(app) {
+            app.modals.push(Modal::Prompt(crate::dialogs::Prompt { title: "Find in terminal".into(), hint: "Search the current terminal screen".into(), input: Default::default(), purpose: crate::dialogs::PromptPurpose::FindLead(id.into()) }));
+        },
         Action::LeadContext => {
             let key = tell::topic(app);
+            app.works.pinned_context.remove(&key);
             if !app.works.no_context.remove(&key) { app.works.no_context.insert(key); }
+            else { lead::pin(app); }
             run(app, Action::TellStart(Some(TellKind::Chat)));
         }
         Action::LeadPreview => info(app, "Preview text", lead::plain(app).split('\n').map(str::to_owned).collect()),
@@ -970,7 +982,7 @@ fn main_rows(app: &App, width: u16) -> rows::Rows {
     };
     let off = data::off(app, page);
     if page.chat.terminal {
-        head.buttons(vec![rows::Button::new("Ask about this →", Action::LeadPanel(true)), rows::Button::new("Threads", Action::Threads), rows::Button::new("+ New thread", Action::NewThread(false))]);
+        head.buttons(vec![rows::Button::new("Ask about this →", Action::AskLead), rows::Button::new("Threads", Action::Threads), rows::Button::new("+ New thread", Action::NewThread(false))]);
     } else if !app.works.chat_open && !page.chat.agent.is_empty() {
         head.buttons(vec![rows::Button::new("Talk to the lead", Action::Chat(true)), rows::Button::new("Factory chat · side panel", Action::LeadPanel(true))]);
     } else if let Some(id) = lead::panel(app) {

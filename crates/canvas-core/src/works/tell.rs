@@ -232,7 +232,7 @@ fn composer(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
     };
     let x = area.x + 1;
     let y = area.y;
-    let context = super::mentions::context(app, "");
+    let context = super::lead::context(app);
     let subject = context.split(" · ").nth(1).unwrap_or(&context);
     let chip = if app.works.no_context.contains(&id) { "+ Add context".into() } else { format!("You look at: {subject} ×") };
     let chip = truncate(&chip, area.width.saturating_sub(30).max(8) as usize);
@@ -392,6 +392,10 @@ pub fn text(app: &mut App, text: &str) {
     if app.works.tell.kind == TellKind::Chat {
         let key = topic(app);
         if app.works.delivery.contains_key(&key) { return; }
+        if super::lead::id(app).is_some() && app.works.tell.input.text.is_empty() {
+            app.works.pinned_context.remove(&key);
+            super::lead::pin(app);
+        }
         app.works.receipts.remove(&key);
     }
     if data::busy(app, SUBJECT).is_empty() {

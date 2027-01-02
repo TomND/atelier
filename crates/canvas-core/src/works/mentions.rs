@@ -75,9 +75,13 @@ pub(super) fn context(app: &App, text: &str) -> String {
         let query = reference.strip_prefix("step:").or_else(|| reference.strip_prefix("request:")).unwrap_or(&reference);
         if let Some((_, title)) = lookup(app, query, true) { parts.push(title); }
     }
+    references(app, text, &mut parts);
+    parts.join(" · ")
+}
+
+pub(super) fn references(app: &App, text: &str, parts: &mut Vec<String>) {
     for query in text.split_whitespace().filter_map(|s| s.strip_prefix('@')).take(8) {
         let query = query.trim_end_matches(['.', ',', '?', '!', ')', ';']);
         if let Some((id, label)) = lookup(app, query, true) { parts.push(format!("{id} {label}")); }
     }
-    parts.join(" · ")
 }

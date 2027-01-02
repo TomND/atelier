@@ -8,7 +8,7 @@
 
 use std::io::Write;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 /// The environment variable that turns a `copilot.exe` copy into the fake.
 pub const ENV: &str = "ATELIER_FAKE_COPILOT";
@@ -264,6 +264,12 @@ fn session(args: &[String]) -> Result<()> {
             line.push_str(&text);
             if let Some(end) = line.find('\r') {
                 let typed: String = line.drain(..=end).collect();
+                // The test agent follows the lead instructions through the same CLI as a real session.
+                if std::env::var_os("ATELIER_FAKE_LEAD").is_some() && std::env::var_os("ATELIER_SELFTEST").is_some()
+                    && typed.trim() == "Pause all simulator work until I say" {
+                    let home = canvas_common::env::var_os("ATELIER_HOME").map(std::path::PathBuf::from).context("missing sandbox")?;
+                    canvas_agents::works::cli::run(&home, &["claim", "rig"], &[], None, (None, None), false)?;
+                }
                 // `!nested NAME`: as an agent running `copilot -p …` in its terminal.
                 if let Some(name) = typed.trim_end_matches('\r').strip_prefix("!nested ")
                     && history.is_some()

@@ -1428,6 +1428,8 @@ side panel. Type `@` and part of a title or ID, then Tab to insert the match.
 Use `@todo:`, `@need:`, `@run:` or `@report:` to narrow it. The lead gets
 the screen, selected item and referenced summaries separately from your words.
 **Preview text** shows the message and **You look at** removes the context.
+The draft keeps the item you started on. Select page text and choose **Ask
+about this** to quote it in a draft. **Find** searches the visible terminal rows.
 **Stop turn** sends Esc only to this terminal. Drafts stay with their thread
 in this window. While **Attaching** is shown, Send waits for another press
 after the upload finishes. Esc leaves input, then
@@ -1435,6 +1437,10 @@ chat. Drop files or paste a screenshot or copied Windows files with Ctrl+V.
 The composer sends a first prompt or pastes into the running session and presses
 Enter after the terminal's paste delay. Check the prompt before retrying an
 interrupted paste. Use the provider's own commands for history and topics.
+
+Messages from accounts listed as owners on the selected factory board go to
+the default thread through session mail. They wait for an open, idle terminal.
+An account ID supplied by a local reader is not proof of permission to act.
 
 To adapt the working view, add `page` to `.canvas/factory.yaml`. Both clients
 and `atelier factory preview DIR --working --format html` use the same order.

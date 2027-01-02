@@ -153,6 +153,55 @@ impl Window {
 }
 
 #[test]
+fn factory_agent_reserves_the_simulator_in_the_same_turn_without_a_request() {
+    use canvas_common::protocol::{AgentLaunch, Input, Key};
+    let sandbox = Sandbox::new();
+    let folder = sandbox.root.join("Paint app");
+    let program = sandbox.root.join("bin").join(format!("copilot{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(EXE, &program).unwrap();
+    let run = json!({"program":[program,"-p","preview"]});
+    let file = format!("name: Guide\nagents:\n  writer: {{program: copilot}}\nresources:\n  - {{id: rig, name: Simulator}}\nloops:\n  - {{id: preview, kind: watcher, why: Test the guide., every: 24h, uses: [rig], run: {run}}}\n");
+    std::fs::write(folder.join(".canvas/factory.yaml"), file).unwrap();
+    let home = sandbox.root.join("copilot");
+    let env = [("ATELIER_COPILOT", program.to_str().unwrap()), ("COPILOT_HOME", home.to_str().unwrap()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_FAKE_WORKER", r#"{"sleep_ms":60000}"#), ("ATELIER_FAKE_LEAD", "1")];
+    conn::spawn_service_exe(Path::new(EXE), &sandbox.instance, &env).unwrap();
+    let mut window = sandbox.window();
+    window.conn.tx.send(ClientMsg::Routing { json: routing(CANVAS, "g1", "Guide", &folder) }).unwrap();
+    let fingerprint = window.until("offer", |p| p.unconnected.first().map(|u| u.fingerprint.clone()));
+    window.does(json!({"op":"connect","group":"g1","fingerprint":fingerprint}));
+    let id = window.factory("terminal lead", |p| p.chat.terminal.then(|| p.chat.session.clone()));
+    window.does(json!({"op":"loop","factory":key(CANVAS,"g1"),"id":"preview","act":"run"}));
+    window.factory("the simulator in use", |p| (p.runs_total > 0).then_some(()));
+    let launch = AgentLaunch { agent: "copilot".into(), ..Default::default() };
+    let start = Instant::now();
+    window.conn.tx.send(ClientMsg::Launch { id: id.clone(), kind: LaunchKind::Agent(Box::new(launch)), cwd: folder.display().to_string(), cols: 110, rows: 30 }).unwrap();
+    let wait = |needle: &str| {
+        let until = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < until {
+            match window.conn.rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(ServiceMsg::Terminals(list)) if list.iter().any(|t| t.id == id && t.alive) => {
+                    window.conn.tx.send(ClientMsg::Subscribe { ids: vec![id.clone()] }).unwrap();
+                }
+                Ok(ServiceMsg::Frame8(f)) if f.id == id && f.changed.iter().any(|(_, runs)| runs.iter().map(|r| r.text.as_str()).collect::<String>().contains(needle)) => return,
+                Ok(ServiceMsg::Error { message, .. }) => panic!("{message}"),
+                _ => {}
+            }
+        }
+        panic!("No terminal frame for {needle}");
+    };
+    wait("Fake Copilot");
+    let cold = start.elapsed();
+    let sent = Instant::now();
+    window.conn.tx.send(ClientMsg::Input { id: id.clone(), input: Input::Paste("Pause all simulator work until I say".into()) }).unwrap();
+    wait("Pause all simulator");
+    eprintln!("Launch to screen: {cold:?}; Send to terminal echo: {:?}", sent.elapsed());
+    std::thread::sleep(Duration::from_millis(canvas_common::protocol::SUBMIT_AFTER_PASTE_MS).saturating_sub(sent.elapsed()));
+    window.conn.tx.send(ClientMsg::Input { id: id.clone(), input: Input::Key { key: Key::Enter, mods: 0 } }).unwrap();
+    wait("Claimed rig until release");
+    window.factory("the worker exited and the reservation remains", |p| (p.runs_total == 0 && p.resources.iter().any(|r| r.id == "rig" && r.yours_until_ms == u64::MAX) && p.requests.is_empty() && p.chat.activity.iter().any(|a| a.session == id && a.ok && a.action.contains("rig"))).then_some(()));
+}
+
+#[test]
 fn factory_lead_terminal_runs_the_interactive_stand_in_with_live_context() {
     use canvas_common::protocol::{AgentLaunch, Input, Key};
     let sandbox = Sandbox::new();

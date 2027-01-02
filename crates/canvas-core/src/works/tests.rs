@@ -1020,6 +1020,22 @@ fn asks_show_once_in_the_inbox() {
 // ---------- the working view and tiles ----------
 
 #[test]
+fn lead_terminal_context_stays_with_a_draft_when_the_page_changes() {
+    let (mut app, _sent, _) = lead_window();
+    app.works.screen = Screen::Queue;
+    app.works.selected.insert(Screen::Queue, "step:PA-032".into());
+    tell::text(&mut app, "Why is this waiting?");
+    let preview = lead::plain(&app);
+    app.works.selected.insert(Screen::Queue, "step:PA-999".into());
+    assert_eq!(lead::plain(&app), preview);
+    assert!(preview.contains("PA-032"));
+    run(&mut app, Action::LeadContext);
+    assert_eq!(lead::plain(&app), "Why is this waiting?");
+    run(&mut app, Action::LeadContext);
+    assert!(lead::plain(&app).contains("PA-999"));
+}
+
+#[test]
 fn lead_terminal_m3_sections_and_draft_recovery() {
     let (mut app, sent, id) = lead_window();
     for screen in Screen::ALL {
@@ -1111,6 +1127,8 @@ fn lead_terminal_timing_and_focus_during_paste() {
     let view = screen(&mut app, 180, 48);
     eprintln!("Send -> paste {paste:?}; -> stand-in frame and cell paint {:?}", start.elapsed());
     assert!(view.contains("Check the proof"));
+    lead::find(&mut app, &id, "PROOF").unwrap();
+    assert!(matches!(app.modals.pop(), Some(Modal::Works(d)) if matches!(&*d, Dialog::Info { lines, .. } if lines[0].contains("Check the proof"))));
     app.send(ClientMsg::Input { id: id.clone(), input: Input::Focus(false) });
     lead::close(&mut app);
     lead::tick(&mut app, start + Duration::from_secs(1));

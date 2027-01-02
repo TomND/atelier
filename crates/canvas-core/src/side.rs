@@ -1022,6 +1022,7 @@ impl App {
     pub fn apply_prompt(&mut self, purpose: PromptPurpose, value: String) -> Result<(), String> {
         let value = value.trim().to_owned();
         match purpose {
+            PromptPurpose::FindLead(id) => crate::works::lead::find(self, &id, &value)?,
             PromptPurpose::AddSkill => {
                 if value.is_empty() {
                     return Err("enter a path or URL".into());

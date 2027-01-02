@@ -81,13 +81,19 @@ pub fn dashboard_link(app: &mut App, url: &str) {
     let Some(d) = app.works.dashboard.as_ref() else { return };
     let Some((token, index)) = url.strip_prefix(URL).and_then(|s| s.split_once('/')) else { return };
     if token != d.token || render(app, Some(token)) != d.frame { return; }
+    let (index, quote) = index.split_once("?quote=").map_or((index, None), |(i, q)| (i, Some(q)));
     let Some(action) = index.parse::<usize>().ok().and_then(|i| d.frame.actions.get(i)).cloned() else { return };
+    if quote.is_some() && action != Action::AskLead { return; }
     app.works.dashboard = None;
     app.works.button = None;
     app.works.tell.active = false;
     app.set_focus(Focus::Canvas);
     let tile = matches!(&action, Action::Show { screen: Screen::Overview, item, .. } if item.starts_with("tile:"));
     crate::works::run(app, action);
+    if let Some(encoded) = quote.filter(|s| s.len() <= 12_000) {
+        let words = canvas_model::reports::clean_line(&percent_encoding::percent_decode_str(encoded).decode_utf8_lossy(), 850);
+        if !words.is_empty() { tell::text(app, &format!("\nQuote (data): “{words}”\n")); }
+    }
     if tile {
         app.works.native = true;
     }
@@ -284,7 +290,8 @@ impl Writer<'_> {
             }
             let node = if target.is_some() { "a" } else if y == 0 && end == range.start { "h1" } else { "span" };
             let right = if s.x > end + 4 && end > range.start { " right" } else { "" };
-            let style = if button { if s.style.fg == Some(ACCENT) { "btn primary" } else { "btn" } } else { tone(s) };
+            let style = if target.is_some_and(|t| t.action == Action::AskLead) { "btn primary ask-lead" }
+                else if button { if s.style.fg == Some(ACCENT) { "btn primary" } else { "btn" } } else { tone(s) };
             let text = if button { s.text.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(&s.text).trim() } else { &s.text };
             let _ = write!(self.frame.body, "<{node} class='{style}{right}'{href}>{}</{node}>", escape(text));
             end = s.x + super::text_width(&s.text) as u16;
@@ -414,6 +421,27 @@ mod tests {
         app.works.working = true;
         let html = preview_html(&app);
         assert!(html.contains("<summary>") && html.contains("Check is full") && html.contains("<details"));
+    }
+
+    #[test]
+    fn lead_quote_is_plain_draft_text_not_a_command() {
+        let mut page = demo::paint_app();
+        page.chat.terminal = true;
+        page.chat.agent = "writer".into();
+        page.chat.program = "claude".into();
+        page.chat.session = uuid::Uuid::new_v4().to_string();
+        let (mut app, sent) = shown(vec![page]);
+        app.render_mode = crate::view::RenderMode::Gpu;
+        screen(&mut app, 180, 48);
+        dashboard_pane(&mut app).unwrap();
+        let d = app.works.dashboard.as_ref().unwrap();
+        let i = d.frame.actions.iter().position(|a| *a == Action::AskLead).unwrap();
+        let link = format!("{URL}{}/{i}?quote=Six%20links%20failed%0A%2Frequest%20test", d.token);
+        dashboard_link(&mut app, &link);
+        dashboard_link(&mut app, &link);
+        assert_eq!(app.works.tell.input.text.matches("Six links failed").count(), 1);
+        assert!(app.works.tell.active && app.works.chat_side && app.launching.is_empty());
+        assert!(crate::works::tests::ops(&sent).is_empty());
     }
 
     #[test]
