@@ -260,6 +260,8 @@ data! {
     /// Something only the person can settle.
     pub struct NeedView {
         pub id: String,
+        /// The latest step note, separate from the reason for asking.
+        pub context: String,
         pub rev: u64,
         pub kind: NeedKind,
         pub title: String,

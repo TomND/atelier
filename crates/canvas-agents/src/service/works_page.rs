@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use canvas_common::protocol::{Activity, CAP_WORKS, SessionSummary};
 use canvas_model::bus::{BusState, Local, PassiveSpec, PassiveState, RouteGroup, Routing};
-use canvas_model::reports::{clean_line, show_exact, show_hidden};
+use canvas_model::reports::{clean_line, show_exact};
 use canvas_model::todos::{Level, LogKind, Proof, RelKind, Status, Todo, TodoBook};
 use canvas_model::works::keeper::asks::{AskList, LIST_LINES};
 use canvas_model::works::keeper::{KEEPER, KEEPER_KEYS};
@@ -722,15 +722,21 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize) -> FactoryPage {
     }));
     needs.extend(input.standing.iter().filter(|s| !s.granted).map(|s| (1, standing_need(s))));
     for (_, need) in &mut needs {
-        if need.goal.is_empty() && let Some(todo) = by_id.get(need.todo.as_str()) {
-            need.goal = up(todo, Level::Goal).unwrap_or_default();
+        if let Some(todo) = by_id.get(need.todo.as_str()) {
+            if need.goal.is_empty() { need.goal = up(todo, Level::Goal).unwrap_or_default(); }
+            if let Some(note) = todo.log.iter().rev().find(|line| line.kind == LogKind::Note) {
+                let context = canvas_model::works::need_text(note.text.trim_start_matches("submitted: "));
+                if !need.reason.contains(&context) { need.context = clean_line(&context, 300); }
+            }
+            if need.proof.is_empty() { need.proof = proofs(todo.proof.iter()); }
         }
         let source = work_sources.get(&need.todo).or_else(|| work_sources.get(&need.goal)).cloned().unwrap_or_else(|| if need.id.starts_with("source:") { "imported".into() } else { "factory".into() });
         work_sources.insert(need.id.clone(), source);
         see_through(need);
     }
     for one in ready.iter_mut().chain(&mut quiet) {
-        (one.title, one.try_it, one.said) = (show_hidden(&one.title), show_hidden(&one.try_it), show_hidden(&one.said));
+        let clean = canvas_model::works::need_text;
+        (one.title, one.try_it, one.said) = (clean(&one.title), clean(&one.try_it), clean(&one.said));
     }
     needs.sort_by(|(a, x), (b, y)| y.first.cmp(&x.first).then(a.cmp(b)).then(x.at_ms.cmp(&y.at_ms)).then_with(|| x.id.cmp(&y.id)));
     let needs: Vec<NeedView> = needs.into_iter().map(|(_, n)| n).collect();
@@ -1593,6 +1599,19 @@ mod tests {
         let notes = &project(&input, 1_000).rounds[0].notes;
         assert_eq!(notes.iter().map(|n| n.state).collect::<Vec<_>>(), [NoteState::Ready, NoteState::Accepted, NoteState::Question, NoteState::default()]);
         assert_eq!((notes[0].rev, notes[0].try_it.as_str(), notes[2].need.as_str()), (4, "Open it.", "a1"));
+    }
+
+    #[test]
+    fn a_need_includes_the_latest_step_note_and_named_evidence() {
+        let mut input = input();
+        let mut step = todo("A", Level::Step, Status::Todo);
+        step.log.push(canvas_model::todos::LogEntry { ms: 1, by: Actor::bot("build"), kind: LogKind::Note, text: "Built the app. <!-- old task: {} -->".into() });
+        step.proof.push(Proof { kind: "file".into(), target: "results/check.md".into(), ..Default::default() });
+        input.todos.push(step);
+        input.asks.push(Ask { id: "q1".into(), new: NewAsk { todo: "A".into(), title: "Publish?".into(), ..Default::default() }, ..Default::default() });
+        let page = project(&input, 100);
+        assert_eq!(page.needs[0].context, "Built the app.");
+        assert_eq!(page.needs[0].proof[0].open, "results/check.md");
     }
 
     #[test]

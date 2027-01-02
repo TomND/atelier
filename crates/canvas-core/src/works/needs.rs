@@ -429,18 +429,21 @@ fn detail(app: &App, page: &FactoryPage, need: &NeedView, rows: &mut Rows) {
         rows.whole(&format!("Why you: {}", short(why, 24)), fg(TEXT));
         rows.whole(&format!("If you do nothing: {}", short(consequence, 16)), fg(GRAY));
         if let Some(goal) = page.goals.iter().find(|g| g.id == need.goal) {
-            rows.links(&format!("Goal: {}", short(&goal.title, 10)), vec![("open", show(Screen::Goals, &goal.id))]);
+            rows.links(&format!("Goal: {}", short(&canvas_model::works::need_text(&goal.title), 8)), vec![("open", show(Screen::Goals, &goal.id))]);
         }
         if !need.todo.is_empty() {
             let title = crate::tasks::book(app).and_then(|b| b.todo(&need.todo)).map_or(need.todo.as_str(), |t| &t.title);
-            rows.links(&format!("Step: {}", short(title, 10)), vec![("open", Action::GoTasks(need.todo.clone()))]);
+            rows.links(&format!("Step: {}", short(&canvas_model::works::need_text(title), 8)), vec![("open", Action::GoTasks(need.todo.clone()))]);
         }
+        let context = short(&need.context, 12);
+        if !context.is_empty() { rows.whole(&format!("Last update: {context}"), fg(GRAY)); }
         let expanded = app.works.expanded_need.as_ref().is_some_and(|(id, rev)| *id == need.id && *rev == need.rev);
-        let fold = short(why, 24) != reason || short(consequence, 16) != consequence || !need.talk.is_empty() || need.proof.len() > 2;
+        let fold = !reason.is_empty() && short(why, 24) != reason || short(consequence, 16) != consequence || context != need.context || !need.talk.is_empty() || need.proof.len() > 2;
         if fold {
             rows.buttons(vec![Button::new(if expanded { "Less" } else { "More" }, Action::NeedMore(need.id.clone(), need.rev))]);
             if expanded {
                 rows.quote(&reason, fg(GRAY));
+                if context != need.context { rows.quote(&need.context, fg(GRAY)); }
                 if short(consequence, 16) != consequence { rows.quote(consequence, fg(GRAY)); }
             }
         }

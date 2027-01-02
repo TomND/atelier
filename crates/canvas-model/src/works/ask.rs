@@ -128,7 +128,8 @@ pub fn need_text(mut text: &str) -> String {
             let Some((_, rest)) = text.split_once("-->") else { break };
             text = rest;
         } else if (text.starts_with('{') && text[1..].trim_start().starts_with(['"', '}']))
-            || (text.starts_with('[') && text[1..].trim_start().starts_with(['{', '"', '[', ']']))
+            || (text.starts_with('[') && (text[1..].trim_start().starts_with(['{', '"', ']'])
+                || serde_json::Deserializer::from_str(text).into_iter::<Vec<serde::de::IgnoredAny>>().next().is_some_and(|v| v.is_ok_and(|items| items.len() > 1))))
         {
             let mut stream = serde_json::Deserializer::from_str(text).into_iter::<serde::de::IgnoredAny>();
             if !matches!(stream.next(), Some(Ok(_))) { break; }
@@ -152,6 +153,9 @@ fn need_text_hides_import_metadata_even_when_cut_short() {
     assert_eq!(need_text("First <!-- unfinished"), "First");
     assert_eq!(need_text("Why?\n{\"raw\": 123"), "Why?");
     assert_eq!(need_text("[Review](https://example.org)"), "[Review](https://example.org)");
+    assert_eq!(need_text("Count [1,2,3] here"), "Count here");
+    assert_eq!(need_text("[1] Build"), "[1] Build");
+    assert_eq!(need_text("A [[note]] is useful"), "A [[note]] is useful");
 }
 
 impl NewAsk {

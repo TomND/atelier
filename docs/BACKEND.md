@@ -946,6 +946,15 @@ still subject to the named object's ownership, state and revision checks.
 | Bus `works`: Connect, ConnectTask, Disconnect, Approve, Example, TakeOver, PinTile, Offer, Standing, Loop, LoopFeedback | Configure factory, approvals, loops and display | Person or named session |
 | Bus `works`: Control Resume/Budget/Named/EndLive/EndEmergency/Claim/Release, Queue/QueueMany Release/Aside/First/Last/Exempt | Resume or change controls and queue | Person or named session |
 
+`FactoryPage` carries optional `work_sources`, `queue_counts`, `need_counts` and
+`backlog_total`; `NeedView.context` carries the latest step note. Old clients
+ignore them and a missing source index keeps the old view. Source labels never
+grant rights. The service resolves worker todo writes against the live factory,
+run and goal. It records the run and factory in the actor label. `ItemRec.errors`
+and `diagnosis` default to empty on old stores. `factory needs` uses the page
+projection before grouping or trimming; `factory answer` checks the revision
+again at the owning store. A revision mismatch is never retried automatically.
+
 Factory rights are checked before looking up a saved reply. A refusal at that
 gate cannot consume the person's id. The operation log omits free-form arguments.
 Factory briefs and answer reports clean titles and bodies before publication.

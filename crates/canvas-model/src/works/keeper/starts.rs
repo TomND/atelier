@@ -706,7 +706,7 @@ impl Core<'_> {
             } else {
                 // Also when the last answer did not decide it (put aside and
                 // released again): it never waits without a question.
-                let new = NewAsk { kind: AskKind::Decide, title: format!("{} waits for {id}", super::cut(&item.title, 80)), reason: format!("{}.", Waits::BadNeed { id: id.clone(), state: *state }.words()), choices: vec!["Put aside".into(), "Start it anyway".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.id.clone(), about: format!("need:{id}"), ..NewAsk::default() };
+                let new = NewAsk { kind: AskKind::Decide, title: format!("{} waits for {id}", super::cut(&item.title, 80)), reason: format!("Only you can waive the dependency: {}. Choose Start it anyway to proceed without {id}, or Put aside to wait for a fix.", Waits::BadNeed { id: id.clone(), state: *state }.words()), choices: vec!["Put aside".into(), "Start it anyway".into(), "Cancel it".into()], no_answer: "The step stays blocked.".into(), undo: true, todo: item.id.clone(), about: format!("need:{id}"), ..NewAsk::default() };
                 self.ask_item(AskWhy::Need, &item.id, new);
                 return Waits::NeedsAnswer;
             }

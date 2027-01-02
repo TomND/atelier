@@ -1459,6 +1459,7 @@ fn a_bad_need_goes_to_the_planner_once_for_each_change() {
     s.plan(&[]);
     s.tick();
     assert_eq!(s.asks(), ["A waits for X"], "the second time it is the owner's");
+    assert!(s.facts.asks.list.last().unwrap().new.reason.contains("Start it anyway"));
     s.answer(Some(0), "");
     assert_eq!(s.start().item.as_deref(), Some("A"));
 }
