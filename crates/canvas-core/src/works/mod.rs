@@ -433,6 +433,7 @@ pub fn run(app: &mut App, action: Action) {
     let factory = data::current(app).map(|f| f.id.clone()).unwrap_or_default();
     match action {
         Action::Reading(item) => {
+            app.works.tell.active = false;
             if let Some(id) = item.strip_prefix("report:") {
                 rows::dashboard::load_reading_report(app, id);
             }
@@ -538,6 +539,7 @@ pub fn run(app: &mut App, action: Action) {
             if open { app.set_focus(Focus::Canvas); }
         }
         Action::NextNeed => needs::next(app),
+        Action::TellStart(_) | Action::TellKind(_) if !app.works.reading.is_empty() => run(app, Action::LeadPanel(true)),
         Action::TellStart(kind) => {
             if data::current(app).is_none() {
                 return app.notify("Choose a factory first.", false);

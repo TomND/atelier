@@ -12,11 +12,27 @@ function factoryReading(root, css) {
     const state = view.state = old && old.key === d.key && old.factory === d.factory ? old : {key:d.key, factory:d.factory, source:0};
     const origins = ['All','Asked by you','Found by the factory','Imported','Source unknown'];
     const esc = s => String(s ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
-    const clean = s => String(s ?? '').replace(/<!--[\s\S]*?(?:-->|$)/g,'').replace(/```(?:json|jsonl)\s[\s\S]*?(?:```|$)/gi,'')
-        .replace(/\{\s*"[^"\n]+"\s*:[\s\S]*?\}(?=\s*(?:$|\n))/g,'').replace(/<\/?[a-z][^>]*>/gi,'').split('\n').filter(line => {
-            if (!/^\s*[[{]/.test(line)) return true;
-            try { JSON.parse(line); return false; } catch { return true; }
-        }).join('\n').trim();
+    function clean(value) {
+        const s = String(value ?? '').replace(/<!--[\s\S]*?(?:-->|$)/g,'').replace(/```(?:json|jsonl)\s[\s\S]*?(?:```|$)/gi,'').replace(/<\/?[a-z][^>]*>/gi,'');
+        // Skip complete machine records, including nested objects with quoted
+        // braces, without swallowing the sentences either side of a record.
+        let out='', depth=0, quoted=false, start=0;
+        for (let i=0;i<s.length;i++) {
+            const c=s[i];
+            if (!depth) {
+                if ((c==='{' || c==='[') && /^[{[]\s*(?:"|\{|\[|\d|true|false|null|\}|\])/.test(s.slice(i))) {
+                    start=i; depth=1;
+                } else out+=c;
+            } else if (quoted && c==='\\') i++;
+            else if (c==='"') quoted=!quoted;
+            else if (!quoted && (c==='[' || c==='{')) depth++;
+            else if (!quoted && (c===']' || c==='}') && !--depth) {
+                const part=s.slice(start,i+1);
+                try { JSON.parse(part); } catch { out+=part; }
+            }
+        }
+        return out.trim();
+    }
     const text = s => esc(clean(s));
     const markdown = s => text(s).replace(/^#{1,6} (.+)$/gm,'<b>$1</b>').replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>').replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\n/g,'<br>');
     const time = at => at && Number.isFinite(new Date(at).valueOf()) ? new Date(at).toISOString().slice(11,16) : 'Time unknown';
@@ -37,6 +53,7 @@ function factoryReading(root, css) {
         const progress = d.total ? `<b>${d.done} of ${d.total} steps done</b>` : '';
         const segments = d.total ? `<div class="segments" aria-hidden="true">${Array.from({length:d.total},(_,i)=>`<i class="${i<d.done?'done':i===d.done && run?'current':''}"></i>`).join('')}</div>` : '';
         const trail = `<ol class="trail">${d.history.slice(-5).map(h=>`<li><time>${time(h.at)}</time>${text(h.text)}<small>${text(h.by)}</small></li>`).join('')}</ol>`;
+        const earlier = d.history.length>5?`<details><summary>Earlier history · ${d.history.length-5}</summary>${d.history.slice(0,-5).map(h=>`<p>${date(h.at)} · ${time(h.at)} · ${text(h.by)}<br>${text(h.text)}</p>`).join('')}</details>`:'';
         const proof = d.proof.map(p=>{
             const label = `${icon('doc')} ${text(p.text)} <small>${text(p.kind)} ${p.checked?'✓ Checked':''}</small>`;
             return link(p.link,label,'file') || `<div class="file">${label}</div>`;
@@ -53,7 +70,7 @@ function factoryReading(root, css) {
         ${field('Next',markdown(d.next || 'No next step recorded'))}</dl>
         <details><summary>Original text · ${text(d.by || origins[d.source])}, ${time(d.at)}</summary><p>${markdown(d.original) || 'No original text available'}</p></details></article>
         <div class="stack">${(d.runs.length?d.runs:[{}]).map((r,i)=>`<section class="panel"><div class="row cap">${icon('pulse')}<h2>${text(r.by || 'History')}</h2><span class="end">${tag(r.error?'! Failed':r.status || (r.title?'▶ Working':'Idle'),r.error?'warn':'mint')}</span></div>
-        <div class="pad"><b>${text(r.title)}</b>${r.at?`<small>Started at ${time(r.at)} · ${text(r.stage)}</small>`:''}${text(r.error)}${i?'':trail}</div>${link(r.link,'Open run transcript →','bottom')}</section>`).join('')}
+        <div class="pad"><b>${text(r.title)}</b>${r.at?`<small>Started at ${time(r.at)} · ${text(r.stage)}</small>`:''}${text(r.error)}${i?'':trail}</div>${i?'':earlier}${link(r.link,'Open run transcript →','bottom')}</section>`).join('')}
         ${d.steps.length?`<section class="panel"><h2 class="cap">Steps</h2>${d.steps.map(s=>link(s.link,`${text(s.title)} · ${text(s.status)}`,'bottom')).join('')}</section>`:''}
         ${comments('Report comments')}</div></div>`;
     }
@@ -169,7 +186,9 @@ function factoryReading(root, css) {
     }
 
     function paint() {
-        const open = view.querySelector('details')?.open;
+        const open = old===state && view.querySelector('details')?.open;
+        const focus = view.querySelector('input:focus')?.getAttribute('aria-label');
+        const selectedRange = old===state && view.selectionKey;
         view.innerHTML = `<div class="row bar">${link(d.home,'← Back')}<b>${text(d.name)}</b>${link(d.activity,icon('pulse')+' Activity')}${link(d.lead,icon('chat')+' Talk to the lead','btn primary')}<span class="end">${d.emergency?'■ Emergency stop · ':''}${d.needs??0} decisions · ${d.failures??0} failures</span>${link(d.health,'Health and stop','warn')}</div><div class="shell">${sidebar()}<div class="reading-body">${d.kind==='Activity'?feed():d.kind==='Report'?report():detail()}</div></div>`;
         if (open && view.querySelector('details')) view.querySelector('details').open = true;
         if (d.warning) view.querySelector('.reading-body').insertAdjacentHTML('afterbegin',`<p class="warn">Read only · ${text(d.warning)}</p>`);
@@ -192,6 +211,11 @@ function factoryReading(root, css) {
             label.append(input,...button.childNodes); button.replaceWith(label);
         }
         view.selectionKey = '';
+        if (selectedRange && d.kind==='Report') {
+            const [a,b] = selectedRange.split(':').map(Number);
+            select(a,b-a); view.selectionKey = selectedRange;
+        }
+        if (focus) Array.from(view.querySelectorAll('input')).find(el=>el.getAttribute('aria-label')===focus)?.focus({preventScroll:true});
     }
     view.refreshWindow = () => {
         selection();
@@ -208,7 +232,7 @@ function factoryReading(root, css) {
                 if (Number(el.dataset.start)>start && el.tagName==='H2') break;
                 end = Number(el.dataset.start)+Array.from(el.textContent).length;
             }
-            select(start,end-start); return;
+            select(start,end-start); view.selectionKey=`${start}:${end}`; return;
         }
         if (b.thread != null) {
             state.thread = d.threads[b.thread].id; paint();

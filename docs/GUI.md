@@ -445,6 +445,8 @@ The report reader uses the existing backend and formatted text model. A
 selection link carries only numeric offsets. The host checks the frame and
 extracts the quote again from that edition before opening the lead draft.
 The original document still opens separately in the isolated viewer.
+While reading, the bottom input opens the lead. Tab cannot change that
+draft into a task. The side panel keeps the reading page beside the lead.
 
 **Factory dashboard.** The GUI lays a script-free document over the Factory
 rows, inside the native sidebar and above the composer. `H` toggles the text

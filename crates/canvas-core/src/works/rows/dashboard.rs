@@ -125,11 +125,10 @@ fn render(app: &App, token: Option<&str>) -> Frame {
     let class = if app.works.chat_side { "with-lead" } else if app.works.chat_open { "chat" } else if calm { "brief" } else if screen == Screen::Overview { "working" } else { "detail" };
     let frame = Frame { factory: page.map(|p| p.id.clone()).unwrap_or_default(), screen, body: format!("<main class='{class}' data-screen='{}' data-frame='{}'>", screen.key(), token.unwrap_or_default()), actions: Vec::new() };
     let mut w = Writer { app, page, token, frame };
-    if token.is_some() && let Some(page) = page && data::condition(app) == data::Condition::Shown {
-        if !app.works.reading.is_empty() && !app.works.chat_open {
-            w.reading(page, &app.works.reading);
-            return w.frame;
-        }
+    let reading = page.filter(|_|token.is_some() && !app.works.reading.is_empty() && (!app.works.chat_open || app.works.chat_side) && data::condition(app) == data::Condition::Shown);
+    if reading.is_some() {
+        w.frame.body.push_str("<div id='reading'></div>");
+    } else if token.is_some() && page.is_some() && data::condition(app) == data::Condition::Shown {
         let activity = w.link(&Action::Reading("activity".into()));
         let _ = write!(w.frame.body, "<a class='btn'{activity}>Activity →</a>");
     }
@@ -140,7 +139,7 @@ fn render(app: &App, token: Option<&str>) -> Frame {
         }
     }
     if token.is_none() { w.frame.body.push_str("<small>Preview: no live data</small>"); }
-    if let Some(page) = page && screen != Screen::Overview {
+    if let Some(page) = page && screen != Screen::Overview && reading.is_none() {
         let href = w.link(&overview::show(Screen::Overview, ""));
         let _ = write!(w.frame.body, "<nav><a{href}>← {}</a> / {}</nav>", escape(&clean(&page.name)), escape(&clean(&screen.name(page))));
     }
@@ -164,6 +163,10 @@ fn render(app: &App, token: Option<&str>) -> Frame {
             w.frame.body.push_str("</main>");
             return w.frame;
         }
+    }
+    if let Some(page) = reading {
+        w.reading(page, &app.works.reading);
+        return w.frame;
     }
     let rows = main_rows(app, if calm { 120 } else { 216 });
     let mut y = 0;

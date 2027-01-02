@@ -1,4 +1,5 @@
 main:has(#reading){padding:0;max-width:none}
+@media(min-width:841px){main.with-lead:has(#reading){padding-right:40%}.with-lead #reading .grid,.with-lead #reading .shell{grid-template-columns:1fr}.with-lead #reading aside{display:none}}
 #reading{--hi:#21262d;--mut:#9daab9;--text:#c9d1d9;--blue:#70b7ff;--mint:#51d5b3;--gold:#ffbf50;--sel:#162a41;font:15px/1.5 'Segoe UI',system-ui,sans-serif}
 #reading [hidden]{display:none!important}
 #reading :is(label,summary,select){cursor:pointer}

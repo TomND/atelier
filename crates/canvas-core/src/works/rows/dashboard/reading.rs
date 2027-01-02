@@ -137,7 +137,6 @@ impl Writer<'_> {
             }
             d["threads"] = Value::Array(threads);
         }
-        self.frame.body.push_str("<div id='reading'></div>");
         let start = self.frame.body.len();
         let _ = write!(self.frame.body, "<template id='reading-data'>{}</template>", escape(&d.to_string()));
         self.end_part(start);
@@ -325,6 +324,26 @@ mod tests {
         assert!(passage(&app,"18,5").is_none());
         app.works.reading = "report:another".into();
         assert!(passage(&app,"17,5").is_none());
+    }
+
+    #[test]
+    fn reading_input_cannot_switch_to_the_backlog_or_start_work() {
+        use crate::works::run;
+        use canvas_model::works::TellKind;
+        let mut page = crate::works::demo::paint_app();
+        page.chat.agent = "editor".into();
+        let (mut app, sent) = crate::works::tests::shown(vec![page]);
+        run(&mut app,Action::Reading("activity".into()));
+        run(&mut app,Action::TellStart(None));
+        run(&mut app,Action::TellKind(None));
+        assert!(app.works.chat_open && app.works.tell.active);
+        assert_eq!(app.works.tell.kind,TellKind::Chat);
+        assert!(sent.try_iter().all(|m| !matches!(m, crate::protocol::ClientMsg::Launch { .. } | crate::protocol::ClientMsg::Bus { .. })));
+        let frame = render(&app,Some("test"));
+        assert!(frame.body.contains("id='reading'") && frame.body.contains("aria-label='Factory lead'"));
+        crate::works::tell::text(&mut app,"Pause the checks until I return.");
+        crate::works::tell::turn(&mut app,1);
+        assert_eq!(app.works.tell.kind,TellKind::Chat);
     }
 
     #[test]

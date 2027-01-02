@@ -15,7 +15,7 @@ with sync_playwright() as driver:
     css = (src / 'factory_detail.css').read_text(encoding='utf8')
     data = dict(name='Guide', now=1800000000000, plan=[], asks=[], links={}, home=0, activity=1,
                 title='Fix the links', source=1, kind='Request', status='▶ Working', history=[], runs=[],
-                proof=[], original='Check **links** <!-- private -->\n{"secret":1}\n<script>bad</script>',
+                proof=[], original='Check **links** <!-- private -->\n{"secret":1}\n<script>bad</script>\nBefore [{"secret":{"x":"}"}}] After',
                 summary='Check the guide', done=2, total=4, threads=[], steps=[])
 
     def paint(**extra):
@@ -36,6 +36,7 @@ with sync_playwright() as driver:
     assert page.locator('.segments .done').count() == 2
     page.locator('summary').click()
     assert 'private' not in page.inner_text('body') and 'secret' not in page.inner_text('body')
+    assert 'Before After' in page.inner_text('body')
     assert not page.locator('script').count()
     events = [dict(at=data['now']-delta, title='Spell', loop='a', source=2, word=word, text='Check')
               for delta, word in [(90000,'Nothing'), (0,'Failed'), (1000,'Nothing'), (3000,'Unknown'), (86400000,'Nothing')]]
@@ -68,6 +69,8 @@ with sync_playwright() as driver:
         window.getSelection().setBaseAndExtent(t,0,t,3)}''')
     poll()
     page.wait_for_selector('a[href$="/7?range=8,3"]', timeout=2000)
+    paint(**report)
+    assert page.locator('#selection a').get_attribute('href').endswith('?range=8,3')
     page.locator('.section-pick').first.click()
     poll()
     assert '?range=0,' in page.locator('#selection a').get_attribute('href')

@@ -125,7 +125,7 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
     let ready = current.is_some();
     let can_chat = area.width >= 36 && current.is_some_and(|f| !f.chat.agent.is_empty());
     let sending = !data::busy(app, SUBJECT).is_empty();
-    let kind = format!("{} ▾", kind_name(app.works.tell.kind));
+    let kind = if app.works.reading.is_empty() { format!("{} ▾", kind_name(app.works.tell.kind)) } else { "Lead".into() };
     let send = if sending { "sending…" } else { "[Send]" };
     let mut x = area.right() as i32 - 1 - text_width(send) as i32;
     let end = x;
@@ -157,8 +157,8 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
     hit(area.x as i32 + 1, (width + 2) as usize, if ready { Action::TellStart(None) } else { Action::Say("Choose a factory first.".into()) });
     let tell = &app.works.tell;
     let active = tell.active && app.focus == Focus::Canvas && ready;
-    if tell.input.text.is_empty() && !active {
-        let hint = if !ready { "Choose a factory first" } else if area.width < super::overview::NORMAL { "Tell the factory…" } else { "Tell the factory: a task, a question or a rule" };
+    if !active && (tell.input.text.is_empty() || !app.works.reading.is_empty() && !app.works.chat_open) {
+        let hint = if !ready { "Choose a factory first" } else if !app.works.reading.is_empty() { "Talk to the lead…" } else if area.width < super::overview::NORMAL { "Tell the factory…" } else { "Tell the factory: a task, a question or a rule" };
         put(buf, from, y, &truncate(hint, width as usize), fg(MUTED), area);
         return None;
     }
@@ -193,6 +193,7 @@ pub fn key(app: &mut App, key: &KeyEvent) -> bool {
 }
 
 pub(crate) fn turn(app: &mut App, by: usize) {
+    if !app.works.reading.is_empty() { return; }
     if app.works.chat_open {
         app.works.tell.kind = if app.works.tell.kind == TellKind::Chat { TellKind::Task } else { TellKind::Chat };
         return;
@@ -227,6 +228,9 @@ fn limit(app: &mut App, before: TextInput) {
 
 /// Enter: sends the text once. It stays until the service took it.
 pub fn submit(app: &mut App) {
+    if !app.works.reading.is_empty() && (!app.works.chat_open || app.works.tell.kind != TellKind::Chat) {
+        return super::run(app, Action::LeadPanel(true));
+    }
     let text = app.works.tell.input.text.trim().to_owned();
     if text.is_empty() || !data::busy(app, SUBJECT).is_empty() {
         return;
@@ -245,7 +249,7 @@ pub fn submit(app: &mut App) {
         if !app.works.chat_open || page.chat.agent.is_empty() || data::off(app, page).is_some() || page.emergency {
             return app.notify("Factory chat is unavailable. Check Health.", true);
         }
-        if let Some(request) = text.strip_prefix("/request ") {
+        if let Some(request) = text.strip_prefix("/request ").filter(|_|app.works.reading.is_empty()) {
             kind = TellKind::Task;
             text = request.trim().to_owned();
         } else if page.chat.turns.last().is_some_and(|turn| turn.answer.is_empty()) {
