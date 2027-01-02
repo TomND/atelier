@@ -220,6 +220,7 @@ fn session(args: &[String]) -> Result<()> {
     let mut stdin = std::io::stdin().lock();
     let mut buf = [0u8; 4096];
     let mut line = String::new();
+    let mut pending = Vec::new();
     // When the last paste ended: an Enter right after it is taken as part of
     // the paste, as Copilot CLI and Claude Code do (it does not submit).
     let mut pasted_at: Option<std::time::Instant> = None;
@@ -228,10 +229,15 @@ fn session(args: &[String]) -> Result<()> {
         if n == 0 {
             break;
         }
-        let mut text = String::from_utf8_lossy(&buf[..n]).into_owned();
+        // ConPTY can split a bracketed paste at either delimiter, or inside a character.
+        pending.extend_from_slice(&buf[..n]);
+        let mut text = String::from_utf8_lossy(&pending).into_owned();
         if text.contains('\u{4}') || text.contains('\u{3}') {
             break;
         }
+        if text.matches("\x1b[200~").count() > text.matches("\x1b[201~").count()
+            || (1..6).any(|n| text.ends_with(&"\x1b[200~"[..n])) { continue; }
+        pending.clear();
         if pasted_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(300)) && text.starts_with('\r') {
             text.remove(0);
         }
@@ -265,9 +271,10 @@ fn session(args: &[String]) -> Result<()> {
             if let Some(end) = line.find('\r') {
                 let typed: String = line.drain(..=end).collect();
                 // The test agent follows the lead instructions through the same CLI as a real session.
-                if std::env::var_os("ATELIER_FAKE_LEAD").is_some() && std::env::var_os("ATELIER_SELFTEST").is_some()
-                    && typed.trim() == "Pause all simulator work until I say" {
+                if let Some(sandbox) = std::env::var_os("ATELIER_FAKE_LEAD") {
+                    anyhow::ensure!(typed.trim() == "Pause all simulator work until I say", "wrong simulator order");
                     let home = canvas_common::env::var_os("ATELIER_HOME").map(std::path::PathBuf::from).context("missing sandbox")?;
+                    anyhow::ensure!(home == std::path::Path::new(&sandbox), "wrong test home");
                     canvas_agents::works::cli::run(&home, &["claim", "rig"], &[], None, (None, None), false)?;
                 }
                 // `!nested NAME`: as an agent running `copilot -p …` in its terminal.
