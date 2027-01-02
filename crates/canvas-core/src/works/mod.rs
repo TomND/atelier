@@ -258,6 +258,7 @@ pub enum Action {
     Thread(String),
     NewThread(bool),
     LeadInput(String),
+    PointAt(String),
     /// Views a place that a line leads to.
     Link(PageTarget),
     /// The box of a run on the canvas, else what is known of it.
@@ -551,6 +552,10 @@ pub fn run(app: &mut App, action: Action) {
             lead::focus(app);
             app.works.button = None;
         }
+        Action::PointAt(prefix) => {
+            run(app, Action::AskLead);
+            run(app, Action::LeadInput(prefix));
+        }
         Action::LeadInput(prefix) => {
             tell::destination(app, TellKind::Chat);
             if app.works.tell.input.text.is_empty() {
@@ -580,17 +585,15 @@ pub fn run(app: &mut App, action: Action) {
             if open { app.set_focus(Focus::Canvas); }
         }
         Action::NextNeed => needs::next(app),
-        Action::TellStart(kind) => {
+        Action::TellStart(_) => {
             if data::current(app).is_none() {
                 return app.notify("Choose a factory first.", false);
             }
             app.set_focus(Focus::Canvas);
             app.works.tell.active = true;
-            if lead::id(app).is_some() { tell::destination(app, TellKind::Chat); }
-            else if let Some(kind) = kind { tell::destination(app, kind); }
+            tell::destination(app, TellKind::Chat);
         }
-        Action::TellKind(Some(kind)) => tell::destination(app, if lead::id(app).is_some() { TellKind::Chat } else { kind }),
-        Action::TellKind(None) => tell::turn(app, 1),
+        Action::TellKind(_) => tell::destination(app, TellKind::Chat),
         Action::TellSend => tell::submit(app),
         Action::Answer { need, rev, choice, sure } => needs::give(app, &need, rev, choice, sure),
         Action::AnswerLines { list, lines, choice, sure } => needs::give_lines(app, &list, lines, choice, sure),

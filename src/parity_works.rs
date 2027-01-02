@@ -390,8 +390,16 @@ fn html_tile(sb: &Sandbox, gui: &mut Gui) -> Result<String> {
     let links = gui.req(json!({"cmd":"webview", "eval":"String(['Ask about this','Threads','+ New thread'].every(t => [...document.querySelectorAll('main a')].some(a => a.innerText.includes(t))) && !document.querySelector('main.chat'))"}))?;
     anyhow::ensure!(links["result"] == "true", "Factory terminal entry points: {links}");
     let mut chat = page.clone();
+    chat["factories"][0]["source"] = json!("engine");
     chat["factories"][0]["chat"] = json!({"agent":"writer", "state":"▶ Answering", "turns":[{"id":"chat:1","text":"What is ready?"}],"partial":"The draft is ready\n\n|Item|State|\n|---|---|\n|Draft|Ready|"});
     until(gui, &chat, "Factory chat")?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let dom = gui.req(json!({"cmd":"webview", "eval":"String(['Working overview','Your asks','Priorities','Now','Outputs','Waiting for your review','Recent results','Talk to lead'].every(t=>document.querySelector('.factory-overview')?.textContent.includes(t)) && !document.scripts.length)"}))?;
+        if dom["result"] == "true" { break; }
+        anyhow::ensure!(Instant::now() < deadline, "the Overview has not mounted: {dom}");
+        web_state(gui, &chat, "the Overview", |s| s["visible"] == true)?;
+    }
     gui.chord('c', &[])?;
     until(gui, &chat, "The draft is ready")?;
     web_state(gui, &chat, "the chat pane", |s| s["visible"] == true && s["views"][0]["loading"] == false)?;

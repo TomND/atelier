@@ -91,6 +91,12 @@ data! {
         /// The person's requests (50).
         pub requests: Vec<RequestView>,
         pub requests_total: u32,
+        /// Chat requests whose account matches this factory's approved owner list.
+        pub verified_inputs: Vec<String>,
+        /// Why each ranked step is here, before applying a source filter.
+        pub plan_reasons: std::collections::BTreeMap<String, String>,
+        /// Open decisions before limiting the page, excluding result reviews.
+        pub decisions_total: Option<u32>,
         pub goals: Vec<GoalView>,
         pub goals_limit: u32,
         /// 12.

@@ -152,7 +152,9 @@ fn a_verdict_carries_what_the_person_saw() {
 
 #[test]
 fn what_got_no_answer_goes_out_again_with_the_same_id() {
-    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    let mut page = demo::paint_app();
+    page.chat.agent = "writer".into();
+    let (mut app, sent) = shown(vec![page]);
     app.set_focus(Focus::Canvas);
     let tell = |app: &mut App| {
         key(app, KeyCode::Enter);
@@ -172,7 +174,9 @@ fn what_got_no_answer_goes_out_again_with_the_same_id() {
 
 #[test]
 fn an_answer_that_comes_late_is_told() {
-    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    let mut page = demo::paint_app();
+    page.chat.agent = "writer".into();
+    let (mut app, sent) = shown(vec![page]);
     app.set_focus(Focus::Canvas);
     type_(&mut app, "/Make it blue");
     key(&mut app, KeyCode::Enter);

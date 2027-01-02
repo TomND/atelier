@@ -37,6 +37,7 @@ const BOOK_OLD: Duration = Duration::from_secs(10);
 const END_WAIT: Duration = Duration::from_secs(5);
 /// The start of the events that are requests to a factory.
 const REQUESTS: &str = "works.";
+mod ledger;
 
 enum Job {
     /// From a window.
@@ -163,7 +164,10 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
             let (via, by) = sender(&event.source, &name);
             let data = &event.data;
             let verb = if event.kind == ASK_REQUEST { data["op"].as_str().unwrap_or_default() } else { event.kind.trim_start_matches(REQUESTS) };
-            let reply = if event.kind == "works.request" && data["text"] == "@owner" {
+            let read = event.kind.starts_with(REQUESTS) && matches!(verb, "asks" | "outputs" | "overview" | "priorities" | "now");
+            let reply = if read {
+                ledger::read(shared, host, verb, data, &canvas, &group).unwrap_or_else(|message| Reply { ok:false, message, data:None })
+            } else if event.kind == "works.request" && data["text"] == "@owner" {
                 let views = factories(shared);
                 let turn = crate::works::chat::delegated(&views.list, &canvas, &event.source).and_then(|(reg, turn)| {
                     let message = views.list.iter().find(|v| v.reg.key == reg.key)?.facts.as_ref()?.asks.chat.last()?;
@@ -186,7 +190,7 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
             if reply.ok && event.kind == "works.connect" {
                 board(shared, &canvas, data["group"].as_str().unwrap_or_default());
             }
-            if by.is_agent() && !matches!(verb, "list" | "show" | "metrics" | "status") {
+            if !read && by.is_agent() && !matches!(verb, "list" | "show" | "metrics" | "status") {
                 let action = if verb == "answer" { format!("Answer {}", data["id"].as_str().unwrap_or_default()) }
                     else if verb == "decide" {
                         let mut op = data["decision"].clone();

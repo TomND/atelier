@@ -24,7 +24,7 @@ impl Document {
         let mount = if self.source.contains("ask-lead") {
             format!("({})(document.querySelector('body > main'), {});", include_str!("factory_lead.js"), json!(include_str!("factory_lead.css")))
         } else { String::new() };
-        format!("{mount}({})({data})", include_str!("dashboard.js"))
+        format!("{mount}({})({data}, {})", include_str!("dashboard.js"), include_str!("factory_overview.js"))
     }
 
     fn parts(&self) -> Vec<String> {
@@ -124,7 +124,7 @@ impl Surface {
             }
         }
         self.loaded.clone_from(&pane.id);
-        self.mount = (source.contains("<section data-window=") || source.contains("ask-lead")).then(Instant::now);
+        self.mount = (source.contains("<section data-window=") || source.contains("ask-lead") || source.contains("<template data-overview>")).then(Instant::now);
         self.shown = Some(next);
         None
     }

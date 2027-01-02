@@ -248,6 +248,10 @@ fixed-size chips) have these checks, on a separate canvas of the sandbox
 
 ## Last run
 
+Factory Overview: 66b also waits for the live Overview DOM before opening
+the lead. The HTML ledger, search and source switch are GUI-only. Both
+clients send composer text to the lead.
+
 Factory lead: native providers use the canvas terminal tile in both full and
 side layouts. Row 66b checks thread entry points and the legacy page; desktop
 rerun pending integration. Both clients share Ctrl+L, multiline editing, recall, the

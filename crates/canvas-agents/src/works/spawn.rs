@@ -520,6 +520,7 @@ fn report(dir: &Path, role: Role) -> io::Result<Option<Report>> {
 /// do not count.
 pub fn note_made(dir: Option<&Path>, words: &[&str]) {
     let reads = matches!(words, [] | ["events"] | ["effect", "list"] | ["service", "status"] | ["report" | "pr", "list"] | ["source"] | ["source", "list"] | ["ask", "list" | "show", ..] | ["note", "list" | "path"] | ["todo", "prime" | "boards" | "list" | "show" | "ready" | "export", ..] | ["factory", "check" | "preview" | "list" | "status" | "metrics" | "replay" | "helper" | "commands", ..]);
+    let reads = reads || matches!(words, ["factory", "overview" | "priorities" | "asks" | "now" | "outputs" | "transcript", ..]);
     if let Some(dir) = dir.filter(|dir| !reads && dir.join(RUN).is_file()) {
         let _ = canvas_sys::fs::create_private(&dir.join(MADE));
     }

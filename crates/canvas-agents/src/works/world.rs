@@ -707,8 +707,16 @@ impl World {
 
     /// A new request in the group's board; from a command or a session it is a
     /// proposal that a person accepts.
+    #[cfg(test)]
     pub fn tell(&self, text: &str, kind: TellKind, by: &Actor, via: Via, now_ms: u64) -> Result<String, String> {
+        self.tell_from(text, kind, by, via, now_ms, None)
+    }
+
+    pub fn tell_from(&self, text: &str, kind: TellKind, by: &Actor, via: Via, now_ms: u64, session: Option<(&str,&str)>) -> Result<String, String> {
         let text = text.trim();
+        let lead = if let Some((_,key)) = session.filter(|(_,key)|key.starts_with("lead:")) {
+            self.asks.get()?.chat.last().filter(|turn| key == format!("lead:{}:{}", self.reg.key, turn.id) && text == turn.text.strip_prefix("/act ").unwrap_or(&turn.text).trim()).cloned()
+        } else { None };
         let live = match kind {
             TellKind::Chat => return Err("Open the factory chat first.".into()),
             TellKind::Question => return self.question(text, by, via, now_ms),
@@ -729,6 +737,20 @@ impl World {
             if let Some(todo) = applied.created.as_ref().and_then(|id| book.todos.iter_mut().find(|todo| todo.id == *id)) {
                 // Only a person says that a person waits.
                 todo.live = live && is_person(by) && via == Via::Window;
+                if let Some(input) = &mut todo.instruction {
+                    input.words = text.into();
+                    input.channel = if via == Via::Window { "Factory page" } else { "Command" }.into();
+                    if let Some((id,_)) = session {
+                        input.link = id.into();
+                        input.channel = "Session".into();
+                    }
+                    if let Some(turn) = &lead {
+                        input.origin = canvas_model::works::origin::Source::Owner;
+                        input.at_ms = turn.at_ms;
+                        input.channel = "Lead chat".into();
+                        input.link.clone_from(&turn.id);
+                    }
+                }
             }
             made = applied.created;
             Ok(applied.events)

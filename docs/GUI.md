@@ -452,6 +452,13 @@ back to a snapshot. Only one patch can be outstanding. Long queue groups use
 a bounded scrolling window. Factory report reading uses the isolated report
 pane for Markdown and messages as well as HTML.
 
+On a connected Factory, Overview uses the shared `works::origin` ledger and
+a fixed host renderer (`factory_overview.js` and `.css`). A template holds
+escaped data and frame-local link indices. Filtering, paging and opening a
+detail are local. **Ask about this** puts a reference in the lead draft;
+only Enter or Send submits it. Run `python tools/test-factory-overview.py`
+with Playwright and Edge for the large-board DOM and narrow-window cases.
+
 **Reports, notes and the HTML view (`webview.rs`, `webpane.rs`; canvas-core `reports.rs`,
 `notebook/reader.rs`, `richtext.rs`; canvas-model `report_html.rs` and
 `report_html/notes.rs`, shared with the iPhone app).** The inbox and the viewer are core cell

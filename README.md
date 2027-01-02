@@ -1441,6 +1441,7 @@ interrupted paste. Use the provider's own commands for history and topics.
 Messages from accounts listed as owners on the selected factory board go to
 the default thread through session mail. They wait for an open, idle terminal.
 An account ID supplied by a local reader is not proof of permission to act.
+Even `/request` goes to the lead. Only real deliverables go into the queue.
 
 To adapt the working view, add `page` to `.canvas/factory.yaml`. Both clients
 and `atelier factory preview DIR --working --format html` use the same order.
@@ -1522,6 +1523,22 @@ explains the three examples; before you approve a file, `atelier factory check
 FOLDER` finds its mistakes and `atelier factory preview FOLDER` shows its page. Both
 only read.
 
+### Follow a Factory request
+
+In the GUI, **Overview** shows the newest three owner requests, **Priorities**,
+**Now**, and **Outputs**. Open **Your asks** to search the ledger. The source
+filter preserves plan numbers. **Ask about this** prepares a reference in the
+lead composer. Review it and add your instruction before sending. **C** opens
+the same conversation; **V** opens the stage view and **H** the text view.
+
+`atelier factory asks` lists your requests by original time, including finished
+ones. `asks ID` includes the recorded words, checkpoint, next step and proof.
+Use `factory priorities`, `factory now`, `factory outputs` or `factory overview`
+for the plan, runs, results or the complete ledger across sources. Each takes
+`--factory NAME` and `--format json`. The plan includes running work. Its length
+is not a count of steps that can start. A chat name alone does not prove who
+asked: the service checks the account against the approved owner list.
+
 ### Stop it
 
 | What you want | How |
@@ -1598,11 +1615,8 @@ stop` it does not.
   the question. Work of which only the worker says that a user sees nothing is one
   closed line, *Nothing visible, says the worker*, with its own *All of these N are
   good*. *Needs you* does not count it.
-- **Tell the factory** (`/`, the last line): *Do it now* goes before all other work;
-  Tab changes that to *Task*, which waits its turn, *Question* or *Rule*. One run
-  that can only read answers a question; the answer comes to its line and into the
-  Outbox. A rule is written, word for word and with the date, at the end of the
-  first file in `rules:`.
+- **Talk to the lead** (`/`, the last line, or `C`): Enter sends your text to
+  the factory lead. If the lead is unavailable the text stays in the draft.
 - **You work along** (live mode): *Do it now* starts it. For 45 minutes long work
   waits, and your steps get one place more. *Health › I am away: end this now* ends it
   before its time.

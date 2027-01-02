@@ -155,6 +155,8 @@ pub(super) fn request(words: &[&str], factory: Option<String>) -> Option<(String
     };
     if let Some(decision) = decision { return Some(("works.decide".into(), json!({"factory":of(factory),"decision":decision}))); }
     let mut data = match words {
+        ["asks" | "outputs" | "overview" | "priorities" | "now"] => json!({}),
+        ["asks", id] => json!({"id":id}),
         ["list" | "status" | "metrics" | "pause" | "resume" | "stop" | "end-emergency"] => json!({}),
         ["approve", fingerprint] => json!({ "fingerprint": fingerprint }),
         ["inspect", group] => json!({ "group": group }),
@@ -210,6 +212,7 @@ mod tests {
 
     #[test]
     fn a_command_becomes_a_request() {
+        assert_eq!(request(&["asks", "A-1"], Some("guide".into())), Some(("works.asks".into(), json!({"factory":"guide", "id":"A-1"}))));
         let (kind, data) = request(&["request", "Make", "it red"], Some("Paint app".into())).unwrap();
         assert_eq!((kind.as_str(), data["text"].as_str(), data["factory"].as_str()), ("works.request", Some("Make it red"), Some("Paint app")));
         assert_eq!((request(&["pause"], None).unwrap().0, request(&["list"], None).unwrap().0), ("works.pause".into(), "works.status".into()));

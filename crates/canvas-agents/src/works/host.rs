@@ -412,7 +412,8 @@ impl Host {
         }
         if let Op::Tell { kind, text, .. } = op {
             let from = if matches!(via, Via::Window | Via::Agent(_)) { todos::Via::Window } else { todos::Via::Command { as_me: false } };
-            return self.world(&key)?.tell(text, *kind, by, from, now_ms());
+            let session = match via { Via::Agent(id) => Some((id.as_str(),request)), _ => None };
+            return self.world(&key)?.tell_from(text, *kind, by, from, now_ms(), session);
         }
         // A group without a factory has questions and rounds too. One that is
         // connected and does not run has another owner of them.
@@ -642,7 +643,7 @@ impl Host {
     }
 
     /// The factory that a request names by key or name, or that of its group.
-    fn named(&self, data: &Value, canvas: &str, group: &str) -> Result<String, String> {
+    pub(crate) fn named(&self, data: &Value, canvas: &str, group: &str) -> Result<String, String> {
         let wanted = data["factory"].as_str().unwrap_or_default().trim();
         if self.factories.contains_key(wanted) {
             return Ok(wanted.to_owned());
@@ -1962,6 +1963,25 @@ mod tests {
         std::fs::create_dir_all(&live).unwrap();
         std::fs::write(live.join("r1.json"), "{").unwrap();
         assert!(host.others(now_ms()).unknown.is_some());
+    }
+
+    #[test]
+    fn a_delegated_request_keeps_the_original_words_and_recorder_once() {
+        let desks = desks("host-ledger");
+        let mut host = host(&desks);
+        let key = connect(&mut host, &desks, "g1");
+        host.tick();
+        let data = json!({"factory":key,"request":"request-1","text":"Update the guide.\nKeep the index."});
+        for _ in 0..2 {
+            let reply = host.request("request", &data, &Via::Agent("writer".into()), &Actor::agent("writer","Lead"), "c1", "g1");
+            assert!(reply.ok,"{reply:?}");
+        }
+        let book = desks.desks["g1"].book.lock().unwrap();
+        assert_eq!(book.todos.len(),1);
+        let input = book.todos[0].instruction.as_ref().unwrap();
+        assert_eq!(input.origin,canvas_model::works::origin::Source::Factory);
+        assert_eq!(input.words,"Update the guide.\nKeep the index.");
+        assert_eq!(input.link,"writer");
     }
 
     #[test]
