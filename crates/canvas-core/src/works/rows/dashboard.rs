@@ -296,6 +296,16 @@ impl Writer<'_> {
 
     fn end_part(&mut self, start: usize) {
         if self.token.is_some() && self.frame.body.len() > start {
+            // The overview replaces the ordinary header. Keep thread links beside
+            // its host, outside the content it redraws on filter and tab changes.
+            if self.frame.screen == Screen::Overview && self.page.is_some_and(|p| p.chat.terminal)
+                && self.frame.body[start..].contains("<template data-overview>")
+            {
+                let ask = self.link(&Action::AskLead);
+                let threads = self.link(&Action::Threads);
+                let new = self.link(&Action::NewThread(false));
+                self.frame.body.insert_str(start, &format!("<div class='row lead-entry overview-threads'><span class='actions'><a class='btn primary ask-lead'{ask}>Talk about this</a><a class='btn'{threads}>Threads</a><a class='btn'{new}>+ New thread</a></span></div>"));
+            }
             self.frame.body.insert_str(start, "<!--part--><div class='part'>");
             self.frame.body.push_str("</div>");
         }
@@ -492,6 +502,18 @@ fn chart(out: &mut String, values: &[f64], limit: Option<f64>) {
 mod tests {
     use super::*;
     use crate::works::{demo, tests::{screen, shown}};
+
+    #[test]
+    fn the_overview_keeps_thread_links_outside_the_redrawn_host() {
+        let mut page = demo::paint_app();
+        page.chat.terminal = true;
+        let (app, _) = shown(vec![page]);
+        let frame = Frame { factory: String::new(), screen: Screen::Overview, body: "<div class='factory-overview'></div><template data-overview></template>".into(), actions: Vec::new() };
+        let mut w = Writer { app: &app, page: data::current(&app), token: Some("test"), frame };
+        w.end_part(0);
+        assert!(w.frame.body.find("Talk about this").unwrap() < w.frame.body.find("factory-overview").unwrap());
+        assert_eq!(w.frame.actions, [Action::AskLead, Action::Threads, Action::NewThread(false)]);
+    }
 
     #[test]
     fn factory_reading_keeps_choices_and_stop_but_has_no_order_links() {

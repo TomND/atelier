@@ -93,6 +93,14 @@ html:has(.factory-ui) {scroll-padding-top:84px}
 }
 .factory-ui .factory-overview header {position:sticky;top:0;z-index:5}
 .factory-ui .factory-overview header .ask-lead {white-space:nowrap}
+.factory-ui .part .overview-threads {padding:8px 2.2%;margin:0;justify-content:flex-end;background:var(--surface)}
+.factory-ui .overview-threads ~ .factory-overview header {position:static}
+.factory-ui .overview-threads ~ .factory-overview header .ask-lead {display:none}
+@media(min-width:1150px) {
+    .factory-ui:not(.with-lead) .part .overview-threads {width:max-content;margin:0 0 -58px auto;height:58px;padding-left:8px}
+    .factory-ui:not(.with-lead) .overview-threads ~ .factory-overview header {position:sticky;padding-right:420px}
+    .factory-ui:not(.with-lead) .part .overview-threads {z-index:6}
+}
 .factory-ui.working .part > .grid .choice,.factory-ui.brief .part > .item .choice {width:auto;font-size:14px;padding:2px 8px}
 .factory-ui.working .part > .grid .item {padding:8px 2px}
 .factory-ui.working .part > .grid progress {height:5px;margin:0 0 8px}
