@@ -41,6 +41,7 @@ pub mod stop;
 pub mod store;
 mod tree;
 pub mod watch;
+pub(crate) mod views;
 pub mod world;
 mod written;
 pub(crate) mod wrote;

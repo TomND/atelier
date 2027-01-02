@@ -720,6 +720,15 @@ impl Host {
             };
         }
         let control = |act| Op::Control { factory: key.clone(), act };
+        if matches!(verb, "view-set" | "view-undo") {
+            if !matches!(via, Via::Agent(id) if !id.is_empty() && by.is_agent() && by.session.as_ref() == Some(id)) {
+                return no("Changing views needs a named factory agent.");
+            }
+            let Some((reg, One::Runs(open))) = self.factories.get(&key).filter(|(r,_)| r.canvas == canvas && r.group == group) else { return no("Select the factory of this group.") };
+            let Some(facts) = open.factory.facts() else { return no("Factory file unavailable.") };
+            let views = text("views");
+            return super::views::change(Path::new(&reg.folder), &dir(&self.home, &key), &facts.file.base.page, (verb == "view-set").then_some(views.as_str())).into();
+        }
         if verb == "feedback" {
             if !matches!(via, Via::Agent(id) if !id.is_empty() && by.is_agent() && by.session.as_ref() == Some(id)) {
                 return no("Feedback needs a named agent session.");

@@ -347,6 +347,8 @@ FACTORIES (a group's work done by agents, from its .canvas/factory.yaml)
   atelier factory feedback [JSON] read threads or add a comment, reply or resolution from a named session
   atelier factory claim ID [ID ...]   reserve resources until release and stop their users
   atelier factory close-alert RUN     close one ended-run notice after review
+  atelier factory view-set JSON       set the live view layout from a Factory thread
+  atelier factory view-undo           restore the last layout before a view-set
   atelier factory release ID     return a resource
   atelier factory first|last|unhold TODO · hold|aside TODO WHY · loop pause|resume|run ID
   atelier factory export FILE    gives the factory to another engine (this one starts nothing more)

@@ -1574,3 +1574,14 @@ connections and counts the processes.
   requests trust the roots the client names (a paired client can write
   wherever it can name a root on the service's machine, as it can through a
   terminal anyway).
+
+### Factory view overlay
+
+The service reads `.canvas/factory-views.json` at page refresh (normally two
+seconds). `works.view-set` and `works.view-undo` require a Factory agent of
+the addressed group. The service validates the 8 KiB overlay against the
+approved panel names and writes it atomically. One prior file is kept under
+the factory's data home. Undo refuses if the current text differs from the
+last edit. A manual file edit reloads too, but has no automatic undo history.
+Missing files inherit `page` from the factory file. Invalid overlays add a gap
+and leave the base layout in effect. No overlay grants execution rights.

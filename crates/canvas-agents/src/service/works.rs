@@ -491,6 +491,11 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event) {
     let snapshot = factories(shared);
     let delegated = crate::works::chat::delegated(&snapshot.list, &routing.canvas, &event.source);
     let lead = terminal_owner(shared, &snapshot, &routing.canvas, &event.source);
+    if matches!(event.kind.as_str(), "works.view-set" | "works.view-undo") && lead.is_none() && delegated.is_none() {
+        let refused = Answer { ok:false, message:"Change views from a Factory agent thread.".into(), state:"refused".into(), data:None };
+        write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &refused);
+        return;
+    }
     let decision = if event.kind == ASK_REQUEST { event.data["op"] == "answer" } else {
         use canvas_model::rights::{Right, command};
         matches!(command("works", event.kind.trim_start_matches(REQUESTS)), Right::Person | Right::ChatControl | Right::Export | Right::Proposal)

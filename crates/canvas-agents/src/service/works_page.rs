@@ -1178,6 +1178,12 @@ impl Files {
     /// The tiles and rules of a factory.
     fn fill(&mut self, page: &mut FactoryPage, input: &PageInput) {
         let folder = Path::new(&input.folder);
+        if page.source == PageSource::Engine {
+            match crate::works::views::load(folder, &input.layout) {
+                Ok(layout) => page.layout = layout,
+                Err(why) => page.gaps.push(format!("Using default views: {}", clean_line(&why, 160))),
+            }
+        }
         if page.layout.version == 1 {
             use canvas_model::works::layout::{accent, panel_body};
             let read = |name: &str| -> Result<String, String> {

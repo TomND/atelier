@@ -204,6 +204,8 @@ pub(super) fn request(words: &[&str], factory: Option<String>) -> Option<(String
     };
     if let Some(decision) = decision { return Some(("works.decide".into(), json!({"factory":of(factory),"decision":decision}))); }
     let mut data = match words {
+        ["view-set", text] => json!({"views":text}),
+        ["view-undo"] => json!({}),
         ["asks" | "outputs" | "overview" | "priorities" | "now"] => json!({}),
         ["asks", id] => json!({"id":id}),
         ["list" | "status" | "metrics" | "pause" | "resume" | "stop" | "end-emergency"] => json!({}),
