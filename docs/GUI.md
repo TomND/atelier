@@ -231,7 +231,9 @@ and size.
   shape and a status dot. The dot grid thins out when zoomed out. A box and
   its labels share a layer: a box that overlaps an earlier one goes one box
   level up (three levels), so its fill covers the labels underneath; selected
-  boxes are drawn above all of them.
+  boxes are drawn above all of them. Factory frames and group tiles advance
+  past blank indentation without shaping it and skip rows outside the view,
+  allowing one extra cell for glyphs that extend beyond their row.
 - *Terminals:* protocol-8 rows (grapheme clusters, engine widths, colours,
   bold, italic, dim, inverse, hidden, strikethrough, overline, underline
   styles single/double/curly/dotted/dashed with their colour), OSC 8 and

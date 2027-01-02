@@ -63,11 +63,23 @@ pub(crate) fn paint(p: &mut Painter, cx: &Ctx, card: &GroupCard, shown: f32) {
     for (i, row) in card.rows.iter().enumerate() {
         let y = r[1] + (1 + i) as f32 * cell_h;
         // (A tile two cells high has its one row on the bottom edge; a lower one has none.)
-        if y + cell_h > r[1] + r[3] + 0.5 || from + cell_w > right {
+        // Leave one cell for glyphs that reach beyond their row or column.
+        if y + cell_h > r[1] + r[3] + 0.5 || from + cell_w > right || y >= clip[3] + cell_h {
             break;
+        }
+        if y + 2.0 * cell_h <= clip[1] {
+            continue;
         }
         let mut x = from;
         for (text, style) in &row.parts {
+            if x >= clip[2] + cell_w {
+                break;
+            }
+            // Session rows indent to the width of the first row's heading.
+            if text.as_bytes().iter().all(|&b| b == b' ') {
+                x += text.len() as f32 * cell_w;
+                continue;
+            }
             let bold = style.add_modifier.contains(Modifier::BOLD);
             let color = theme::mix(fill, rgb(style.fg.unwrap_or(paint::TEXT)), shown);
             p.text(layer, Spec::mono(text, cx.grid.font_px).bold(bold), x, y, color, clip);
@@ -103,6 +115,26 @@ mod tests {
             assert_eq!(cache.buffer(text.key).unwrap().metrics().font_size * text.scale, grid.font_px, "one size at {scale}");
         }
         (cx.rect(card.rect), scene)
+    }
+
+    #[test]
+    fn factory_frame_skips_blank_runs_and_clipped_rows_but_keeps_the_indent() {
+        let mut frame = card(136.0, 200.0, &["one", "two", "three", "four", "five", "six"]);
+        frame.kind = CardKind::Frame;
+        for row in &mut frame.rows {
+            row.parts[0].0 = "          ".into();
+        }
+        let (r, full) = painted(&frame, 0.5);
+        let texts = &full.layers[scene::CANVAS].texts;
+        assert_eq!(texts.len(), 6, "only the names need glyphs");
+        let cell_w = r[2] / 68.0;
+        assert_eq!(texts[0].x, r[0] + (pad(68) + 10) as f32 * cell_w);
+        let cell_h = r[3] / 100.0;
+        frame.rect.y -= 10.0;
+        let (_, cropped) = painted(&frame, 0.5);
+        let visible = &cropped.layers[scene::CANVAS].texts;
+        assert_eq!(visible.len(), 4, "three visible rows and one for glyph overhang");
+        assert_eq!(visible.last().unwrap().y, texts[5].y - 5.0 * cell_h);
     }
 
     #[test]
