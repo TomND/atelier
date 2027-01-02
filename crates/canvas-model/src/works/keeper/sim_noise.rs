@@ -3138,9 +3138,13 @@ fn linked_imports_finish_from_the_forge_before_any_local_start() {
     let mut s = sim().no_planner().stage("build", 1).step("A");
     s.unit("AIM", Level::Goal);
     s.item("A").outside = true;
+    s.item("A").text = "Touch up the brush. <!-- old task: {} -->".into();
     s.item("A").pulls = vec!["octo/paint#5".into()];
-    s.item("A").links = vec!["https://github.com/octo/paint/pull/5".into()];
     s.state.items.entry("A".into()).or_default().hint.action = Some(StandingAction::Unknown);
+    s.wait(MIN);
+    assert!(s.active().is_empty() && s.asks().is_empty(), "the first forge read has not returned");
+    assert!(s.waits("A").contains("pull request"));
+    s.item("A").links = vec!["https://github.com/octo/paint/pull/5".into()];
     at_the_forge(&mut s, "A", PullIs::Merged("main".into()));
     s.wait(MIN);
     assert_eq!((s.has("A"), questions(&s), s.state.runs.len()), (false, 0, 0));

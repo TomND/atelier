@@ -680,6 +680,13 @@ pub fn waits(item: &WorkItem, rec: &ItemRec, file: &EngineFile, view: &QueueView
     if rec.look.is_some() {
         return Waits::Paused("its last run changed nothing: it looks at the pull request again first".into());
     }
+    // The service can only request the first forge reading after this item
+    // appears in saved state. Do not race it by starting the imported work.
+    if !item.pulls.is_empty() && item.text.contains("<!-- old task:") && item.forge == super::lanes::PullIs::Unknown
+        && rec.maker_run.is_none() && rec.ran.is_none()
+    {
+        return Waits::Paused("checking whether the imported pull request is already merged".into());
+    }
     if let Some((id, state)) = bad_need(item, rec, view) {
         return Waits::BadNeed { id, state };
     }
