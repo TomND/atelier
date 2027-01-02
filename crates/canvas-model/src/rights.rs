@@ -83,7 +83,7 @@ pub fn factory(op: &Op) -> Right {
             LoopAct::Run | LoopAct::Pause | LoopAct::Resume | LoopAct::Retire | LoopAct::Keep | LoopAct::Up | LoopAct::Down => Person,
         },
         Op::Control { act: ControlAct::Resume | ControlAct::Budget { .. } | ControlAct::Named { .. } | ControlAct::EndLive
-            | ControlAct::EndEmergency | ControlAct::Claim { .. } | ControlAct::Release { .. }, .. }
+            | ControlAct::EndEmergency | ControlAct::Claim { .. } | ControlAct::ClaimNow { .. } | ControlAct::Release { .. }, .. }
         | Op::Tell { kind: TellKind::Rule | TellKind::Question | TellKind::Chat, .. }
         | Op::Answer { .. } | Op::AnswerLines { .. } | Op::AskBack { .. } | Op::Reopen { .. } | Op::RoundStart { .. }
         | Op::RoundNote { .. } | Op::RoundEnd { .. } | Op::Undo { .. } | Op::LoopFeedback { .. } | Op::PinTile { .. }

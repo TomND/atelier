@@ -78,6 +78,8 @@ pub enum ControlAct {
     /// The person uses a shared resource until then; workers wait.
     Claim { resource: String, until_ms: u64 },
     Release { resource: String },
+    /// Reserve all named resources until release and interrupt their current users.
+    ClaimNow { resources: Vec<String> },
 }
 
 fn not_said(number: &u32) -> bool {

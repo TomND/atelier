@@ -143,7 +143,17 @@ fn of(factory: Option<String>) -> String {
 }
 
 /// The request to the service: its kind and its data.
-fn request(words: &[&str], factory: Option<String>) -> Option<(String, Value)> {
+pub(super) fn request(words: &[&str], factory: Option<String>) -> Option<(String, Value)> {
+    // Keep the service's normal named-session check and one request id for the whole decision.
+    let decision = match words {
+        ["claim", ids @ ..] if !ids.is_empty() => Some(json!({"op":"control","act":{"do":"claim_now","resources":ids}})),
+        ["release", id] => Some(json!({"op":"control","act":{"do":"release","resource":id}})),
+        [act @ ("first" | "last" | "unhold"), id] => Some(json!({"op":"queue","todo":id,"act":{"do":if *act == "unhold" { "release" } else { *act }}})),
+        ["aside", id, why @ ..] if !why.is_empty() => Some(json!({"op":"queue","todo":id,"act":{"do":"aside","why":why.join(" ")}})),
+        ["loop", act @ ("pause" | "resume" | "run"), id] => Some(json!({"op":"loop","act":act,"id":id})),
+        _ => None,
+    };
+    if let Some(decision) = decision { return Some(("works.decide".into(), json!({"factory":of(factory),"decision":decision}))); }
     let mut data = match words {
         ["list" | "status" | "metrics" | "pause" | "resume" | "stop" | "end-emergency"] => json!({}),
         ["approve", fingerprint] => json!({ "fingerprint": fingerprint }),

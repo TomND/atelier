@@ -1406,7 +1406,15 @@ type normally. Ctrl+] leaves terminal focus. Closing the panel hides the termina
 The lead can act for you through Atelier. The service refreshes
 `.canvas/lead/CONTEXT.md` with factory files, rules, work, recent results,
 health, brief and notes without typing into the terminal. The start prompt asks
-the lead to read it, maintain `MEMORY.md` and file ideas in your words.
+the lead to read it, maintain `MEMORY.md` and handle orders in the current turn.
+Questions and controls are not work items. Ask first for spending, external
+publication, deletion, changes to rights and changes to rules.
+`atelier factory status --format json` lists resources and active runs with their
+resource IDs. `atelier factory claim rig screen` holds both until release and
+stops their users in this factory. Check status for exit before reporting success.
+`atelier factory release rig` returns one resource. `first ID`, `last ID`,
+`hold ID WHY`, `unhold ID`, `aside ID WHY` and `loop pause|resume|run ID`
+use the same named-session decisions as `atelier factory decide`.
 `atelier factory transcript RUN` reads the latest 128 KiB of a worker log.
 Use `/request Check the draft`
 to queue work directly. On every screen, Ctrl+L focuses the lead. Shift+Enter

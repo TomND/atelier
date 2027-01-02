@@ -647,10 +647,17 @@ impl Outside for Desk {
 }
 
 fn lead_snapshot(page: &FactoryPage, now: u64) -> String {
-    let brief = calm::brief_markdown(page, now, 300);
-    serde_json::json!({"state":page.state,"summary":page.summary,"stages":page.stages,"runs":page.runs,
-        "brief":brief,"health":page.health,"failed":page.failed,"needs_total":page.needs_total,"queue_total":page.queue_total,
-        "waits":page.waits,"loops":page.loops,"needs":page.needs,"goals":page.goals,"requests":page.requests}).to_string()
+    let brief = calm::brief_markdown(page, now, 130);
+    let short = |s: &str| canvas_model::reports::clean_line(s, 140);
+    serde_json::json!({"state":page.state,"summary":short(&page.summary),"emergency":page.emergency,
+        "brief":brief,"health":page.health.links,"resources":page.resources,"needs_total":page.needs_total,"queue_total":page.queue_total,
+        "queue":page.queue.iter().take(20).collect::<Vec<_>>(),"runs_total":page.runs_total,
+        "runs":page.runs.iter().take(12).map(|r| (&r.id,&r.agent,&r.stage,&r.todo,short(&r.title))).collect::<Vec<_>>(),
+        "failed":page.failed.iter().take(5).map(|r| (&r.id,short(&r.error))).collect::<Vec<_>>(),
+        "loops":page.loops.iter().take(20).map(|l| (&l.id,&l.state,short(&l.last))).collect::<Vec<_>>(),
+        "needs":page.needs.iter().take(8).map(|n| (&n.id,n.rev,short(&n.title))).collect::<Vec<_>>(),
+        "goals":page.goals.iter().take(8).map(|g| (&g.id,short(&g.title))).collect::<Vec<_>>(),
+        "requests":page.requests.iter().take(10).map(|r| (&r.id,&r.state,short(&r.words))).collect::<Vec<_>>()}).to_string()
 }
 
 impl Desk {
