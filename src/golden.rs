@@ -824,6 +824,29 @@ fn demo_shots(shots: &mut Shots) -> Result<()> {
         ui.request(json!({"cmd":"dpi"}))?;
         wait_tree(&ui, "original grid", 10, |tree| tree["cell"][0] == original["cell_w"] && tree["cell"][1] == original["cell_h"])?;
     }
+    // Review picture only. Windows paints the web child outside the GPU frame.
+    if cfg!(windows) {
+        ui.request(json!({"cmd":"factory_split"}))?;
+        wait_tree(&ui, "Factory and its live canvas together", 10, |t| t["canvas"]["live_runs"].as_array().is_some_and(|r| !r.is_empty()) && t["html"]["rect"].is_array())?;
+        settle(&ui)?;
+        dashboard_capture(&ui, &shots.captures, "working")?;
+        let web = Image::read(&shots.captures.join("factory-working-html.look.png"))?;
+        let state = ui.request(json!({"cmd":"webview"}))?;
+        let x = state["bounds"][0].as_f64().context("page left")?.round() as u32;
+        let y = state["bounds"][1].as_f64().context("page top")?.round() as u32;
+        let path = shots.captures.join("factory-split.png");
+        ui.request(json!({"cmd":"png", "path":path}))?;
+        let mut both = Image::read(&path)?;
+        let bytes = web.width.min(both.width.saturating_sub(x)) as usize * 4;
+        anyhow::ensure!(bytes > 0 && y < both.height, "Factory page outside capture");
+        for row in 0..web.height.min(both.height - y) {
+            let from = (row * web.width) as usize * 4;
+            let to = ((row + y) * both.width + x) as usize * 4;
+            both.rgba[to..to + bytes].copy_from_slice(&web.rgba[from..from + bytes]);
+        }
+        both.write(&shots.goldens.join("factory-beside-canvas.look.png"))?;
+        ui.request(json!({"cmd":"factory_split", "close":true}))?;
+    }
     let root = sb.instance.home.join("notebook");
     std::fs::create_dir_all(&root)?;
     std::fs::write(root.join("Golden note.md"), "# Golden note\n\n- [[Plan]] for **today**, see WI-003\n- [ ] a task\n\n> A quote.\n")?;
