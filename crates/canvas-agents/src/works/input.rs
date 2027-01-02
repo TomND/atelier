@@ -1309,6 +1309,11 @@ mod tests {
         let views = [view];
         assert!(super::super::chat::delegated(&views, "c1", &source).is_some());
         assert!(super::super::chat::delegated(&views, "other", &source).is_none());
+        let mut views = views;
+        std::sync::Arc::make_mut(views[0].facts.as_mut().unwrap()).asks.chat[0].text = "Please pause".into();
+        assert!(super::super::chat::delegated(&views, "c1", &source).is_some());
+        std::sync::Arc::make_mut(views[0].facts.as_mut().unwrap()).asks.chat[0].text = "/read What changed?".into();
+        assert!(super::super::chat::delegated(&views, "c1", &source).is_none());
     }
 
     #[test]

@@ -127,7 +127,8 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     let result = match serde_json::from_value::<Op>(value["op"].clone()).map(way) {
         Ok(Way::Factory(op)) => {
             // It answers, and wakes the page, when it is done.
-            works::person_op(shared, client, request, op);
+            let looking_at = value["lead_context"].as_str().unwrap_or_default().chars().take(4096).collect();
+            works::person_op(shared, client, request, op, looking_at);
             return true;
         }
         Ok(Way::Source { factory, need, rev, choice }) => {

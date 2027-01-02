@@ -71,10 +71,19 @@ impl Asks {
             return Err("Chat needs a message of up to 2000 characters from the owner's window.".into());
         }
         if let Some(turn) = self.chat.iter().find(|t| t.request == request) { return Ok(turn.id.clone()); }
+        if let Some(id) = text.strip_prefix("/stop ") {
+            let turn = self.chat.last_mut().filter(|t| t.id == id && t.answer.is_empty()).ok_or("That turn has already ended.")?;
+            turn.answer = "■ Stopped by owner".into();
+            return Ok(turn.id.clone());
+        }
         if self.chat.last().is_some_and(|t| t.answer.is_empty()) { return Err("The factory is still answering.".into()); }
         self.next_told += 1;
         let id = format!("chat:{}", self.next_told);
-        self.chat.push(crate::works::ChatTurn { id: id.clone(), request: request.into(), text: text.trim().into(), at_ms: now_ms, ..Default::default() });
+        let (topic, words) = if let Some(new) = text.strip_prefix("/topic ") {
+            let (title, words) = new.split_once(": ").unwrap_or((new, new));
+            (super::cut(title.trim(), 80), words)
+        } else { (self.chat.last().map(|t| t.topic.clone()).unwrap_or_default(), text) };
+        self.chat.push(crate::works::ChatTurn { topic, id: id.clone(), request: request.into(), text: words.trim().into(), at_ms: now_ms, ..Default::default() });
         Ok(id)
     }
 
@@ -274,6 +283,20 @@ mod tests {
 
     fn told(s: &Sim) -> &Told {
         &s.facts.asks.told[0]
+    }
+
+    #[test]
+    fn stopping_a_lead_turn_never_stops_a_later_turn() {
+        let mut s = sim().stage("build", 1);
+        s.facts.file.base.chat = s.facts.file.planner_agent().unwrap().to_owned();
+        let id = s.facts.asks.chat_turn("one", "Review", &you(), 1).unwrap();
+        let run = s.start();
+        let stop = format!("/stop {id}");
+        s.facts.asks.chat_turn("stop", &stop, &you(), 2).unwrap();
+        assert!(s.tick().iter().any(|a| matches!(a, super::super::state::Action::Kill(r, _) if r == &run.id)));
+        s.facts.asks.chat_turn("two", "New idea", &you(), 3).unwrap();
+        assert!(s.facts.asks.chat_turn("late", &stop, &you(), 4).is_err());
+        assert!(s.facts.asks.chat[1].answer.is_empty());
     }
 
     #[test]

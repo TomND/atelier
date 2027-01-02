@@ -671,6 +671,7 @@ impl Agents {
         if launch.resume && launch.fork_from.is_none() && kind != AgentKind::Copilot && !provider.has_history(&session) {
             launch.resume = false;
         }
+        if launch.headless_prompt.is_none() { works::prepare_lead(self, id, cwd, &mut launch)?; }
         let mut integration = self.integration(id);
         // Sessions and passive runs know their agent (`ATELIER_AGENT`).
         integration.env.extend(crate::agents::session_agent_env(kind));

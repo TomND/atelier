@@ -40,7 +40,7 @@ const REQUESTS: &str = "works.";
 
 enum Job {
     /// From a window.
-    Op { client: Arc<Client>, request: String, op: Box<Op>, canvas: String },
+    Op { client: Arc<Client>, request: String, op: Box<Op>, canvas: String, looking_at: String },
     /// From a command or a session, answered through a file.
     Request { event: Box<Event>, name: String, canvas: String, group: String },
     Event { canvas: String, group: String, kind: String },
@@ -142,13 +142,13 @@ fn publish(shared: &Shared, host: &Host) -> bool {
 
 fn handle(shared: &Shared, host: &mut Host, job: Job) {
     match job {
-        Job::Op { client, request, op, canvas } => {
+        Job::Op { client, request, op, canvas, looking_at } => {
             // Any program of this user can open this connection; an agent is no person.
             let who = super::who::of(shared, &client);
             let (via, by) = who.sender();
             let reply = match &*op {
                 Op::Example { group, id } => crate::works::host::allowed(&op, &via).and_then(|()| example(shared, &canvas, group, id)).into(),
-                op => host.op(&request, op, &via, &by, &canvas),
+                op => host.op_with_context(&request, op, &via, &by, &canvas, &looking_at),
             };
             if let (Op::Connect { group, .. }, true) = (&*op, reply.ok) {
                 board(shared, &canvas, group);
@@ -162,7 +162,18 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
             let (via, by) = sender(&event.source, &name);
             let data = &event.data;
             let verb = if event.kind == ASK_REQUEST { data["op"].as_str().unwrap_or_default() } else { event.kind.trim_start_matches(REQUESTS) };
-            let reply = if event.kind == ASK_REQUEST && verb == "answer" && data["id"].as_str().is_some_and(|id| id.starts_with("source:")) {
+            let reply = if event.kind == "works.request" && data["text"] == "@owner" {
+                let views = factories(shared);
+                let turn = crate::works::chat::delegated(&views.list, &canvas, &event.source).and_then(|(reg, turn)| {
+                    let message = views.list.iter().find(|v| v.reg.key == reg.key)?.facts.as_ref()?.asks.chat.last()?;
+                    Some((&reg.key, turn, &message.text))
+                });
+                if let Some((key, turn, text)) = turn {
+                    let mut request = data.clone();
+                    request["request"] = lead_request(&mut request, key, turn, text).into();
+                    host.request(verb, &request, &via, &by, &canvas, &group)
+                } else { Reply { ok: false, message: "Only an active factory lead can file the owner's words.".into(), data: None } }
+            } else if event.kind == ASK_REQUEST && verb == "answer" && data["id"].as_str().is_some_and(|id| id.starts_with("source:")) {
                 let answer = || {
                     if !by.is_agent() || !data["note"].as_str().unwrap_or_default().is_empty() { return Err("a source answer needs a session and takes no note".to_owned()); }
                     let rev = data["rev"].as_u64().ok_or("missing revision")?;
@@ -175,7 +186,10 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
                 board(shared, &canvas, data["group"].as_str().unwrap_or_default());
             }
             if by.is_agent() && !matches!(verb, "list" | "show" | "metrics" | "status") {
-                chat_receipt(shared, &canvas, &event.source, &format!("{} {verb}", event.kind), reply.ok);
+                let action = if verb == "answer" { format!("Answer {}", data["id"].as_str().unwrap_or_default()) }
+                    else if verb == "request" && reply.ok { reply.message.clone() }
+                    else { format!("Factory {verb}") };
+                chat_receipt(shared, &canvas, &event.source, &action, reply.ok);
                 log_action(shared, &format!("{} {verb}: {} ({})", event.kind, if reply.ok { by.for_owner().label() } else { format!("refused for {}", by.label()) }, event.source));
                 works_page::wake(shared);
             }
@@ -190,12 +204,14 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
 }
 
 pub(super) fn chat_receipt(shared: &Shared, canvas: &str, source: &str, action: &str, ok: bool) {
-    if !source.starts_with("chat-") { return; }
+    if source.is_empty() { return; }
     let views = factories(shared);
-    if let Some((reg, turn)) = crate::works::chat::delegated(&views.list, canvas, source) {
-        let result = if ok { "done by the factory chat for the owner" } else { "refused for the factory chat" };
+    let terminal = terminal_owner(shared, &views, canvas, source);
+    if let Some((reg, turn)) = terminal.map(|reg| (reg, "")).or_else(|| crate::works::chat::delegated(&views.list, canvas, source)) {
+        let result = if ok { "done by the factory lead for the owner" } else { "refused for the factory lead" };
         let text = format!("{}: {result}", canvas_model::reports::clean_line(action, 120));
         log_action(shared, &format!("{source}: {text}"));
+        if turn.is_empty() { return; }
         let _ = shared.works.jobs.send(Job::Receipt { factory: reg.key.clone(), turn: turn.to_owned(), text });
     }
 }
@@ -280,6 +296,44 @@ pub(super) fn factories(shared: &Shared) -> Arc<Factories> {
     lock(&shared.works.now).clone()
 }
 
+pub(super) fn terminal_owner<'a>(shared: &Shared, views: &'a Factories, canvas: &str, id: &str) -> Option<&'a Registration> {
+    if id.is_empty() || !super::prs::running(shared, id) { return None; }
+    views.list.iter().find(|v| v.reg.canvas == canvas && crate::works::chat::terminal(v).is_some_and(|lead| lead.session == id)).map(|v| &v.reg)
+}
+
+fn refresh_lead(shared: &Shared, view: &crate::works::host::View) -> anyhow::Result<()> {
+    let now = now_ms();
+    let snapshot = todos::read_book(shared, &view.reg.canvas).ok().and_then(|book| {
+        works_page::for_brief(shared, &view.reg.canvas, &view.reg.key, &book.shared(), now)
+    }).map(|p| lead_snapshot(&p, now)).unwrap_or_else(|| "The live board is unavailable. Check factory status.".into());
+    crate::works::chat::refresh(&shared.instance.home, view, &snapshot)
+}
+
+pub(super) fn prepare_lead(shared: &Shared, id: &str, cwd: &str, launch: &mut crate::protocol::AgentLaunch) -> anyhow::Result<()> {
+    for view in &factories(shared).list {
+        let Some(lead) = crate::works::chat::terminal(view).filter(|l| l.session == id) else { continue };
+        anyhow::ensure!(lead.program == launch.agent && canvas_model::doc::same_dir(cwd, &view.reg.folder), "Lead agent or folder changed. Refresh Factory and retry.");
+        anyhow::ensure!(!view.keeper.as_ref().is_some_and(|s| s.emergency), "Emergency stop is active.");
+        refresh_lead(shared, view)?;
+        launch.env.extend(canvas_common::env::both(canvas_model::works::ENV_WORKS, &view.reg.key));
+        let intro = crate::works::chat::INTRO;
+        if let Some(words) = launch.prompt.take() {
+            launch.prompt = Some(format!("{intro}\n\nOwner message: {words}"));
+        } else if !launch.resume { launch.prompt = Some(intro.into()); }
+        break;
+    }
+    Ok(())
+}
+
+pub(super) fn refresh_terminals(shared: &Shared) {
+    for view in &factories(shared).list {
+        if let Some(lead) = crate::works::chat::terminal(view) && super::prs::running(shared, &lead.session)
+            && let Err(e) = refresh_lead(shared, view) {
+            log(&shared.instance, &format!("Factory lead {} context refresh: {e:#}", view.reg.key));
+        }
+    }
+}
+
 /// Only the service has the complete roster. The broadcast page is intentionally short.
 pub(super) fn run_view(shared: &Shared, factory: &str, run: Option<&str>, offset: u32) -> canvas_model::rpc::Response {
     use canvas_model::rpc::Response;
@@ -313,10 +367,10 @@ pub(super) fn asked(shared: &Shared, routing: &Routing) -> BTreeSet<String> {
 
 /// A person's operation, from a window. That window gets the answer
 /// ([`Msg::Answer`]), one for each `request`.
-pub(super) fn person_op(shared: &Shared, client: &Arc<Client>, request: String, op: Op) {
+pub(super) fn person_op(shared: &Shared, client: &Arc<Client>, request: String, op: Op, looking_at: String) {
     // The canvas that this window shows, not the one opened last.
     let canvas = works_page::routing_of(shared, client.id).canvas;
-    if shared.works.jobs.send(Job::Op { client: client.clone(), request: request.clone(), op: Box::new(op), canvas }).is_err() {
+    if shared.works.jobs.send(Job::Op { client: client.clone(), request: request.clone(), op: Box::new(op), canvas, looking_at }).is_err() {
         answer(client, request, Reply { ok: false, message: "the service ends now: try again".into(), data: None });
     }
 }
@@ -325,17 +379,34 @@ pub(super) fn is_request(event: &Event) -> bool {
     event.kind == ASK_REQUEST || event.kind.strip_prefix(REQUESTS).is_some_and(|verb| canvas_model::rights::command("works", verb) != canvas_model::rights::Right::Refused)
 }
 
+#[test]
+fn a_lead_request_uses_the_saved_words_and_one_key_per_turn() {
+    let mut data = json!({"text":"@owner", "request":"cli-1"});
+    let first = lead_request(&mut data, "paint", "chat:1", "Keep the margins.\nUse blue.");
+    assert_eq!(data["text"], "Keep the margins.\nUse blue.");
+    assert_eq!(data["factory"], "paint");
+    assert_eq!(first, lead_request(&mut json!({"text":"@owner", "request":"cli-2"}), "paint", "chat:1", "Keep the margins.\nUse blue."));
+}
+
+/// The CLI reply still goes to its unique mailbox. Only the ledger key is stable.
+fn lead_request(data: &mut serde_json::Value, factory: &str, turn: &str, words: &str) -> String {
+    data["factory"] = factory.into();
+    data["text"] = words.strip_prefix("/act ").unwrap_or(words).into();
+    format!("lead:{factory}:{turn}")
+}
+
 /// A command's or a session's request, from the bus inbox.
 pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event) {
     let passive = routing.passive_by_session(&event.source);
     let snapshot = factories(shared);
     let delegated = crate::works::chat::delegated(&snapshot.list, &routing.canvas, &event.source);
+    let lead = terminal_owner(shared, &snapshot, &routing.canvas, &event.source);
     let decision = if event.kind == ASK_REQUEST { event.data["op"] == "answer" } else {
         use canvas_model::rights::{Right, command};
         matches!(command("works", event.kind.trim_start_matches(REQUESTS)), Right::Person | Right::ChatControl | Right::Export | Right::Proposal)
     };
     if decision && !event.source.is_empty() && passive.is_none() && !routing.names.contains_key(&event.source)
-        && delegated.is_none()
+        && delegated.is_none() && lead.is_none()
         && !snapshot.list.iter().any(|view| view.reg.canvas == routing.canvas && view.keeper.as_ref().is_some_and(|state| state.runs.get(&event.source).is_some_and(|run| run.active())))
     {
         let refused = Answer { ok: false, message: "the session is not on this canvas".into(), state: "refused".into(), data: None };
@@ -344,8 +415,8 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event) {
     }
     let mut name = passive.map(|p| p.name.clone()).or_else(|| routing.names.get(&event.source).cloned()).unwrap_or_default();
     let mut group = group_of(routing, event);
-    if let Some((reg, _)) = delegated {
-        name = "factory chat".into();
+    if let Some(reg) = lead.or_else(|| delegated.map(|(reg, _)| reg)) {
+        name = "the factory lead".into();
         group.clone_from(&reg.group);
     }
     let mut command = event.clone();
@@ -566,11 +637,20 @@ impl Outside for Desk {
         self.page(now).map(|page| calm::brief_markdown(&page, now, words))
     }
 
+    fn lead_terminal(&self, id: &str) -> bool { super::prs::running(&self.shared, id) }
+
     fn chat_context(&self) -> Option<String> {
-        let page = self.page(now_ms())?;
-        Some(serde_json::json!({"state":page.state,"summary":page.summary,"stages":page.stages,"runs":page.runs,
-            "waits":page.waits,"loops":page.loops,"needs":page.needs,"goals":page.goals,"requests":page.requests}).to_string())
+        let now = now_ms();
+        let page = self.page(now)?;
+        Some(lead_snapshot(&page, now))
     }
+}
+
+fn lead_snapshot(page: &FactoryPage, now: u64) -> String {
+    let brief = calm::brief_markdown(page, now, 300);
+    serde_json::json!({"state":page.state,"summary":page.summary,"stages":page.stages,"runs":page.runs,
+        "brief":brief,"health":page.health,"failed":page.failed,"needs_total":page.needs_total,"queue_total":page.queue_total,
+        "waits":page.waits,"loops":page.loops,"needs":page.needs,"goals":page.goals,"requests":page.requests}).to_string()
 }
 
 impl Desk {

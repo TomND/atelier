@@ -1021,6 +1021,10 @@ impl Host {
         anyhow::ensure!(!id.is_empty() && id.len() <= 100, "invalid terminal id");
         let _reservation = match self.reserve_launch(id) {
             Ok(reservation) => reservation,
+            Err(_) if matches!(&kind, LaunchKind::Agent(a) if a.prompt.is_some()) => {
+                log(&self.instance, &format!("terminal {id}: already running or starting; first prompt was not sent"));
+                bail!("terminal already running or starting; first prompt was not sent. Retry in the open terminal")
+            }
             Err(started) => return Ok(started),
         };
         let resolved = match kind {
@@ -3987,6 +3991,11 @@ mod tests {
         let cwd = std::env::temp_dir().to_string_lossy().into_owned();
         writer.send(&ClientMsg::Launch { id: "t1".into(), kind: waiting_program(), cwd, cols: 80, rows: 24 }).unwrap();
         expect(&rx, Duration::from_secs(5), "the answer to a launch of a running terminal", |m| lists_alive(m, "t1"));
+        let kind = LaunchKind::Agent(Box::new(canvas_common::protocol::AgentLaunch { prompt: Some("do this once".into()), ..Default::default() }));
+        writer.send(&ClientMsg::Launch { id: "t1".into(), kind, cwd: std::env::temp_dir().display().to_string(), cols: 80, rows: 24 }).unwrap();
+        expect(&rx, Duration::from_secs(5), "a first prompt cannot be silently discarded on reattach", |m| {
+            matches!(m, ServiceMsg::Error { id: Some(id), message } if id == "t1" && message.contains("prompt was not sent"))
+        });
         // A full refresh lists every terminal.
         writer.send(&ClientMsg::RefreshSessions).unwrap();
         expect(&rx, Duration::from_secs(5), "the terminal list a refresh sends", |m| lists_alive(m, "t1"));

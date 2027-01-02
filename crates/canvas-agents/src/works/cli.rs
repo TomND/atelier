@@ -21,6 +21,11 @@ pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String
             println!("{}", serde_json::to_string_pretty(&threads)?);
             Ok(())
         }
+        ["transcript", run] => {
+            let key = key(home, &of(factory))?;
+            println!("{}", transcript(home, &key, run)?);
+            Ok(())
+        }
         ["stop", rest @ ..] if flag("emergency") && rest.len() < 2 => {
             let named = match (rest.first(), &factory) {
                 (Some(a), Some(b)) if a != b => bail!("two factories are named, {a:?} and {b:?}: name one, or none to stop all"),
@@ -116,6 +121,19 @@ pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String
     }
 }
 
+fn transcript(home: &Path, factory: &str, id: &str) -> Result<String> {
+    anyhow::ensure!(!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')), "invalid run id");
+    let base = super::dir(home, factory).join("runs").canonicalize()?;
+    let run = base.join(id).canonicalize()?;
+    anyhow::ensure!(run.parent() == Some(base.as_path()), "not a run of this factory");
+    let spec = super::spawn::spec_of(&run)?;
+    anyhow::ensure!(spec.id == id && spec.chat.is_empty(), "read lead turns in the owner's Factory space");
+    let log = run.join(super::spawn::LOG).canonicalize()?;
+    anyhow::ensure!(log.parent() == Some(run.as_path()) && log.is_file(), "invalid transcript");
+    let output = super::chat::read(&log, 128 << 10, true);
+    Ok(secrets::redactor(home).map_err(anyhow::Error::msg)?.text(&output))
+}
+
 fn say(answer: Option<prs_cli::Answer>) -> Result<()> {
     match answer {
         Some(answer) if answer.ok => println!("{}", answer.message),
@@ -187,6 +205,20 @@ mod tests {
         assert_eq!(body["decision"]["rev"], 4);
         assert_eq!(body["decision"]["acted"], true);
         assert_eq!(body["factory"], "paint");
+    }
+
+    #[test]
+    fn a_transcript_never_follows_an_arbitrary_path_or_reads_a_lead_turn() {
+        let home = Temp::new("lead-transcript");
+        let runs = super::super::dir(&home, "digest").join("runs");
+        let run = runs.join("r1");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("out.log"), "private").unwrap();
+        std::fs::write(run.join("run.json"), r#"{"id":"r1","chat":"writer"}"#).unwrap();
+        assert!(transcript(&home, "digest", "../r1").is_err());
+        assert!(transcript(&home, "digest", "r1").is_err());
+        std::fs::write(run.join("run.json"), r#"{"id":"r1"}"#).unwrap();
+        assert_eq!(transcript(&home, "digest", "r1").unwrap(), "private");
     }
 
     #[test]

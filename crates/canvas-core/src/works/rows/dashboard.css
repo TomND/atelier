@@ -9,6 +9,9 @@ main{padding:16px 20px 36px;margin:auto}
 .brief{max-width:940px;font-size:16px}
 .chat{max-width:820px;font:16px/1.55 'Segoe UI',system-ui,sans-serif}.chat h2{border-top:1px solid var(--line);padding-top:12px;color:var(--blue)}
 .chat .row{padding-block:1px}.chat .top{background:var(--bg);position:sticky;top:0;padding-block:9px}
+.chat pre,.chat table{display:block;overflow:auto;background:var(--panel);padding:12px;border-radius:6px}.chat th,.chat td{text-align:left;padding:6px 12px;border-bottom:1px solid var(--line)}.chat code{font:13px/1.55 var(--mono)}.chat .receipt{color:var(--blue)}
+.with-lead{padding-right:40%}.with-lead aside.chat{position:fixed;right:0;top:0;width:38%;height:100vh;overflow:auto;padding:0 18px 30px;border-left:1px solid var(--line);background:var(--bg)}
+@media(max-width:840px){.with-lead{padding-right:16px}.with-lead aside.chat{position:relative;width:100%;height:auto;max-height:48vh;border-bottom:1px solid var(--line)}}
 .top,.row,.headline,.item,h2{display:flex;align-items:baseline;gap:4px 9px;flex-wrap:wrap;padding:3px 0;margin:0}
 .top{margin-bottom:8px;align-items:center}
 h1{font-size:22px;color:var(--white);font-weight:600;margin:0}

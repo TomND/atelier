@@ -943,11 +943,12 @@ pub(super) fn is_request(event: &Event) -> bool {
 /// A `atelier todo …` request from the bus inbox. Returns events to route.
 pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event, now: u64) -> Vec<Event> {
     let mut chat_routing;
-    let routing = if event.source.starts_with("chat-")
-        && let Some((reg, _)) = crate::works::chat::delegated(&super::works::factories(shared).list, &routing.canvas, &event.source)
+    let views = super::works::factories(shared);
+    let routing = if let Some(reg) = super::works::terminal_owner(shared, &views, &routing.canvas, &event.source)
+        .or_else(|| crate::works::chat::delegated(&views.list, &routing.canvas, &event.source).map(|(reg, _)| reg))
     {
         chat_routing = routing.clone();
-        chat_routing.names.insert(event.source.clone(), "factory chat".into());
+        chat_routing.names.insert(event.source.clone(), "the factory lead".into());
         chat_routing.members.insert(event.source.clone(), reg.group.clone());
         &chat_routing
     } else { routing };

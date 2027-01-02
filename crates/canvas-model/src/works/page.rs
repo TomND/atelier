@@ -316,13 +316,19 @@ data! {
     }
 
     pub struct OverviewChat {
+        pub terminal: bool,
+        pub model: String,
         pub agent: String,
+        pub program: String,
+        pub session: String,
         pub turns: Vec<ChatTurn>,
         pub state: String,
         pub partial: String,
     }
 
     pub struct ChatTurn {
+        pub looking_at: String,
+        pub topic: String,
         pub id: String,
         pub request: String,
         pub text: String,

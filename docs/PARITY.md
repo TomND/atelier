@@ -248,9 +248,14 @@ fixed-size chips) have these checks, on a separate canvas of the sandbox
 
 ## Last run
 
-Factory feedback: Windows 53240477398 passed the service and scripted lead
-tests. The shared composer, thread list, report selection and dashboard checks
-are pending Windows verification. Row 66b opens and cancels a feedback draft.
+Factory feedback: Windows 53250927900 passed the shared composer, thread list,
+report selection and dashboard checks. Row 66b opens and cancels a feedback draft.
+
+Factory lead: native providers use the canvas terminal tile in both full and
+side layouts. Row 66b covers the legacy page. Both clients share Ctrl+L, multiline editing, recall, the
+reply fold and the composer height. Windows Explorer paste uses CF_HDROP.
+The TUI shows text and shared controls. The GUI also renders
+links to work, runs and needs. Windows verification pending.
 
 The shared Factory working view and canvas use the same live state and
 transcript viewer. `working_view_uses_the_canvas_state_and_transcript_for_a_boxless_worker`

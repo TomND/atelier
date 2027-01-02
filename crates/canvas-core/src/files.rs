@@ -42,6 +42,7 @@ impl App {
             return;
         }
         let canvas = self.layout.canvas;
+        if inside(&canvas) && crate::works::lead_target(self).is_some() { return self.lead_upload(paths); }
         let remote = self.target.as_ref().is_some_and(|t| t.is_remote());
         if inside(&canvas) && !remote && self.modals.is_empty() && paths.len() == 1 && Path::new(&paths[0]).is_dir() {
             self.open_new_session(None, None);
@@ -52,6 +53,30 @@ impl App {
             return;
         }
         self.notify("Drop files on a terminal to paste their paths.", false);
+    }
+
+    /// Empty paths mean a pasted screenshot. Attach only to the originating factory.
+    pub(crate) fn lead_upload(&mut self, paths: Vec<String>) {
+        let Some(factory) = crate::works::lead_target(self) else { return };
+        crate::works::uploading(self, &factory, true);
+        let (bulk, max, platform) = (self.upload_target(), self.upload_fallback_max(), self.platform.clone());
+        self.notify("Attaching to the lead draft…", false);
+        self.in_background(move |backend| -> anyhow::Result<Vec<String>> {
+            if paths.is_empty() {
+                let png = platform.clipboard_image_png()?;
+                return over_upload_connection(backend, bulk, png.len() as u64, max, |backend| {
+                    upload_reader(backend, "screenshot.png", png.as_slice(), png.len() as u64).map(|path| vec![path])
+                });
+            }
+            let size = paths.iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum();
+            over_upload_connection(backend, bulk, size, max, |backend| paths.iter().map(|p| upload_file(backend, Path::new(p))).collect())
+        }, move |result| AppEvent::Run(Box::new(move |app| {
+            crate::works::uploading(app, &factory, false);
+            match result {
+                Ok(paths) => crate::works::attach_lead(app, &factory, &paths),
+                Err(e) => app.notify(format!("Attachment failed: {e:#}"), true),
+            }
+        })));
     }
 
     /// A picture for a note of a round: its path on the service's machine
@@ -168,14 +193,17 @@ pub fn over_upload_connection<T>(
 
 /// Uploads one local file in pieces; returns its path on the service's machine.
 pub fn upload_file(backend: &dyn Backend, path: &Path) -> anyhow::Result<String> {
-    use base64::Engine;
-    use std::io::Read;
     let meta = std::fs::metadata(path)?;
     anyhow::ensure!(meta.is_file(), "only files are uploaded");
     anyhow::ensure!(meta.len() <= MAX_UPLOAD, "larger than {} MB", MAX_UPLOAD >> 20);
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "upload".into());
+    upload_reader(backend, &name, std::fs::File::open(path)?, meta.len())
+}
+
+fn upload_reader(backend: &dyn Backend, name: &str, mut file: impl std::io::Read, len: u64) -> anyhow::Result<String> {
+    use base64::Engine;
+    anyhow::ensure!(len <= MAX_UPLOAD, "larger than {} MB", MAX_UPLOAD >> 20);
     let id = uuid::Uuid::new_v4().simple().to_string();
-    let mut file = std::fs::File::open(path)?;
     let mut offset = 0u64;
     let mut buffer = vec![0u8; PIECE];
     loop {
@@ -187,9 +215,9 @@ pub fn upload_file(backend: &dyn Backend, path: &Path) -> anyhow::Result<String>
             }
             filled += n;
         }
-        let last = offset + filled as u64 >= meta.len() || filled < PIECE;
+        let last = offset + filled as u64 >= len || filled < PIECE;
         let data = base64::engine::general_purpose::STANDARD.encode(&buffer[..filled]);
-        if let Some(remote) = backend.upload_piece(&name, &id, offset, data, last)? {
+        if let Some(remote) = backend.upload_piece(name, &id, offset, data, last)? {
             return Ok(remote);
         }
         anyhow::ensure!(!last, "the service did not answer the file's path");

@@ -353,6 +353,8 @@ fn env(r: &mut Reader, block: &mut Block) -> BTreeMap<String, String> {
 fn chat_uses_declaration_order_unless_named() {
     let yaml = "name: Digest\nagents:\n  writer: {program: claude}\n  editor: {program: copilot}\n";
     assert_eq!(parse(yaml).file.unwrap().base.chat, "writer");
+    assert!(!parse(yaml).file.unwrap().more.lead_brief);
+    assert!(parse(&format!("{yaml}brief: {{ lead: true }}\n")).file.unwrap().more.lead_brief);
     assert_eq!(parse(&format!("{yaml}chat: editor\n")).file.unwrap().base.chat, "editor");
     assert!(parse(&format!("{yaml}chat: unknown\n")).file.is_none());
 }
@@ -525,6 +527,7 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
     let node = top.take("brief");
     let brief_line = node.as_ref().map_or(1, |node| node.line);
     let mut brief = r.block(node, "`brief`");
+    more.lead_brief = r.flag(&mut brief, "lead");
     let d = BriefSpec::default();
     let at_minutes = r.text_at(&mut brief, "at").map_or(d.at_minutes, |(line, at)| {
         parse_hhmm(&at).unwrap_or_else(|| {

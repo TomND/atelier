@@ -351,6 +351,10 @@ impl Host {
 
     /// An operation, once for each request id.
     pub fn op(&mut self, request: &str, op: &Op, via: &Via, by: &Actor, canvas: &str) -> Reply {
+        self.op_with_context(request, op, via, by, canvas, "")
+    }
+
+    pub(crate) fn op_with_context(&mut self, request: &str, op: &Op, via: &Via, by: &Actor, canvas: &str, looking_at: &str) -> Reply {
         if request.is_empty() {
             return no("the request has no id");
         }
@@ -377,7 +381,7 @@ impl Host {
             }
             Err(why) => self.service.log(&format!("the answers to requests: {why}")),
         }
-        let reply = Reply::from(self.done(request, op, via, by, canvas));
+        let reply = Reply::from(self.done(request, op, via, by, canvas, looking_at));
         let kept = self.answers.change(None, |known| {
             known.push((request.to_owned(), reply.clone()));
             let over = known.len().saturating_sub(MAX_ANSWERS);
@@ -389,7 +393,7 @@ impl Host {
         reply
     }
 
-    fn done(&mut self, request: &str, op: &Op, via: &Via, by: &Actor, canvas: &str) -> Result<String, String> {
+    fn done(&mut self, request: &str, op: &Op, via: &Via, by: &Actor, canvas: &str, looking_at: &str) -> Result<String, String> {
         match op {
             Op::Connect { group, fingerprint } => return self.connect(canvas, group, fingerprint, by),
             Op::Disconnect { factory } => return self.disconnect(factory),
@@ -427,7 +431,7 @@ impl Host {
             if state.emergency || matches!(state.engine, Course::Stopped { .. } | Course::HandedOver { .. }) || open.factory.hands().stop() != Stop::No {
                 return Err("The factory is stopped.".into());
             }
-            open.factory.hands().chat(request, text, by)?;
+            open.factory.hands().chat(request, text, by, looking_at)?;
             self.tick_one(&key);
             return Ok(String::new());
         }

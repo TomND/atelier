@@ -153,6 +153,79 @@ impl Window {
 }
 
 #[test]
+fn factory_lead_terminal_runs_the_interactive_stand_in_with_live_context() {
+    use canvas_common::protocol::{AgentLaunch, Input, Key};
+    let sandbox = Sandbox::new();
+    let folder = sandbox.root.join("Paint app");
+    let program = sandbox.root.join("bin").join(format!("copilot{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(EXE, &program).unwrap();
+    let config = folder.join(".canvas/factory.yaml");
+    std::fs::write(&config, "name: Digest\nagents:\n  writer: {program: copilot}\nrules: [guide.md]\n").unwrap();
+    std::fs::write(folder.join("guide.md"), "Check the headings.").unwrap();
+    let home = sandbox.root.join("copilot");
+    let env = [("ATELIER_COPILOT", program.to_str().unwrap()), ("COPILOT_HOME", home.to_str().unwrap()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_FAKE_HISTORY", "1"), ("ATELIER_SELFTEST", "1")];
+    conn::spawn_service_exe(Path::new(EXE), &sandbox.instance, &env).unwrap();
+    let mut window = sandbox.window();
+    window.conn.tx.send(ClientMsg::Routing { json: routing(CANVAS, "g1", "Digest", &folder) }).unwrap();
+    let fingerprint = window.until("offer", |p| p.unconnected.first().map(|u| u.fingerprint.clone()));
+    window.does(json!({"op":"connect","group":"g1","fingerprint":fingerprint}));
+    let id = window.factory("terminal lead", |p| p.chat.terminal.then(|| p.chat.session.clone()));
+    let launch = AgentLaunch { agent: "copilot".into(), prompt: Some("Review the draft".into()), ..Default::default() };
+    window.conn.tx.send(ClientMsg::Launch { id: id.clone(), kind: LaunchKind::Agent(Box::new(launch)), cwd: folder.display().to_string(), cols: 100, rows: 30 }).unwrap();
+    let context = folder.join(".canvas/lead/CONTEXT.md");
+    let events = home.join("session-state").join(&id).join("events.jsonl");
+    let wait = |what: &str, check: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !check() {
+            assert!(Instant::now() < end, "{what}: {}", std::fs::read_to_string(sandbox.instance.log_path()).unwrap_or_default());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    wait("interactive fake session", &|| events.exists() && std::fs::read_to_string(&context).is_ok_and(|s| s.contains("Check the headings.")));
+    let initial = std::fs::read_to_string(&events).unwrap();
+    std::fs::write(folder.join("guide.md"), "Check the introduction.").unwrap();
+    wait("refresh without input", &|| std::fs::read_to_string(&context).is_ok_and(|s| s.contains("Check the introduction.")));
+    assert_eq!(std::fs::read_to_string(&events).unwrap(), initial);
+    let answer = canvas_agents::prs_cli::ask_from(&sandbox.instance.home, "works.request", &id,
+        json!({"factory":key(CANVAS,"g1"),"text":"Keep the heading short."})).unwrap().unwrap();
+    assert!(answer.ok, "{}", answer.message);
+    wait("terminal actions attributed", &|| std::fs::read_to_string(sandbox.instance.log_path()).is_ok_and(|s| s.contains("done by the factory lead for the owner")));
+    for input in [Input::Paste("Second message".into()), Input::Key { key: Key::Enter, mods: 0 }] {
+        window.conn.tx.send(ClientMsg::Input { id: id.clone(), input }).unwrap();
+        std::thread::sleep(Duration::from_millis(canvas_common::protocol::SUBMIT_AFTER_PASTE_MS));
+    }
+    wait("real terminal took Enter", &|| std::fs::read_to_string(&events).is_ok_and(|s| s.len() > initial.len()));
+    assert!(folder.join(".canvas/lead/MEMORY.md").is_file());
+    std::fs::write(folder.join(".canvas/lead/MEMORY.md"), "Keep this decision.").unwrap();
+    window.conn.tx.send(ClientMsg::Input { id: id.clone(), input: Input::Raw(vec![3]) }).unwrap();
+    wait("provider released its history", &|| !std::fs::read_dir(events.parent().unwrap()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("inuse.")));
+    // The provider drops its file before the host reaps its PTY. A Launch
+    // while the host still sees a live terminal only reattaches to that PTY.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(Instant::now() < deadline, "no terminal exit from the host");
+        match window.conn.rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(ServiceMsg::Terminals(list)) if list.iter().any(|t| t.id == id && !t.alive) => break,
+            Ok(ServiceMsg::Error { message, .. }) => panic!("{message}"),
+            _ => {}
+        }
+    }
+    window.conn.tx.send(ClientMsg::Shutdown).unwrap();
+    wait("service stopped", &|| !conn::service_answers(&sandbox.instance));
+    drop(window);
+    conn::spawn_service_exe(Path::new(EXE), &sandbox.instance, &env).unwrap();
+    let mut window = sandbox.window();
+    window.conn.tx.send(ClientMsg::Routing { json: routing(CANVAS, "g1", "Digest", &folder) }).unwrap();
+    window.factory("lead after restart", |p| (p.chat.terminal && p.chat.session == id).then_some(()));
+    let resume = AgentLaunch { agent: "copilot".into(), resume: true, ..Default::default() };
+    window.conn.tx.send(ClientMsg::Launch { id: id.clone(), kind: LaunchKind::Agent(Box::new(resume)), cwd: folder.display().to_string(), cols: 80, rows: 22 }).unwrap();
+    wait("same terminal history on resume", &|| std::fs::read_to_string(&events).is_ok_and(|s| s.matches("session.start").count() == 2));
+    assert!(std::fs::read_to_string(&context).unwrap().contains("Keep this decision."));
+    assert_eq!(std::fs::read_to_string(events).unwrap().matches("user.message").count(), 1);
+    assert!(std::fs::read_to_string(sandbox.instance.log_path()).unwrap().contains(&format!("terminal {id}: copilot resume")));
+}
+
+#[test]
 fn factory_chat_streams_and_resumes_without_creating_board_work() {
     let sandbox = Sandbox::new();
     let program = sandbox.root.join("bin").join(format!("claude{}", std::env::consts::EXE_SUFFIX));
@@ -161,6 +234,10 @@ fn factory_chat_streams_and_resumes_without_creating_board_work() {
     let agent = json!({"program":program,"args":["-p","overview"]});
     let yaml = format!("name: Weekly digest\nagents:\n  writer: {agent}\nchat: writer\nrules: [guide.md]\n");
     std::fs::write(folder.join("guide.md"), "Review before sharing.").unwrap();
+    std::fs::create_dir_all(folder.join(".canvas/lead")).unwrap();
+    let memory = folder.join(".canvas/lead/MEMORY.md");
+    std::fs::write(&memory, "Use the short edition.").unwrap();
+    std::fs::write(folder.join(".canvas/lead/layout.md"), "Two columns.").unwrap();
     std::fs::write(folder.join(".canvas/factory.yaml"), yaml).unwrap();
     let starts = sandbox.root.join("starts");
     let release = sandbox.root.join("finish-turn");
@@ -174,14 +251,18 @@ fn factory_chat_streams_and_resumes_without_creating_board_work() {
     let turn = |text: &str| json!({"op":"tell","factory":factory,"kind":"chat","text":text});
     window.factory("chat available", |p| (p.chat.agent == "writer").then_some(()));
     assert!(!starts.exists(), "reading starts nothing");
-    let send = json!({"action":"works","request":"one-turn","op":turn("What is ready?")});
+    let send = json!({"action":"works","request":"one-turn","op":turn("What is ready?"),"lead_context":"Queue · step PA-032"});
     window.send(send.clone());
     window.send(send);
     window.factory("live partial reply", |p| (p.chat.partial.contains("First paragraph") && p.chat.turns.len() == 1).then_some(()));
     let (ok, why) = window.op(turn("Overlap"));
     assert!(!ok && why.contains("still answering"), "{why}");
+    let config = folder.join(".canvas/factory.yaml");
+    let old = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{old}\n# new edition\n")).unwrap();
     std::fs::write(release, "finish").unwrap();
     window.factory("the first answer", |p| (p.chat.turns.first()?.answer == "Draft ready").then_some(()));
+    window.factory("file change recorded with the turn", |p| p.chat.turns.first()?.actions.iter().any(|a| a.contains("factory.yaml")).then_some(()));
     window.conn.tx.send(ClientMsg::Shutdown).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     while conn::service_answers(&sandbox.instance) {
@@ -192,6 +273,7 @@ fn factory_chat_streams_and_resumes_without_creating_board_work() {
     let mut window = sandbox.start(&worker);
     window.conn.tx.send(route()).unwrap();
     window.factory("history after restart", |p| (p.chat.turns.first()?.answer == "Draft ready").then_some(()));
+    std::fs::write(&memory, "Use the long edition.").unwrap();
     window.does(turn("Review that"));
     window.factory("second answer", |p| (p.chat.turns.get(1)?.answer == "Reviewed" && p.requests.is_empty() && p.queue.is_empty()).then_some(()));
     assert_eq!(std::fs::read_to_string(starts).unwrap().lines().count(), 2);
@@ -201,6 +283,11 @@ fn factory_chat_streams_and_resumes_without_creating_board_work() {
         let dir = run.path();
         let Ok(text) = std::fs::read_to_string(dir.join("prompt.md")) else { continue };
         assert!(text.contains("Review before sharing.") && text.contains("What is ready?"));
+        if !text.contains("Review that") { assert!(text.contains("The owner looks at: Queue · step PA-032")); }
+        for required in ["factory lead", "chat: writer", "Two columns.", "\"brief\"", "\"health\"", "\"results\""] {
+            assert!(text.contains(required), "missing {required} in {text}");
+        }
+        assert!(text.contains(if text.contains("Review that") { "Use the long edition." } else { "Use the short edition." }));
         if text.contains("Review that") { assert!(text.contains("Draft ready")); }
         let spec: Value = serde_json::from_slice(&std::fs::read(dir.join("run.json")).unwrap()).unwrap();
         sessions.push(spec["conversation"].as_str().unwrap().to_owned());

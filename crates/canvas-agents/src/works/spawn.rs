@@ -81,6 +81,10 @@ pub struct RunSpec {
     /// Output format for an overview chat turn; absent on ordinary workers.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub chat: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub lead_turn: String,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub lead_files: std::collections::BTreeMap<String, String>,
     pub priority: Priority,
     /// Its program is an absolute path too; `{run}` is the run folder.
     pub check: Option<Program>,

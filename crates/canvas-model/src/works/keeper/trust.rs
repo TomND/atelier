@@ -200,6 +200,7 @@ pub fn parts(file: &EngineFile, hashes: &BTreeMap<String, String>) -> Vec<TrustP
     let starts = file.more.starts;
     let whole = [("starts_per_hour", starts.per_hour.to_string()), ("starts_per_day", starts.per_day.to_string()), ("folders", list(&file.more.folders)), ("never_stop", list(&file.more.never_stop)), ("status", word(file.base.status.as_deref().unwrap_or_default())), ("send", list(&file.base.brief.send))];
     let mut whole = whole.map(|(key, value)| format!("{key} {value}")).to_vec();
+    if file.more.lead_brief { whole.push(format!("lead_brief {} once per daily brief", file.base.chat)); }
     if !file.more.env.is_empty() {
         whole.push(format!("env {}", map(&file.more.env)));
     }
@@ -525,6 +526,7 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
     file.base.controls = old.base.controls.clone();
     file.base.status = old.base.status.clone();
     file.base.brief.send = old.base.brief.send.clone();
+    file.more.lead_brief = old.more.lead_brief && live.more.lead_brief && old.base.chat == live.base.chat;
     let now = fingerprint(parts);
     let difference = (now != approval.fingerprint).then(|| (now, difference(&approval.parts, parts)));
     Effective { file, waits, difference }

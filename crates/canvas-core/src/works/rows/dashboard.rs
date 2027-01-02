@@ -12,7 +12,7 @@ use crate::app::{App, Focus};
 use crate::paint::{ACCENT, ATTENTION, GRAY, MUTED, NEGATIVE, POSITIVE, TEXT};
 use crate::spaces::Space;
 use crate::view::{HtmlOrigin, HtmlPane, HtmlSource};
-use crate::works::{Screen, data, health, loops, overview, page_rows, pages};
+use crate::works::{Screen, data, health, loops, main_rows, overview, pages, tell};
 
 const URL: &str = "https://factory.canvas.invalid/";
 
@@ -41,7 +41,7 @@ pub fn preview_html(app: &App) -> String {
 }
 
 fn available(app: &App) -> bool {
-    app.space == Space::Works && pages::web(app) && app.modals.is_empty() && !app.works.native
+    app.space == Space::Works && !crate::works::lead::full(app) && pages::web(app) && app.modals.is_empty() && !app.works.native
         && app.layout.canvas.height >= 8 && app.layout.canvas.width >= 32 && app.layout.html_pane.is_none()
 }
 
@@ -53,7 +53,7 @@ pub fn dashboard_pane(app: &mut App) -> Option<HtmlPane> {
         return None;
     }
     let mut rect = app.layout.canvas;
-    rect.height -= 2; // native composer
+    rect.height -= tell::height(app, rect);
     let mut token = app.works.dashboard.as_ref().map(|d| d.token.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let mut frame = render(app, Some(&token));
     if app.works.dashboard.as_ref().is_none_or(|d| d.frame != frame) {
@@ -111,7 +111,8 @@ fn render(app: &App, token: Option<&str>) -> Frame {
     let page = data::current(app).filter(|_| data::condition(app) != data::Condition::NoFactory);
     let screen = app.works.screen;
     let calm = screen == Screen::Overview && !app.works.working;
-    let class = if app.works.chat_open { "chat" } else if calm { "brief" } else if screen == Screen::Overview { "working" } else { "detail" };
+    let legacy = app.works.chat_open && crate::works::lead::id(app).is_none();
+    let class = if legacy && app.works.chat_side { "with-lead" } else if legacy { "chat" } else if calm { "brief" } else if screen == Screen::Overview { "working" } else { "detail" };
     let frame = Frame { factory: page.map(|p| p.id.clone()).unwrap_or_default(), screen, body: format!("<main class='{class}' data-screen='{}' data-frame='{}'>", screen.key(), token.unwrap_or_default()), actions: Vec::new() };
     let mut w = Writer { app, page, token, frame };
     if let Some(p) = page.filter(|p| p.layout.version == 1 && !p.layout.accent.is_empty()) {
@@ -126,7 +127,27 @@ fn render(app: &App, token: Option<&str>) -> Frame {
         let _ = write!(w.frame.body, "<nav><a{href}>← {}</a> / {}</nav>", escape(&clean(&page.name)), escape(&clean(&screen.name(page))));
     }
     // Width is a typesetting budget. CSS stacks the columns on small screens.
-    let rows = page_rows(app, if calm { 120 } else { 216 });
+    if legacy && let Some(page) = page {
+        let start = w.frame.body.len();
+        w.frame.body.push_str("<aside class='chat' aria-label='Factory lead'>");
+        let (head, _) = tell::conversation(app, page, 100);
+        for i in 0..head.len() { w.line(&head, i, 0..head.width); }
+        if page.chat.turns.is_empty() { w.frame.body.push_str("<p>Ask about a goal, a wait or the next decision. Sending starts a metered turn.</p>"); }
+        for (i, turn) in page.chat.turns.iter().rev().enumerate() {
+            if !tell::matches(turn, &app.works.chat_search) { continue; }
+            let _ = write!(w.frame.body, "<h2>You · {}</h2><p>{}</p><h3>Factory lead</h3>", escape(&turn.topic), escape(&turn.text));
+            for action in &turn.actions { let _ = write!(w.frame.body, "<p class='receipt'>{}</p>", escape(action)); }
+            let answer = if i == 0 && turn.answer.is_empty() { &page.chat.partial } else { &turn.answer };
+            w.markdown(answer);
+        }
+        w.frame.body.push_str("</aside>");
+        w.end_part(start);
+        if !app.works.chat_side {
+            w.frame.body.push_str("</main>");
+            return w.frame;
+        }
+    }
+    let rows = main_rows(app, if calm { 120 } else { 216 });
     let mut y = 0;
     while y < rows.len() {
         let part = w.frame.body.len();
@@ -200,6 +221,35 @@ fn render(app: &App, token: Option<&str>) -> Frame {
 }
 
 impl Writer<'_> {
+    /// Only app-created destinations can enter the dashboard bridge.
+    fn markdown(&mut self, text: &str) {
+        use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
+        let mut link = false;
+        let mut body = String::new();
+        let events = Parser::new_ext(text, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH).filter_map(|event| Some(match event {
+            Event::Html(s) | Event::InlineHtml(s) => Event::Text(s),
+            Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Image) => return None,
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                link = false;
+                let (kind, id) = dest_url.split_once(':')?;
+                if id.is_empty() || id.len() > 160 { return None; }
+                let action = match kind {
+                    "todo" => Action::GoTasks(id.into()),
+                    "run" => Action::ViewRun(id.into()),
+                    "need" if self.page?.need(id).is_some() => overview::show(Screen::Needs, id),
+                    _ => return None,
+                };
+                link = true;
+                Event::InlineHtml(format!("<a{}>", self.link(&action)).into())
+            }
+            Event::End(TagEnd::Link) if link => Event::InlineHtml("</a>".into()),
+            Event::End(TagEnd::Link) => return None,
+            other => other,
+        }));
+        html::push_html(&mut body, events);
+        self.frame.body.push_str(&body);
+    }
+
     fn end_part(&mut self, start: usize) {
         if self.token.is_some() && self.frame.body.len() > start {
             self.frame.body.insert_str(start, "<!--part--><div class='part'>");

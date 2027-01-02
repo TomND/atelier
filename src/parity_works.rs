@@ -391,13 +391,15 @@ fn html_tile(sb: &Sandbox, gui: &mut Gui) -> Result<String> {
     gui.wait("feedback composer", 10, |t| t.contains("Send feedback") && t.contains("Reaction"))?;
     gui.key("Esc", &[])?;
     anyhow::ensure!(launches(sb) == before, "opening feedback started a session");
-    chat["factories"][0]["chat"] = json!({"agent":"writer", "state":"▶ Answering", "turns":[{"id":"chat:1","text":"What is ready?"}],"partial":"The draft is ready"});
+    chat["factories"][0]["chat"] = json!({"agent":"writer", "state":"▶ Answering", "turns":[{"id":"chat:1","text":"What is ready?"}],"partial":"The draft is ready\n\n|Item|State|\n|---|---|\n|Draft|Ready|"});
     until(gui, &chat, "Factory chat")?;
     gui.chord('c', &[])?;
     until(gui, &chat, "The draft is ready")?;
     web_state(gui, &chat, "the chat pane", |s| s["visible"] == true && s["views"][0]["loading"] == false)?;
     let answer = gui.req(json!({"cmd":"webview", "eval":"String(document.querySelector('main.chat')?.innerText.includes('The draft is ready'))"}))?;
     anyhow::ensure!(answer["result"] == "true", "the live reply: {answer}");
+    let table = gui.req(json!({"cmd":"webview", "eval":"String(document.querySelector('main.chat table td')?.textContent === 'Draft' && document.body.innerText.includes('Stop') && !document.scripts.length)"}))?;
+    anyhow::ensure!(table["result"] == "true", "the lead table and Stop: {table}");
     gui.key("Esc", &[])?;
     gui.key("Esc", &[])?;
     match listener.accept() {
