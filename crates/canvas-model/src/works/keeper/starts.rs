@@ -870,10 +870,11 @@ impl Core<'_> {
         for item in facts.items.iter().filter(|item| item.level == Level::Step && !item.in_review && !works.contains(&item.id)) {
             let Some(rec) = self.s.items.get(&item.id).cloned() else { continue };
             // (After a run of its own it is that run's end.)
-            if rec.finished.is_some() || rec.ran.is_some() || rec.used.is_some() || self.yes_used(&item.id) || !is_act(&yes_for(&rec.hint, &item.text_hash)) {
+            let own_merge = !item.pulls.is_empty() && matches!(item.forge, PullIs::Merged(_)) && !item.links.is_empty();
+            if rec.finished.is_some() || rec.ran.is_some() || rec.used.is_some() || self.yes_used(&item.id) || !own_merge && !is_act(&yes_for(&rec.hint, &item.text_hash)) {
                 continue;
             }
-            let what = rec.thing.names();
+            let what = if own_merge { item.pulls.join(", ") } else { rec.thing.names() };
             let (told, title, reason, choices) = match &item.forge {
                 PullIs::Open => {
                     if !rec.hand_told.is_empty() && let Some(rec) = self.s.items.get_mut(&item.id) {
