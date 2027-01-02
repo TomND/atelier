@@ -157,6 +157,8 @@ impl Writer<'_> {
             if let Some(id) = crate::works::lead::panel(self.app).and_then(|id| self.app.doc.node(id)) {
                 d["currentThread"] = json!(id.name);
             }
+        }
+        if p.chat.terminal && !p.emergency && d["warning"].is_null() {
             // The new-thread destination must carry exactly the same context
             // as its open-thread counterpart, including a selected passage.
             for row in d["events"].as_array_mut().into_iter().flatten() { self.new_thread(row); }
@@ -256,7 +258,7 @@ impl Writer<'_> {
         let mut bytes = 0;
         Value::Array(rows.into_iter().take_while(|r| { bytes += escape(&r.to_string()).len()+24; bytes < 600_000 }).map(|mut r| {
             let field = |name:&str| r[name].as_str().unwrap_or_default();
-            let context = format!("About Factory activity at {} ({} {} {} {}), quoted data: {} — {}. My message: ",r["at"], field("word"),field("subject"),field("loop"),field("thread"), clean(field("title")),clean(field("text")));
+            let context = format!("Factory activity at {} ({} {} {} {}), quoted data: {} — {}",r["at"], field("word"),field("subject"),field("loop"),field("thread"), clean(field("title")),clean(field("text")));
             r["lead"] = json!(self.discuss(context));
             r
         }).collect())
@@ -370,6 +372,28 @@ mod tests {
         assert!(passage(&app,"18,5").is_none());
         app.works.reading = "report:another".into();
         assert!(passage(&app,"17,5").is_none());
+    }
+
+    #[test]
+    fn reading_activity_links_only_the_thread_of_this_factory() {
+        use canvas_model::works::ThreadAct;
+        let mut page = crate::works::demo::paint_app();
+        let id = uuid::Uuid::new_v4().to_string();
+        page.chat.agent = "editor".into();
+        page.chat.program = "claude".into();
+        page.chat.session.clone_from(&id);
+        page.chat.terminal = true;
+        page.chat.activity = vec![ThreadAct { session:id.clone(),at_ms:10,action:"Check the draft".into(),ok:true },
+            ThreadAct { session:"gone".into(),at_ms:11,action:"Reserve rig".into(),ok:false }];
+        let (mut app,sent) = crate::works::tests::shown(vec![page]);
+        app.works.reading = "activity".into();
+        let frame = render(&app,Some("test"));
+        assert!(frame.body.contains("Reserve rig") && frame.body.contains("Refused"));
+        assert!(frame.actions.contains(&Action::Thread(id.clone())));
+        assert!(!frame.actions.contains(&Action::Thread("gone".into())));
+        crate::works::run(&mut app,Action::Thread(id.clone()));
+        assert_eq!(crate::works::lead::panel(&app),Some(id.as_str()));
+        assert!(!sent.try_iter().any(|m|matches!(m,crate::protocol::ClientMsg::Launch { .. })));
     }
 
     #[test]

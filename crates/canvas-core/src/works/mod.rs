@@ -471,7 +471,10 @@ pub fn run(app: &mut App, action: Action) {
                 run(app,Action::LeadPanel(true));
                 return run(app,Action::LeadInput(context));
             }
-            if new { return threads::new_with_context(app,false,context); }
+            if new {
+                if let Some(why) = data::current(app).and_then(|page|data::off(app,page)) { return app.notify(why,true); }
+                return threads::new_with_context(app,false,context);
+            }
             run(app,Action::AskLead);
             let key = tell::topic(app);
             if app.works.delivery.contains_key(&key) || !app.works.tell.input.text.is_empty() {
