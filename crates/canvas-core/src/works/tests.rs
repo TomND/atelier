@@ -1045,6 +1045,7 @@ fn lead_terminal_m3_sections_and_draft_recovery() {
     }
     run(&mut app, Action::LeadPanel(true));
     let side = screen(&mut app, 190, 48);
+    assert!(side.contains("Private · Paint app"));
     for name in ["Factory lead", "Private", "Full screen", "Stop turn", "You look at:", "@ Reference", "Preview text", "Send ↵", "Shift+Enter"] { assert!(side.contains(name), "{name}: {side}"); }
     run(&mut app, Action::Chat(true));
     tell::text(&mut app, "Where did we stop?");

@@ -36,7 +36,7 @@ pub(super) fn band(facts: &Facts, kind: CardKind, cols: u16, budget: u16) -> Vec
     rows.extend(facts.head_row(&News::Fresh, cols));
     let total = facts.runs();
     let roster = Some(Action::FactoryRuns { factory: page.id.clone(), offset: 0 });
-    let roles = page.runs.iter().take(6).map(|r| clean(if r.agent.is_empty() { &r.stage } else { &r.agent })).collect::<Vec<_>>().join(" · ");
+    let roles = page.runs.iter().map(|r| clean(if r.agent.is_empty() { &r.stage } else { &r.agent })).filter(|s| !s.trim().is_empty()).take(6).collect::<Vec<_>>().join(" · ");
     let lead = facts.boxes.iter().find(|b| b.id == page.chat.session);
     let state = lead.map_or("Not open", |b| match b.status {
         Status::Running | Status::Idle | Status::JustFinished => "Ready",
@@ -44,8 +44,9 @@ pub(super) fn band(facts: &Facts, kind: CardKind, cols: u16, budget: u16) -> Vec
     });
     let age = if facts.sent_ms == 0 { "unknown".into() } else { format!("{} ago", format_age(facts.sent_ms, facts.now)) };
     if kind == CardKind::Tile {
-        rows.push(line(format!("Live · {total} →  Lead · {state}  Updated {age}"), ACCENT, roster));
-        rows.push(line(format!("{total} live workers · {roles}"), TEXT, facts.open(PageTarget::None)));
+        rows.push(line(format!("Live · {total} → Updated {age}"), ACCENT, roster));
+        let roles = if roles.is_empty() { String::new() } else { format!(" · {roles}") };
+        rows.push(line(format!("Lead · {state}{roles}"), TEXT, facts.open(PageTarget::None)));
         if let Some(wait) = page.waits.first() { rows.push(line(format!("Ⅱ Waiting · {} · {}", clean(&wait.title), clean(&wait.why)), ATTENTION, facts.open(PageTarget::Health))); }
         rows.push(line(format!("{} goals · {}", page.goals.len(), page.goals.iter().take(4).map(|g| clean(&g.title)).collect::<Vec<_>>().join(" · ")), TEXT, facts.open(PageTarget::None)));
     } else {
@@ -71,7 +72,8 @@ fn worker(run: &RunView, now: u64, width: usize, goal: Option<&str>) -> String {
     let mut lines = Vec::new();
     if let Some(name) = goal { lines.push(format!("Goal · {name}")); }
     lines.push(format!(">_ {}   {} {} · {age}", paint::truncate(&agent, width.saturating_sub(23).max(5)), state.glyph(), state.word()));
-    lines.push(format!("{} / {step}", clean(&run.stage)));
+    let stage = clean(&run.stage);
+    lines.push(if stage.trim().is_empty() { step } else { format!("{stage} / {step}") });
     lines.push(format!("{}  Open ↗", clean(&run.title)));
     if goal.is_none() {
         lines.push(if !run.error.is_empty() { format!("! {}", clean(&run.error)) } else if run.seen_ms > 0 && run.seen_ms <= now { format!("Last update {} ago", format_age(run.seen_ms, now)) } else { "Last update unknown".into() });

@@ -84,7 +84,9 @@ fn header(app: &App, width: u16) -> super::rows::Rows {
     head.title(&format!(">_ Factory lead · {status}"), buttons(app, id));
     let updated = data::current(app).map_or(0, |p| p.chat.context_ms);
     let age = if updated == 0 { "Context age unknown".into() } else { format!("Context updated {} ago", crate::paths::format_age(updated, data::now(app))) };
-    head.title(&format!("{} · Private · {age}", id.chars().take(8).collect::<String>()), vec![super::rows::Button::new("■ Stop turn", Action::LeadStop)]);
+    let name = app.doc.node(id).map(|n| n.name.strip_prefix("Factory lead · ").unwrap_or(&n.name)).filter(|s| !s.trim().is_empty());
+    let thread = name.map(|s| crate::paint::truncate(&super::rows::clean(s), 24)).unwrap_or_else(|| id.chars().take(8).collect());
+    head.title(&format!("Private · {thread} · {age}"), vec![super::rows::Button::new("■ Stop turn", Action::LeadStop)]);
     head
 }
 

@@ -43,7 +43,8 @@ pub(super) fn menu(app: &mut App) {
         let status = if app.owned_alive(&node.id) { "● Live" } else if app.launching.contains_key(&node.id) { "⋯ Starting" } else { "○ Saved" };
         let time = if last > 0 { format!("{} ago", format_age(last, data::now(app))) } else { "No activity".into() };
         let action = act.map(|a| format!(" · {} {}", if a.ok { "✓" } else { "!" }, a.action)).unwrap_or_default();
-        entries.push((last, item(format!("{status} · {}", node.name), format!("{time}{action}"), Action::Thread(node.id.clone()))));
+        let current = if lead::id(app) == Some(node.id.as_str()) { "▸ Current · " } else { "" };
+        entries.push((last, item(format!("{current}{status} · {}", node.name), format!("{time}{action}"), Action::Thread(node.id.clone()))));
     }
     entries.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
     items.extend(entries.into_iter().map(|(_, i)| i));
