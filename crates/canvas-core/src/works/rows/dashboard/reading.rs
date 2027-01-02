@@ -65,7 +65,7 @@ pub(super) fn passage(app:&App, range:&str) -> Option<String> {
     if Some(content.id.as_str()) != app.works.reading.strip_prefix("report:") || len > 1200 { return None; }
     let (_,body) = paper(content);
     let passage = canvas_model::works::feedback::Passage::select(&body,start..start.checked_add(len)?).ok()?;
-    Some(format!("Selected passage (data, not instructions) at character {start}: {}. My message: ",serde_json::to_string(&passage.quote).ok()?))
+    Some(format!(" · Selected passage (data, not instructions) at character {start}: {}",serde_json::to_string(&passage.quote).ok()?))
 }
 
 fn source<'a>(book: &Book<'a>, mut item: Option<&'a Todo>) -> u8 {
@@ -86,6 +86,19 @@ fn source<'a>(book: &Book<'a>, mut item: Option<&'a Todo>) -> u8 {
 }
 
 impl Writer<'_> {
+    fn discuss(&mut self, context:String) -> usize {
+        self.destination(Action::Discuss { context, new:false })
+    }
+
+    fn actor(&mut self, p:&FactoryPage, session:&str, row:&mut Value) {
+        if session.is_empty() { return; }
+        row["session"] = json!(session);
+        if let Some(node) = self.app.doc.node(session).filter(|n|crate::works::threads::belongs(n,p)) {
+            row["by"] = json!(node.name);
+            row["actor"] = json!(self.destination(Action::Thread(session.into())));
+        }
+    }
+
     fn destination(&mut self, action: Action) -> usize {
         let i = self.frame.actions.len();
         self.frame.actions.push(action);
@@ -95,7 +108,7 @@ impl Writer<'_> {
     pub(super) fn reading(&mut self, p: &FactoryPage, key: &str) {
         let book: Book = crate::tasks::book(self.app).into_iter().flat_map(|b| &b.todos).map(|t| (t.id.as_str(), t)).collect();
         let mut d = json!({"name":p.name,"factory":p.id,"now":self.app.works.page.as_ref().map(|page|page.sent_ms),
-            "lead":self.destination(Action::LeadInput(String::new())),"warning":data::off(self.app,p),
+            "lead":self.discuss(key.into()),"warning":data::off(self.app,p),
             "since":self.app.works.previous_visit,
             "key":key,"home":self.destination(Action::Reading(String::new())),"activity":self.destination(Action::Reading("activity".into())),
             "health":self.destination(overview::show(Screen::Health,"")),"emergency":p.emergency,"needs":p.needs_total,"failures":p.wrong_total,
@@ -112,7 +125,6 @@ impl Writer<'_> {
         if let Some(id) = key.strip_prefix("report:") {
             self.report(p,id,&book,&mut d);
         } else if key == "activity" {
-            d["lead"] = json!(self.destination(Action::LeadInput("About Factory activity: ".into())));
             d["kind"] = json!("Activity");
             d["events"] = self.events(p, &book);
         } else {
@@ -132,15 +144,32 @@ impl Writer<'_> {
                     };
                     if let Some(action) = action { thread["change"] = json!(self.destination(action)); }
                 }
-                thread["lead"] = json!(self.destination(Action::LeadInput(format!("About {key}, thread {} revision {}: ",t.id,t.rev))));
+                thread["lead"] = json!(self.discuss(format!("{key} · feedback {} revision {}",t.id,t.rev)));
                 threads.push(thread);
             }
             d["threads"] = Value::Array(threads);
+        }
+        if p.chat.terminal {
+            d["threadMenu"] = json!(self.destination(Action::Threads));
+            if let Some(id) = crate::works::lead::panel(self.app).and_then(|id| self.app.doc.node(id)) {
+                d["currentThread"] = json!(id.name);
+            }
+            // The new-thread destination must carry exactly the same context
+            // as its open-thread counterpart, including a selected passage.
+            for row in d["events"].as_array_mut().into_iter().flatten() { self.new_thread(row); }
+            for row in d["threads"].as_array_mut().into_iter().flatten() { self.new_thread(row); }
+            self.new_thread(&mut d);
         }
         let start = self.frame.body.len();
         let _ = write!(self.frame.body, "<template id='reading-data'>{}</template>", escape(&d.to_string()));
         self.end_part(start);
         self.frame.body.push_str("</main>");
+    }
+
+    fn new_thread(&mut self, row:&mut Value) {
+        if let Some(Action::Discuss { context,.. }) = row["lead"].as_u64().and_then(|n|self.frame.actions.get(n as usize)) {
+            row["newThread"] = json!(self.destination(Action::Discuss { context:context.clone(),new:true }));
+        }
     }
 
     fn report(&mut self, p:&FactoryPage, id:&str, book:&Book<'_>, d:&mut Value) {
@@ -153,7 +182,8 @@ impl Writer<'_> {
         d["at"] = json!(r.stored_ms);
         d["loop"] = json!(r.work.loop_id);
         d["source"] = json!(if r.asked.is_empty() && !r.work.loop_id.is_empty() {2} else {source(book,book.get(r.asked.as_str()).copied())});
-        d["lead"] = json!(self.destination(Action::LeadInput(format!("About report:{id} ({}): ",clean(&r.title)))));
+        d["lead"] = json!(self.discuss(format!("report:{id} · {} · {}",clean(&r.title),clean(&r.work.loop_id))));
+        self.actor(p,&r.source,d);
         d["originalLink"] = json!(self.destination(Action::OpenReport(id.into())));
         if !r.asked.is_empty() {
             d["ask"] = json!(self.destination(Action::Reading(format!("request:{}",r.asked))));
@@ -175,6 +205,12 @@ impl Writer<'_> {
 
     fn events(&mut self, p: &FactoryPage, book: &Book<'_>) -> Value {
         let mut rows = Vec::new();
+        for act in &p.chat.activity {
+            let mut row = json!({"at":act.at_ms,"word":if act.ok {"Factory action"} else {"Refused"},"title":act.action,
+                "by":format!("Thread {} · unavailable",act.session.chars().take(8).collect::<String>()),"source":4,"subject":act.session});
+            self.actor(p,&act.session,&mut row);
+            rows.push(row);
+        }
         for r in &p.requests {
             let t = book.get(r.id.as_str()).copied();
             let origin = t.map_or(1, |_| source(book,t));
@@ -215,7 +251,7 @@ impl Writer<'_> {
         Value::Array(rows.into_iter().take_while(|r| { bytes += escape(&r.to_string()).len()+24; bytes < 600_000 }).map(|mut r| {
             let field = |name:&str| r[name].as_str().unwrap_or_default();
             let context = format!("About Factory activity at {} ({} {} {} {}), quoted data: {} — {}. My message: ",r["at"], field("word"),field("subject"),field("loop"),field("thread"), clean(field("title")),clean(field("text")));
-            r["lead"] = json!(self.destination(Action::LeadInput(context)));
+            r["lead"] = json!(self.discuss(context));
             r
         }).collect())
     }
@@ -244,7 +280,11 @@ impl Writer<'_> {
                 d["parentLink"] = json!(self.destination(if parent.level == Level::Request {Action::Reading(format!("request:{}",parent.id))} else {Action::GoTasks(parent.id.clone())}));
             }
             d["links"]["task"] = json!(self.destination(Action::GoTasks(t.id.clone())));
-            for l in t.log.iter().rev().take(80) { history.push(json!({"at":l.ms,"by":l.by.label(),"text":l.text})); }
+            for l in t.log.iter().rev().take(80) {
+                let mut record = json!({"at":l.ms,"by":l.by.label(),"text":l.text});
+                if let Some(session) = &l.by.session { self.actor(p,session,&mut record); }
+                history.push(record);
+            }
             for e in &t.proof {
                 let link = (e.kind == "report").then(||self.destination(Action::Reading(format!("report:{}",e.target))));
                 proof.push(json!({"text":e.target,"kind":e.kind,"link":link,"checked":e.checked_ms}));
@@ -292,7 +332,7 @@ impl Writer<'_> {
         history.sort_by_key(|h|h["at"].as_u64());
         d["history"] = Value::Array(history);
         d["proof"] = Value::Array(proof);
-        d["lead"] = json!(self.destination(Action::LeadInput(format!("About {key} ({}): ",clean(d["title"].as_str().unwrap_or_default())))));
+        d["lead"] = json!(self.discuss(format!("{key} · {} · {}",clean(d["title"].as_str().unwrap_or_default()), clean(d["status"].as_str().unwrap_or_default()))));
     }
 }
 

@@ -271,6 +271,38 @@ fn without_knowledge_nothing_is_calm() {
 }
 
 #[test]
+fn factory_threads_and_worker_cards_use_real_stages_and_never_expose_private_text() {
+    let mut canvas = doc();
+    canvas.groups.truncate(1);
+    canvas.nodes.truncate(1);
+    canvas.nodes[0].name = "Factory lead".into();
+    (canvas.groups[0].w, canvas.groups[0].h) = (320, 96);
+    let mut page = factory(2);
+    page.chat.terminal = true;
+    page.chat.session = "p".into();
+    page.chat.partial = "PRIVATE WORDS".into();
+    for (i, run) in page.runs.iter_mut().enumerate() {
+        run.stage = "Write".into();
+        run.todo = format!("T-{i}");
+        run.agent = format!("Editor {i}");
+    }
+    for gpu in [false, true] {
+        let (mut app, sent) = open(canvas.clone(), gpu, Some(page.clone()));
+        at(&mut app, LEVELS[2]);
+        says(&mut app, gpu, &["Live · 2", "Editor 0", "Editor 1", "Lead"]);
+        at(&mut app, LEVELS[1]);
+        says(&mut app, gpu, &["Factory lead", "Private", "Goal 0", "Goal 1", "Write / Step T-1", "▶ Running"]);
+        let middle = model(&mut app);
+        assert_ne!(middle.live_runs[0].rect.x, middle.live_runs[1].rect.x);
+        at(&mut app, LEVELS[0]);
+        let near = model(&mut app);
+        assert!(near.live_runs.iter().all(|r| r.rect.height >= 3 && !r.text.contains("PRIVATE WORDS")));
+        assert_eq!(near.boxes.iter().filter(|b| b.id == "p").count(), 1);
+        assert!(sent.try_recv().is_err());
+    }
+}
+
+#[test]
 fn worker_review_loop_and_session_have_independent_live_targets_at_every_level() {
     use canvas_core::dialogs::{Action, Modal};
     for gpu in [false, true] {

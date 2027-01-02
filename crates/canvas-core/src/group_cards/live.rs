@@ -17,12 +17,66 @@ pub struct LiveRow {
 impl LiveRow {
     pub fn draw(&self, buf: &mut Buffer, clip: Rect) {
         let color = if self.attention { ATTENTION } else { TEXT };
-        paint::put(buf, self.rect.x.into(), self.rect.y.into(), &self.text, bold(color).bg(PANEL), clip);
+        for (i, line) in self.text.lines().enumerate() {
+            let style = if i == 0 { bold(color).bg(PANEL) } else { fg(if i == 1 { ACCENT } else { TEXT }).bg(PANEL) };
+            paint::put(buf, self.rect.x.into(), i32::from(self.rect.y) + i as i32, line, style, clip.intersection(self.rect));
+        }
     }
 
     pub(crate) fn hit(&self) -> (Rect, Hit) {
         (self.rect, Hit::Toolbar(self.action.clone()))
     }
+}
+
+pub(super) fn band(facts: &Facts, kind: CardKind, cols: u16, budget: u16) -> Vec<CardRow> {
+    let Some(page) = facts.page else { return Vec::new() };
+    let mut rows = Vec::new();
+    let width = cols as usize;
+    let line = |s: String, color, action| CardRow { parts: vec![(paint::truncate(&s, width), bold(color))], action };
+    rows.extend(facts.head_row(&News::Fresh, cols));
+    let total = facts.runs();
+    let roster = Some(Action::FactoryRuns { factory: page.id.clone(), offset: 0 });
+    let roles = page.runs.iter().take(6).map(|r| clean(if r.agent.is_empty() { &r.stage } else { &r.agent })).collect::<Vec<_>>().join(" · ");
+    let lead = facts.boxes.iter().find(|b| b.id == page.chat.session);
+    let state = lead.map_or("Not open", |b| match b.status {
+        Status::Running | Status::Idle | Status::JustFinished => "Ready",
+        status => box_state(status).1,
+    });
+    let age = if facts.sent_ms == 0 { "unknown".into() } else { format!("{} ago", format_age(facts.sent_ms, facts.now)) };
+    if kind == CardKind::Tile {
+        rows.push(line(format!("Live · {total} →  Lead · {state}  Updated {age}"), ACCENT, roster));
+        rows.push(line(format!("{total} live workers · {roles}"), TEXT, facts.open(PageTarget::None)));
+        if let Some(wait) = page.waits.first() { rows.push(line(format!("Ⅱ Waiting · {} · {}", clean(&wait.title), clean(&wait.why)), ATTENTION, facts.open(PageTarget::Health))); }
+        rows.push(line(format!("{} goals · {}", page.goals.len(), page.goals.iter().take(4).map(|g| clean(&g.title)).collect::<Vec<_>>().join(" · ")), TEXT, facts.open(PageTarget::None)));
+    } else {
+        rows.push(line(format!(">_ Factory lead · {state} · Private    Open lead ↗"), ACCENT, lead.map(|b| Action::Open(b.id.clone())).or_else(|| facts.open(PageTarget::None))));
+        rows.push(line(format!("Live · {total} workers · {} failures · Updated {age}", facts.failed()), TEXT, roster));
+    }
+    if !page.loops.is_empty() {
+        let names = page.loops.iter().take(4).map(|l| format!("↻ {} · {} {}", clean(&l.name), l.state.word(), clean(&l.last))).collect::<Vec<_>>().join("  ");
+        rows.push(line(format!("{} loops  {names}", page.loops.len()), LOOP, facts.open(PageTarget::None)));
+    }
+    if kind == CardKind::Frame && total == 0 {
+        rows.extend(page.goals.iter().filter(|g| !g.rests).take(budget as usize).map(|g| line(format!("{} · {} · Idle", clean(&g.id), clean(&g.title)), TEXT, facts.open(PageTarget::Goal { id: g.id.clone() }))));
+    }
+    rows.truncate(budget as usize);
+    rows
+}
+
+fn worker(run: &RunView, now: u64, width: usize, goal: Option<&str>) -> String {
+    let state = run.live_state();
+    let age = if run.since_ms == 0 || run.since_ms > now { "Time unknown".into() } else { format_age(run.since_ms, now) };
+    let agent = if run.agent.is_empty() { "Agent unknown".into() } else { clean(&run.agent) };
+    let step = if run.todo.is_empty() { format!("Run {}", clean(&run.id)) } else { format!("Step {}", clean(&run.todo)) };
+    let mut lines = Vec::new();
+    if let Some(name) = goal { lines.push(format!("Goal · {name}")); }
+    lines.push(format!(">_ {}   {} {} · {age}", paint::truncate(&agent, width.saturating_sub(23).max(5)), state.glyph(), state.word()));
+    lines.push(format!("{} / {step}", clean(&run.stage)));
+    lines.push(format!("{}  Open ↗", clean(&run.title)));
+    if goal.is_none() {
+        lines.push(if !run.error.is_empty() { format!("! {}", clean(&run.error)) } else if run.seen_ms > 0 && run.seen_ms <= now { format!("Last update {} ago", format_age(run.seen_ms, now)) } else { "Last update unknown".into() });
+    }
+    lines.iter().map(|s| paint::truncate(s, width)).collect::<Vec<_>>().join("\n")
 }
 
 fn target(factory: &str, run: &RunView) -> Action {
@@ -71,8 +125,50 @@ impl App {
             if level == Level::Near {
                 occupied.extend(self.doc.nodes.iter().map(|n| self.node_screen(n)));
             }
-            occupied.extend(out.iter().map(|r: &LiveRow| (i32::from(r.rect.x), i32::from(r.rect.y), i32::from(r.rect.width), 1)));
+            occupied.extend(out.iter().map(|r: &LiveRow| (i32::from(r.rect.x), i32::from(r.rect.y), i32::from(r.rect.width), i32::from(r.rect.height))));
             occupied.sort_unstable();
+            if level != Level::Far && factory.chat.terminal && right - left >= 36 && bottom - top >= 4 {
+                let columns = if right - left >= 78 { 2 } else { 1 };
+                let width = (right - left - (columns - 1) * 2) / columns;
+                let mut slots = Vec::new();
+                for cy in (top..=bottom - 4).step_by(5) {
+                    for col in 0..columns {
+                        let cx = left + col * (width + 2);
+                        if occupied.iter().all(|&(x, y, w, h)| cx + width <= x || x + w <= cx || cy + 4 <= y || y + h <= cy) {
+                            slots.push((cx, cy));
+                        }
+                    }
+                }
+                if !slots.is_empty() {
+                    let available = slots.len();
+                    let mut order = Vec::new();
+                    if level == Level::Middle {
+                        let mut cache = self.levels.lanes.borrow_mut();
+                        let lanes = cache.for_page(factory, self.works.arrived);
+                        'lanes: for i in 0..LANE_RUNS {
+                            for (index, lane) in lanes.iter().enumerate() {
+                                if order.len() >= available { break 'lanes; }
+                                if let Some(&run) = lane.first.get(i) {
+                                    let name = factory.goals.get(index).map_or_else(|| "Other work".into(), |g| clean(&g.title));
+                                    order.push((run, Some(name)));
+                                }
+                            }
+                        }
+                    } else { order.extend((0..factory.runs.len().min(available)).map(|i| (i, None))); }
+                    let cap = if total > available { available - 1 } else { available };
+                    let shown = order.len().min(cap);
+                    for ((index, goal), &(cx, cy)) in order.into_iter().zip(&slots).take(shown) {
+                        let run = &factory.runs[index];
+                        let rect = Rect::new(cx as u16, cy as u16, width as u16, 4);
+                        let text = worker(run, now, width as usize, goal.as_deref());
+                        out.push(LiveRow { rect, text, action: target(&factory.id, run), attention: !run.error.is_empty() || run.live_state() != RunState::Running });
+                    }
+                    if shown < total && let Some(&(cx, cy)) = slots.get(shown) {
+                        out.push(LiveRow { rect: Rect::new(cx as u16, cy as u16, width as u16, 1), text: format!("▶ +{} live runs · Open ↗", total - shown), action: Action::FactoryRuns { factory: factory.id.clone(), offset: 0 }, attention: false });
+                    }
+                    continue;
+                }
+            }
             let mut slots = Vec::new();
             for cy in top..bottom {
                 let mut start = left;

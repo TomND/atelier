@@ -7,6 +7,31 @@ use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock,
 
 const CF_UNICODETEXT: u32 = 13;
 
+/// Files copied in Explorer. The clipboard owns the drop handle.
+pub fn files() -> Result<Vec<String>> {
+    use windows_sys::Win32::UI::Shell::DragQueryFileW;
+    const CF_HDROP: u32 = 15;
+    let mut paths = Vec::new();
+    // SAFETY: no ownership needed to query. Keep the clipboard open for all
+    // queries and supply the actual buffer length, including space for NUL.
+    unsafe {
+        if IsClipboardFormatAvailable(CF_HDROP) == 0 { return Ok(paths); }
+        open()?;
+        let drop = GetClipboardData(CF_HDROP);
+        if !drop.is_null() {
+            let count = DragQueryFileW(drop, u32::MAX, std::ptr::null_mut(), 0);
+            if count > 32 { CloseClipboard(); bail!("Attach up to 32 files at once."); }
+            let mut buf = vec![0u16; 32_768];
+            for i in 0..count {
+                let len = DragQueryFileW(drop, i, buf.as_mut_ptr(), buf.len() as u32) as usize;
+                if len > 0 && len < buf.len() { paths.push(String::from_utf16_lossy(&buf[..len])); }
+            }
+        }
+        CloseClipboard();
+    }
+    Ok(paths)
+}
+
 /// Another app may hold the clipboard briefly; retry for ~250 ms.
 fn open() -> Result<()> {
     for _ in 0..25 {

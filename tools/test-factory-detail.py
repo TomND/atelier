@@ -52,10 +52,15 @@ with sync_playwright() as driver:
     page.get_by_role('button', name='Asked by you', exact=False).first.press('Space')
     poll()
     assert page.locator('.event').count() == 1
+    paint(kind='Activity',key='activity',threadMenu=42,newThread=43,lead=44,events=[dict(at=data['now'],source=1,title='Reserve rig',word='Refused',by='Guide thread',actor=12,session='s1',lead=45)])
+    assert 'Guide thread' in page.inner_text('.event') and 'Refused' in page.inner_text('.record')
+    assert page.locator('.record a[href$="/12"]').count() == 1
+    assert page.locator('a[href$="/42"]').inner_text() == 'Threads'
+    assert 'New thread' in page.locator('a[href$="/43"]').first.inner_text()
     page.set_viewport_size({'width':320,'height':800})
     assert page.evaluate('document.documentElement.scrollWidth <= 320')
     page.set_viewport_size({'width':1440,'height':900})
-    report = dict(kind='Report', key='report:edition', lead=7, revision=2, title='Broken links by chapter',
+    report = dict(kind='Report', key='report:edition', lead=7, newThread=8, revision=2, title='Broken links by chapter',
                   blocks=[['h','Results'],['p','Six failed. Six failed.'],['table',[['Chapter','Count'],['Setup','6']]]],
                   threads=[dict(id='feedback-1', state='acted', proof='report:new', change=9,
                                 passage=dict(start=20,quote='Six failed.'), item=dict(context='Results'),
@@ -70,10 +75,11 @@ with sync_playwright() as driver:
     poll()
     page.wait_for_selector('a[href$="/7?range=8,3"]', timeout=2000)
     paint(**report)
-    assert page.locator('#selection a').get_attribute('href').endswith('?range=8,3')
+    assert page.locator('#selection a').first.get_attribute('href').endswith('/7?range=8,3')
+    assert page.locator('#selection a').last.get_attribute('href').endswith('/8?range=8,3')
     page.locator('.section-pick').first.click()
     poll()
-    assert '?range=0,' in page.locator('#selection a').get_attribute('href')
+    assert '?range=0,' in page.locator('#selection a').first.get_attribute('href')
     page.locator('.passage').click()
     poll()
     assert 'Which chapters?' in page.inner_text('.thread.open')

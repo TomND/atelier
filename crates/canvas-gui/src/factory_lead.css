@@ -1,0 +1,7 @@
+main a.ask-lead {
+    display:inline-flex; align-items:center; min-height:34px;
+    background:#1f4b80; border:1px solid #58a6ff; border-radius:4px;
+    padding:6px 11px; color:#f0f6fc; font:14px/1.4 var(--mono);
+}
+main a.ask-lead:hover { background:#223651; }
+main a.ask-lead:focus-visible { outline:2px solid #58a6ff; outline-offset:2px; }

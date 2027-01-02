@@ -455,6 +455,7 @@ pub enum ModelTarget {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PromptPurpose {
+    FindLead(String),
     AddSkill,
     AddMcp,
     InstallPlugin,

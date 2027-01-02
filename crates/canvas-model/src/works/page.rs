@@ -315,6 +315,10 @@ data! {
     }
 
     pub struct OverviewChat {
+        pub activity: Vec<ThreadAct>,
+        pub context_ms: u64,
+        pub terminal: bool,
+        pub model: String,
         pub agent: String,
         pub program: String,
         pub session: String,
@@ -323,7 +327,15 @@ data! {
         pub partial: String,
     }
 
+    pub struct ThreadAct {
+        pub session: String,
+        pub at_ms: u64,
+        pub action: String,
+        pub ok: bool,
+    }
+
     pub struct ChatTurn {
+        pub looking_at: String,
         pub topic: String,
         pub id: String,
         pub request: String,

@@ -538,7 +538,7 @@ behaviour, shortcuts, and agent-specific details.
 | GUI: zoom the whole window, including HTML, or reset to 100%. Saved per window. With terminal focus Ctrl stays with the program; Command still zooms on macOS. | Canvas wheel zoom and plain `+` / `-` remain separate | `Ctrl+=` or `Ctrl++` · `Ctrl+-` · `Ctrl+0` (Command on macOS) |
 | Factory: switch the GUI between the HTML dashboard and text | The working view includes stage details, decision buttons, request progress, unread threads and goal evidence. Arrows and paging in the app use the text grid. | `H` |
 | Factory: follow one item | In the HTML dashboard, open **Details** on a request, step or need. **Activity** shows recent outcomes in UTC, with a source filter and a single expandable row per loop and day for checks with no findings. **Show new** brings in updates while you read. | Click |
-| Factory: point the lead at a result | Open a report, highlight text or choose **Select section**, then **Ask the lead about this**. The lead draft includes the edition, offset and quote. You can also open a numbered passage and discuss the thread. Send the draft to ask for a change, reply, resolve or reopen. | `C` opens the lead; `Esc` returns |
+| Factory: talk about an item | **Talk about this** prepares context in the selected Factory thread. **+ New thread** starts another with the same context. Highlight report text or choose **Select section** to include the edition, offset and quote. Ask for a change, reply, resolution or reopening there. In Activity, follow the actor link to see the thread that acted. | `Ctrl+L` focuses the composer; `C` opens the terminal |
 | Help | toolbar `?` | `?` |
 
 While a terminal has focus, every key goes to Copilot (including Ctrl+G,
@@ -1400,22 +1400,49 @@ program that reads it runs.
 managed factory. **Side panel** keeps the lead beside other Factory screens.
 Opening either view costs nothing. The first agent declared in `factory.yaml`
 is the lead unless you name another with `chat: writer`. Copilot, Claude and
-OpenCode conversations also have a session box in the group. Use **Show box**
-and double-click to resume in a terminal. Close it before sending from Factory.
+OpenCode leads use the group's real terminal. **Start / Resume** opens it;
+**Show box** finds that same session on the canvas. Switching between the full
+view, side panel and box keeps the same process and scrollback. Click inside to
+type normally. Ctrl+] leaves terminal focus. Closing the panel hides the terminal.
 
-The lead can act for you through Atelier. It receives current factory files,
-rules, work, recent results, health, brief and notes in `.canvas/lead/` each
-turn. It is instructed to keep `MEMORY.md` current and file ideas and problems
-with `atelier factory request @owner` (the service supplies your words).
+The lead can act for you through Atelier. The service refreshes
+`.canvas/lead/CONTEXT.md` with factory files, rules, work, recent results,
+health, brief and notes without typing into the terminal. The start prompt asks
+the lead to read it, maintain `MEMORY.md` and handle orders in the current turn.
+Questions and controls are not work items. Ask first for spending, external
+publication, deletion, changes to rights and changes to rules.
+`atelier factory status --format json` lists resources and active runs with their
+resource IDs. `atelier factory claim rig screen` holds both until release and
+stops their users in this factory. Check status for exit before reporting success.
+`atelier factory release rig` returns one resource. `first ID`, `last ID`,
+`hold ID WHY`, `unhold ID`, `aside ID WHY` and `loop pause|resume|run ID`
+use the same named-session decisions as `atelier factory decide`.
 `atelier factory transcript RUN` reads the latest 128 KiB of a worker log.
-Use `/read Why is this waiting?` for discussion or `/request Check the draft`
-to queue work directly. Tab switches Chat/Task. Esc leaves input, then chat.
-Drop files or paste a screenshot with Ctrl+V in the chat input. **New topic**
-starts `/topic Title: message` in the same session. `/search words` filters
-recent turns, newest first; `/search` clears it. **Stop** targets only that turn.
-Turns share Keeper limits, budget and emergency stop. An approved
-`brief: { lead: true }` requests a short read-only review with the daily brief
-when the lead is idle. Otherwise it waits for you.
+Choose **Threads** to see saved and live sessions, times and recent actions.
+**+ New thread** starts a separate agent in the group folder; **Fork thread**
+uses the provider's fork or a copy of its history. When a native ID is not yet
+available the new thread gets a handover. Selecting a thread only views it.
+**Thread activity** shows the latest service receipts across threads.
+On every Factory screen, Ctrl+L focuses the composer. Shift+Enter
+adds a line, Enter sends, Up recalls messages and Down restores your draft.
+The input grows to eight rows. Click the state to expand the
+side panel. Type `@` and part of a title or ID, then Tab to insert the match.
+Use `@todo:`, `@need:`, `@run:` or `@report:` to narrow it. The lead gets
+the screen, selected item and referenced summaries separately from your words.
+**Preview text** shows the message and **You look at** removes the context.
+The draft keeps the item you started on. Select page text and choose **Ask
+about this** to quote it in a draft. **Find** searches the visible terminal rows.
+**Stop turn** sends Esc only to this terminal. Drafts stay with their thread
+in this window. While **Attaching** is shown, Send waits for another press
+after the upload finishes. Esc leaves input, then
+chat. Drop files or paste a screenshot or copied Windows files with Ctrl+V.
+The composer sends a first prompt or pastes into the running session and presses
+Enter after the terminal's paste delay. Check the prompt before retrying an
+interrupted paste. Use the provider's own commands for history and topics.
+
+Messages from accounts listed as owners on the selected factory board go to
+the default thread through session mail. They wait for an open, idle terminal.
+An account ID supplied by a local reader is not proof of permission to act.
 
 To adapt the working view, add `page` to `.canvas/factory.yaml`. Both clients
 and `atelier factory preview DIR --working --format html` use the same order.
@@ -1446,7 +1473,10 @@ In the GUI, expand a stage to inspect its runs and requests. Large Queue lists
 have a scrollable browser below the summary; select an entry to reach its
 controls. Open a thread in Outbox to read the report in the offline HTML pane.
 
-**Live runs on the canvas.** At every zoom, factory groups use free rows for
+**Live runs on the canvas.** Far shows a count, roles and a wait. Middle
+groups live agents by goal beside a private lead link and lists loops separately.
+Near keeps saved thread boxes in place and fits worker cards in open space.
+At every zoom, factory groups use free rows for
 workers, reviews and loops. Each row shows the state (`▶ Running`, `⋯ Held` or `? Unknown`),
 elapsed time, stage, step or run id, agent and title, shortened to fit. Click a
 row to view the latest output, or the existing session when it has a box. Use
@@ -1455,8 +1485,8 @@ menu for the full list. Viewing starts nothing. Rows follow status updates and n
 become saved boxes. Watched factories can supply a `transcript` path relative
 to the group folder on each run. The read-only viewer opens the last 128 KiB;
 choose **Refresh** to fetch the latest output. Selecting a live worker with a
-transcript in the Factory space opens the same viewer. Factory chat appears
-as activity; read its replies in the owner's Overview chat.
+transcript in the Factory space opens the same viewer. Read private replies in
+the selected Factory terminal.
 The Keeper also publishes active runs and stage counts in
 `<home>/works/<factory key>/status.json`. The file updates on changes and at
 least once a minute while ticking. `more` counts omitted entries when the

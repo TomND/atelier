@@ -624,6 +624,33 @@ fn many_steps_keep_their_order_at_the_front() {
 }
 
 #[test]
+fn lead_claim_stops_matching_workers_and_loops_until_release_even_after_restart() {
+    let mut s = sim().no_planner().stage("build", 1).stage("write", 1).resource("rig").resource("screen").steps(["A", "B"]);
+    s.stage_more("build").uses = vec!["rig".into()];
+    s.at_stage("B", "write");
+    s.add_loop("preview", Some(MIN));
+    s.loop_more("preview").uses = vec!["screen".into()];
+    s.tick();
+    s.tick();
+    let users: Vec<_> = s.active().into_iter().filter(|id| !s.state.runs[id].uses.is_empty()).collect();
+    assert_eq!(users.len(), 2);
+    s.control(ControlAct::ClaimNow { resources: vec!["rig".into(), "screen".into()] });
+    let actions = s.tick();
+    for id in &users { assert!(actions.contains(&Action::Kill(id.clone(), Why::Stop)), "{actions:?}"); }
+    assert_eq!(actions.iter().filter(|a| matches!(a, Action::Kill(..))).count(), 2);
+    assert!(s.active().iter().any(|id| s.state.runs[id].item.as_deref() == Some("B") && s.state.runs[id].kill.is_none()));
+    s.restart();
+    s.move_clock(30 * DAY);
+    s.tick();
+    for resource in ["rig", "screen"] { assert_eq!(s.state.resources[resource].owner_until_ms, Some(u64::MAX)); }
+    assert!(s.active().iter().all(|id| s.state.runs[id].uses.is_empty()));
+    s.control(ControlAct::Release { resource: "rig".into() });
+    s.tick();
+    assert_eq!(s.state.resources["rig"].owner_until_ms, None);
+    assert_eq!(s.state.resources["screen"].owner_until_ms, Some(u64::MAX));
+}
+
+#[test]
 fn a_claim_that_gets_longer_began_at_its_begin() {
     let mut s = sim().stage("build", 1).resource("phone");
     let claim = |s: &mut Sim, ms: u64| {

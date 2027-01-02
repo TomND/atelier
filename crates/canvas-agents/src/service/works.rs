@@ -40,7 +40,7 @@ const REQUESTS: &str = "works.";
 
 enum Job {
     /// From a window.
-    Op { client: Arc<Client>, request: String, op: Box<Op>, canvas: String },
+    Op { client: Arc<Client>, request: String, op: Box<Op>, canvas: String, looking_at: String },
     /// From a command or a session, answered through a file.
     Request { event: Box<Event>, name: String, canvas: String, group: String },
     Event { canvas: String, group: String, kind: String },
@@ -63,6 +63,7 @@ pub(super) struct Works {
     version: AtomicU64,
     /// The book of each canvas as it was read last, one for all its factories.
     books: Mutex<HashMap<String, ReadBook>>,
+    threads: Mutex<HashMap<String, String>>,
     /// Wakes the thread of the watch entry.
     watch: (Sender<()>, Receiver<()>),
 }
@@ -70,7 +71,7 @@ pub(super) struct Works {
 impl Default for Works {
     fn default() -> Works {
         let (jobs, waiting) = unbounded();
-        Works { jobs, waiting: Mutex::new(Some(waiting)), busy: OnceLock::new(), now: Mutex::new(Arc::new(Factories { unread: "the factories are not read yet".into(), ..Factories::default() })), version: AtomicU64::new(0), books: Mutex::default(), watch: bounded(1) }
+        Works { jobs, waiting: Mutex::new(Some(waiting)), busy: OnceLock::new(), now: Mutex::new(Arc::new(Factories { unread: "the factories are not read yet".into(), ..Factories::default() })), version: AtomicU64::new(0), books: Mutex::default(), threads: Mutex::default(), watch: bounded(1) }
     }
 }
 
@@ -142,13 +143,13 @@ fn publish(shared: &Shared, host: &Host) -> bool {
 
 fn handle(shared: &Shared, host: &mut Host, job: Job) {
     match job {
-        Job::Op { client, request, op, canvas } => {
+        Job::Op { client, request, op, canvas, looking_at } => {
             // Any program of this user can open this connection; an agent is no person.
             let who = super::who::of(shared, &client);
             let (via, by) = who.sender();
             let reply = match &*op {
                 Op::Example { group, id } => crate::works::host::allowed(&op, &via).and_then(|()| example(shared, &canvas, group, id)).into(),
-                op => host.op(&request, op, &via, &by, &canvas),
+                op => host.op_with_context(&request, op, &via, &by, &canvas, &looking_at),
             };
             if let (Op::Connect { group, .. }, true) = (&*op, reply.ok) {
                 board(shared, &canvas, group);
@@ -187,6 +188,11 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
             }
             if by.is_agent() && !matches!(verb, "list" | "show" | "metrics" | "status") {
                 let action = if verb == "answer" { format!("Answer {}", data["id"].as_str().unwrap_or_default()) }
+                    else if verb == "decide" {
+                        let mut op = data["decision"].clone();
+                        if op.is_object() { op["factory"] = "".into(); }
+                        serde_json::from_value::<Op>(op).map(|op| word_of(&op)).unwrap_or_else(|_| "Factory decision".into())
+                    }
                     else if verb == "request" && reply.ok { reply.message.clone() }
                     else { format!("Factory {verb}") };
                 chat_receipt(shared, &canvas, &event.source, &action, reply.ok);
@@ -204,12 +210,19 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
 }
 
 pub(super) fn chat_receipt(shared: &Shared, canvas: &str, source: &str, action: &str, ok: bool) {
-    if !source.starts_with("chat-") { return; }
+    if source.is_empty() { return; }
     let views = factories(shared);
-    if let Some((reg, turn)) = crate::works::chat::delegated(&views.list, canvas, source) {
+    let terminal = terminal_owner(shared, &views, canvas, source);
+    if let Some((reg, turn)) = terminal.map(|reg| (reg, "")).or_else(|| crate::works::chat::delegated(&views.list, canvas, source)) {
         let result = if ok { "done by the factory lead for the owner" } else { "refused for the factory lead" };
         let text = format!("{}: {result}", canvas_model::reports::clean_line(action, 120));
         log_action(shared, &format!("{source}: {text}"));
+        if turn.is_empty() {
+            let act = canvas_model::works::ThreadAct { session: source.into(), at_ms: now_ms(), action: canvas_model::reports::clean_line(action, 160), ok };
+            if let Err(e) = crate::works::chat::record(&shared.instance.home, reg, &act) { log(&shared.instance, &format!("Factory activity: {e}")); }
+            works_page::wake(shared);
+            return;
+        }
         let _ = shared.works.jobs.send(Job::Receipt { factory: reg.key.clone(), turn: turn.to_owned(), text });
     }
 }
@@ -254,7 +267,8 @@ fn word_of(op: &Op) -> String {
     let value = serde_json::to_value(op).unwrap_or_default();
     let text = |field: &str| value[field].as_str().unwrap_or_default().to_owned();
     let act = value["act"].as_str().or_else(|| value["act"]["do"].as_str()).unwrap_or_default().to_owned();
-    [text("op"), text("factory"), text("need"), text("id"), text("todo"), act].into_iter().filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
+    let resources = value["act"]["resources"].as_array().map(|ids| ids.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    [text("op"), text("factory"), text("need"), text("id"), text("todo"), act, resources, value["act"]["resource"].as_str().unwrap_or_default().into()].into_iter().filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 fn answer(client: &Client, request: String, reply: Reply) {
@@ -290,8 +304,54 @@ pub(super) fn watch_entry(shared: Arc<Shared>) {
 
 /// All factories as they were after the last tick or operation. It never waits
 /// for a factory.
+pub(super) fn version(shared: &Shared) -> u64 { shared.works.version.load(Ordering::Relaxed) }
+
 pub(super) fn factories(shared: &Shared) -> Arc<Factories> {
     lock(&shared.works.now).clone()
+}
+
+pub(super) fn terminal_owner<'a>(shared: &Shared, views: &'a Factories, canvas: &str, id: &str) -> Option<&'a Registration> {
+    if id.is_empty() || !super::prs::running(shared, id) { return None; }
+    let key = lock(&shared.works.threads).get(id).cloned();
+    views.list.iter().find(|v| v.reg.canvas == canvas && crate::works::chat::terminal(v).is_some_and(|lead| lead.session == id || key.as_ref() == Some(&v.reg.key))).map(|v| &v.reg)
+}
+
+fn refresh_lead(shared: &Shared, view: &crate::works::host::View) -> anyhow::Result<()> {
+    let now = now_ms();
+    let snapshot = todos::read_book(shared, &view.reg.canvas).ok().and_then(|book| {
+        works_page::for_brief(shared, &view.reg.canvas, &view.reg.key, &book.shared(), now)
+    }).map(|p| lead_snapshot(&p, now)).unwrap_or_else(|| "The live board is unavailable. Check factory status.".into());
+    crate::works::chat::refresh(&shared.instance.home, view, &snapshot)
+}
+
+pub(super) fn prepare_lead(shared: &Shared, id: &str, cwd: &str, launch: &mut crate::protocol::AgentLaunch) -> anyhow::Result<()> {
+    let key = launch.env.iter().find(|(k, _)| k == "ATELIER_FACTORY_THREAD").map(|(_, v)| v.clone());
+    lock(&shared.works.threads).remove(id);
+    for view in &factories(shared).list {
+        let Some(lead) = crate::works::chat::terminal(view).filter(|l| l.session == id || key.as_ref() == Some(&view.reg.key)) else { continue };
+        anyhow::ensure!(lead.program == launch.agent && canvas_model::doc::same_dir(cwd, &view.reg.folder), "Lead agent or folder changed. Refresh Factory and retry.");
+        anyhow::ensure!(!view.keeper.as_ref().is_some_and(|s| s.emergency), "Emergency stop is active.");
+        refresh_lead(shared, view)?;
+        launch.env.extend(canvas_common::env::both(canvas_model::works::ENV_WORKS, &view.reg.key));
+        let intro = crate::works::chat::INTRO;
+        if let Some(words) = launch.prompt.take() {
+            launch.prompt = Some(format!("{intro}\n\nOwner message: {words}"));
+        } else if !launch.resume { launch.prompt = Some(intro.into()); }
+        lock(&shared.works.threads).insert(id.into(), view.reg.key.clone());
+        return Ok(());
+    }
+    anyhow::ensure!(key.is_none(), "Factory agent unavailable. Refresh Factory and retry.");
+    Ok(())
+}
+
+pub(super) fn refresh_terminals(shared: &Shared) {
+    let threads = lock(&shared.works.threads).clone();
+    for view in &factories(shared).list {
+        if let Some(lead) = crate::works::chat::terminal(view) && (super::prs::running(shared, &lead.session) || threads.iter().any(|(id, key)| key == &view.reg.key && super::prs::running(shared, id)))
+            && let Err(e) = refresh_lead(shared, view) {
+            log(&shared.instance, &format!("Factory lead {} context refresh: {e:#}", view.reg.key));
+        }
+    }
 }
 
 /// Only the service has the complete roster. The broadcast page is intentionally short.
@@ -327,10 +387,10 @@ pub(super) fn asked(shared: &Shared, routing: &Routing) -> BTreeSet<String> {
 
 /// A person's operation, from a window. That window gets the answer
 /// ([`Msg::Answer`]), one for each `request`.
-pub(super) fn person_op(shared: &Shared, client: &Arc<Client>, request: String, op: Op) {
+pub(super) fn person_op(shared: &Shared, client: &Arc<Client>, request: String, op: Op, looking_at: String) {
     // The canvas that this window shows, not the one opened last.
     let canvas = works_page::routing_of(shared, client.id).canvas;
-    if shared.works.jobs.send(Job::Op { client: client.clone(), request: request.clone(), op: Box::new(op), canvas }).is_err() {
+    if shared.works.jobs.send(Job::Op { client: client.clone(), request: request.clone(), op: Box::new(op), canvas, looking_at }).is_err() {
         answer(client, request, Reply { ok: false, message: "the service ends now: try again".into(), data: None });
     }
 }
@@ -360,12 +420,13 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event) {
     let passive = routing.passive_by_session(&event.source);
     let snapshot = factories(shared);
     let delegated = crate::works::chat::delegated(&snapshot.list, &routing.canvas, &event.source);
+    let lead = terminal_owner(shared, &snapshot, &routing.canvas, &event.source);
     let decision = if event.kind == ASK_REQUEST { event.data["op"] == "answer" } else {
         use canvas_model::rights::{Right, command};
         matches!(command("works", event.kind.trim_start_matches(REQUESTS)), Right::Person | Right::ChatControl | Right::Export | Right::Proposal)
     };
     if decision && !event.source.is_empty() && passive.is_none() && !routing.names.contains_key(&event.source)
-        && delegated.is_none()
+        && delegated.is_none() && lead.is_none()
         && !snapshot.list.iter().any(|view| view.reg.canvas == routing.canvas && view.keeper.as_ref().is_some_and(|state| state.runs.get(&event.source).is_some_and(|run| run.active())))
     {
         let refused = Answer { ok: false, message: "the session is not on this canvas".into(), state: "refused".into(), data: None };
@@ -374,8 +435,8 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event) {
     }
     let mut name = passive.map(|p| p.name.clone()).or_else(|| routing.names.get(&event.source).cloned()).unwrap_or_default();
     let mut group = group_of(routing, event);
-    if let Some((reg, _)) = delegated {
-        name = "factory lead".into();
+    if let Some(reg) = lead.or_else(|| delegated.map(|(reg, _)| reg)) {
+        name = "the factory lead".into();
         group.clone_from(&reg.group);
     }
     let mut command = event.clone();
@@ -601,11 +662,22 @@ impl Outside for Desk {
     fn chat_context(&self) -> Option<String> {
         let now = now_ms();
         let page = self.page(now)?;
-        let brief = calm::brief_markdown(&page, now, 300);
-        Some(serde_json::json!({"state":page.state,"summary":page.summary,"stages":page.stages,"runs":page.runs,
-            "brief":brief,"health":page.health,"failed":page.failed,"needs_total":page.needs_total,"queue_total":page.queue_total,
-            "waits":page.waits,"loops":page.loops,"needs":page.needs,"goals":page.goals,"requests":page.requests}).to_string())
+        Some(lead_snapshot(&page, now))
     }
+}
+
+fn lead_snapshot(page: &FactoryPage, now: u64) -> String {
+    let brief = calm::brief_markdown(page, now, 130);
+    let short = |s: &str| canvas_model::reports::clean_line(s, 140);
+    serde_json::json!({"state":page.state,"summary":short(&page.summary),"emergency":page.emergency,
+        "brief":brief,"health":page.health.links,"resources":page.resources,"needs_total":page.needs_total,"queue_total":page.queue_total,
+        "queue":page.queue.iter().take(20).collect::<Vec<_>>(),"runs_total":page.runs_total,
+        "runs":page.runs.iter().take(12).map(|r| (&r.id,&r.agent,&r.stage,&r.todo,short(&r.title))).collect::<Vec<_>>(),
+        "failed":page.failed.iter().take(5).map(|r| (&r.id,short(&r.error))).collect::<Vec<_>>(),
+        "loops":page.loops.iter().take(20).map(|l| (&l.id,&l.state,short(&l.last))).collect::<Vec<_>>(),
+        "needs":page.needs.iter().take(8).map(|n| (&n.id,n.rev,short(&n.title))).collect::<Vec<_>>(),
+        "goals":page.goals.iter().take(8).map(|g| (&g.id,short(&g.title))).collect::<Vec<_>>(),
+        "requests":page.requests.iter().take(10).map(|r| (&r.id,&r.state,short(&r.words))).collect::<Vec<_>>()}).to_string()
 }
 
 impl Desk {

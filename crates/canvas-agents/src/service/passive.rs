@@ -1022,7 +1022,7 @@ pub(super) fn bus_loop(shared: Arc<Shared>, incoming: Receiver<Event>) {
             }
             // A chat's message (atelier intake add): the same.
             if super::sources::intake::is_request(&event) {
-                super::sources::intake::request(&shared, &routing, &event, now);
+                super::sources::intake::request(&shared, &routing, &event, now, &mut state);
                 continue;
             }
             // A merged pull request finishes its todos (never on an inbox file's word).

@@ -967,6 +967,7 @@ impl Win {
         }
         let terminal = self.typing();
         if is_paste_key(key) && !terminal {
+            if canvas_core::works::paste_attachment(&mut self.app) { self.redraw = true; return true; }
             if let Ok(text) = self.app.platform.clipboard_text() {
                 self.input(vec![InputEvent::Paste(text)], proxy);
             }

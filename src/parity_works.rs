@@ -383,6 +383,12 @@ fn html_tile(sb: &Sandbox, gui: &mut Gui) -> Result<String> {
     web_state(gui, &page, "the calm dashboard replaces the tile", |s| s["visible"] == true && s["report"].as_str().is_some_and(|id| id.starts_with("dashboard/")) && s["views"][0]["loading"] == false)?;
     let calm = gui.req(json!({"cmd":"webview", "eval":"String(!!document.querySelector('main.brief') && document.body.innerText.includes('WENT WRONG') && !document.body.innerText.includes('Parity tile') && !document.scripts.length)"}))?;
     anyhow::ensure!(calm["result"] == "true", "the brief must not expose the working tile: {calm}");
+    let mut terminal = page.clone();
+    terminal["factories"][0]["chat"] = json!({"agent":"writer", "program":"claude", "terminal":true, "session":"00000000-0000-4000-8000-000000000123"});
+    until(gui, &terminal, "Threads")?;
+    web_state(gui, &terminal, "the factory thread links", |s| s["visible"] == true && s["views"][0]["loading"] == false)?;
+    let links = gui.req(json!({"cmd":"webview", "eval":"String(['Ask about this','Threads','+ New thread'].every(t => [...document.querySelectorAll('main a')].some(a => a.innerText.includes(t))) && !document.querySelector('main.chat'))"}))?;
+    anyhow::ensure!(links["result"] == "true", "Factory terminal entry points: {links}");
     let mut chat = page.clone();
     chat["factories"][0]["chat"] = json!({"agent":"writer", "state":"▶ Answering", "turns":[{"id":"chat:1","text":"What is ready?"}],"partial":"The draft is ready\n\n|Item|State|\n|---|---|\n|Draft|Ready|"});
     until(gui, &chat, "Factory chat")?;

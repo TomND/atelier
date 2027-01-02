@@ -40,6 +40,11 @@ function factoryReading(root, css) {
     const date = at => !at ? 'Date unknown' : day(at) === day(d.now) ? 'Today' : (day(at) === day(d.now)-1 ? 'Yesterday · ' : '') + new Date(at).toLocaleDateString('en-GB',{timeZone:'UTC',day:'numeric',month:'long'});
     const href = i => Number.isSafeInteger(i) ? ` href="https://factory.canvas.invalid/${esc(root.dataset.frame)}/${i}"` : '';
     const link = (i,label,cls='') => href(i) ? `<a class="${cls}"${href(i)}>${label}</a>` : '';
+    const actor = row => link(row.actor,text(row.by)+' →') || text(row.by);
+    const discuss = (row,range='') => {
+        const option = (i,label,cls) => Number.isSafeInteger(i) ? `<a class="${cls}" href="https://factory.canvas.invalid/${esc(root.dataset.frame)}/${i}${range}">${label}</a>` : '';
+        return option(row.lead,icon('chat')+' Talk about this','btn primary')+option(row.newThread,'+ New thread','btn');
+    };
     const icon = id => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${({pulse:'M1 12h5l4-9 4 18 4-9h5',chat:'M3 4h18v14H9l-6 4zM7 9h10M7 13h6',doc:'M5 2h9l5 5v15H5zM14 2v6h5M9 12h6m-6 4h6'})[id]}"/></svg>`;
     const tag = (s,cls='blue') => `<span class="tag ${cls}">${text(s)}</span>`;
     const sidebar = () => `<aside><div class="label">Goal</div><h2>${text(d.goal || d.parent || 'No goal')}</h2><hr>
@@ -52,8 +57,8 @@ function factoryReading(root, css) {
         const field = (name,value) => `<div><dt>${name}</dt><dd>${value}</dd></div>`;
         const progress = d.total ? `<b>${d.done} of ${d.total} steps done</b>` : '';
         const segments = d.total ? `<div class="segments" aria-hidden="true">${Array.from({length:d.total},(_,i)=>`<i class="${i<d.done?'done':i===d.done && run?'current':''}"></i>`).join('')}</div>` : '';
-        const trail = `<ol class="trail">${d.history.slice(-5).map(h=>`<li><time>${time(h.at)}</time>${text(h.text)}<small>${text(h.by)}</small></li>`).join('')}</ol>`;
-        const earlier = d.history.length>5?`<details><summary>Earlier history · ${d.history.length-5}</summary>${d.history.slice(0,-5).map(h=>`<p>${date(h.at)} · ${time(h.at)} · ${text(h.by)}<br>${text(h.text)}</p>`).join('')}</details>`:'';
+        const trail = `<ol class="trail">${d.history.slice(-5).map(h=>`<li><time>${time(h.at)}</time>${text(h.text)}<small>${actor(h)}</small></li>`).join('')}</ol>`;
+        const earlier = d.history.length>5?`<details><summary>Earlier history · ${d.history.length-5}</summary>${d.history.slice(0,-5).map(h=>`<p>${date(h.at)} · ${time(h.at)} · ${actor(h)}<br>${text(h.text)}</p>`).join('')}</details>`:'';
         const proof = d.proof.map(p=>{
             const label = `${icon('doc')} ${text(p.text)} <small>${text(p.kind)} ${p.checked?'✓ Checked':''}</small>`;
             return link(p.link,label,'file') || `<div class="file">${label}</div>`;
@@ -61,7 +66,7 @@ function factoryReading(root, css) {
         return `<div class="crumb">${text(d.name)} <span>/</span> ${link(d.parentLink,text(d.parent)) || (d.kind==='Request'?'Your asks':text(d.kind))} <span>/</span> ${date(d.at)}, ${time(d.at)}</div>
         <div class="row"><h1>${text(d.title)}</h1>${tag(origins[d.source])}${link(d.activity,'View activity →','end')}</div>
         <div class="intro">${text(d.by || origins[d.source])} · ${time(d.at)} UTC · ${d.rank?`Priority ${d.rank} of ${d.planTotal} · Queue order`:'No rank'} · ${text(d.stage || run?.stage || (run?'Working':'Idle'))}</div>
-        <div class="grid"><article class="panel"><div class="actions row">${link(d.lead,icon('chat')+' Ask the lead about this','btn primary')}${link(d.links.task,'Open in Tasks','btn')}</div>
+        <div class="grid"><article class="panel"><div class="actions row">${discuss(d)}${link(d.links.task,'Open in Tasks','btn')}</div>
         <dl>${field('Summary',`<strong>${text(d.summary || d.title || 'No summary yet')}</strong>`)}
         ${field('Status',`<div class="row">${tag(d.status || 'Unknown',run?.error?'warn':'mint')}${progress}</div>${text(run?.title || d.stage)}${segments}`)}
         ${field('Why',markdown(d.why || d.goal || 'No reason recorded'))}
@@ -87,7 +92,7 @@ function factoryReading(root, css) {
             return `<div class="thread ${active?'open':''}"><button data-thread="${i}" aria-expanded="${active}"><span class="pin">${i+1}</span>${text(t.item?.context || t.item?.title || 'Comment')}<span class="tag end ${t.closed?'':t.state==='new'?'warn':'mint'}">${status}</span></button>${active?`
             ${quote?`<blockquote>“${text(quote)}”</blockquote>${!state.pinned?.has(i)?'<small>Passage unavailable in this revision</small>':''}`:''}
             <div class="sub">${t.closed?'Resolved':t.state==='new'?'Saved · Waiting for the lead':t.proof?'New → Seen → Acted on':'The lead saw this. No change yet.'} · ${time(t.changed_ms || first?.at_ms)}</div>
-            ${messages}${link(t.change,'View the change →','file')}${link(t.lead,'Talk to the lead about this →','file')}`:`<p class="sub">${text(first?.note.text)}</p>`}</div>`;
+            ${messages}${link(t.change,'View the change →','file')}<div class="row">${discuss(t)}</div>`:`<p class="sub">${text(first?.note.text)}</p>`}</div>`;
         }).join('');
         return `<section class="panel" id="comments"><div class="cap row">${icon('chat')}<h2>${title}</h2><small class="end">${open} open</small></div>${rows || '<div class="pad">No comments yet</div>'}</section>`;
     }
@@ -113,7 +118,7 @@ function factoryReading(root, css) {
         const body = (d.blocks||[]).map(([kind,s])=>kind==='table'?`<table>${s.map((r,i)=>`<tr>${r.map(c=>passage(i?'td':'th',c)).join('')}</tr>`).join('')}</table>`:passage(kind==='h'?'h2':'p',s)).join('');
         return `<div class="crumb">${text(d.name)} <span>/</span> Reports <span>/</span> ${text(d.loop || d.by)}</div>
         <div class="row"><h1>${text(d.title)}</h1>${d.revision?tag('Revision '+d.revision):''}${link(d.ask,'Open your ask →','end btn')}</div>
-        <div class="intro">${text(d.by)} · ${date(d.at)}, ${time(d.at)} UTC · ${origins[d.source] || 'Source unknown'} ${(d.editions||[]).map((v,i)=>link(v,'Rev '+(i+1))).join(' ')}</div>
+        <div class="intro">${actor(d)} · ${date(d.at)}, ${time(d.at)} UTC · ${origins[d.source] || 'Source unknown'} ${(d.editions||[]).map((v,i)=>link(v,'Rev '+(i+1))).join(' ')}</div>
         <div class="grid"><article class="panel"><div class="cap row"><span class="label">${text(d.loop || 'Report')}</span><small class="end">Select a numbered passage to read comments.</small></div>
         <div class="paper">${body || text(d.notice || 'No text available')}</div>
         <div class="bottom">${link(d.ask,text(d.askTitle || 'Open your ask')+' →')} ${link(d.originalLink,'Read original →')}</div></article>
@@ -126,8 +131,7 @@ function factoryReading(root, css) {
         const box = view.querySelector('#selection');
         if (!box || !Number.isSafeInteger(d.lead)) return;
         if (length>1200) { box.textContent = 'Select up to 1,200 characters.'; return; }
-        const url = `https://factory.canvas.invalid/${esc(root.dataset.frame)}/${d.lead}?range=${start},${length}`;
-        box.innerHTML = `<a class="btn primary" href="${url}">Ask the lead about this</a>`;
+        box.innerHTML = `<div class="row">${discuss(d,`?range=${start},${length}`)}</div>`;
     }
     function selection() {
         const sel = window.getSelection();
@@ -170,7 +174,7 @@ function factoryReading(root, css) {
         const items = rows.map((e,i)=>{
             const label = date(e.at) + (since && day(e.at)===day(since) ? e.at>since?` · Since ${time(since)}`:' · Before your visit':'');
             const dayHead = label===previous?'':`<div class="day label">${label}</div>`; previous=label;
-            const glyph = ({Nothing:'↻',Failed:'!',Unknown:'?',Found:'+',Request:'↑',Run:'▶','Needs you':'◆'})[e.word] || '✓';
+            const glyph = ({Nothing:'↻',Failed:'!',Refused:'!',Unknown:'?',Found:'+',Request:'↑',Run:'▶','Needs you':'◆'})[e.word] || '✓';
             const selected = chosen===e;
             return `${dayHead}<button data-event="${i}" class="event ${e.checks?'quiet':''} ${selected?'selected':''}" aria-pressed="${selected}"><time>${time(e.at)}</time><span class="icon ${glyph==='!'?'warn':glyph==='✓'?'mint':'blue'}">${glyph}</span><span><strong>${headline(e)}</strong><small>${text(e.by || (e.loop?e.title:''))} · ${e.word==='Unknown'?'Result unknown':text(e.word)} · ${origins[e.source]}</small></span><span class="blue">›</span></button>`;
         }).join('');
@@ -180,16 +184,16 @@ function factoryReading(root, css) {
         <div class="intro">${since?`Since your last visit at ${time(since)} · ${rows.filter(r=>r.at>since).length} updates · `:''}Newest first · UTC ${added?`<button data-new>Show new · ${added}</button>`:''}</div>
         <div class="row filters">${origins.map((s,i)=>i===4 && !matches(i).length?'':`<button data-source="${i}" class="${state.source===i?'active':''}" aria-pressed="${state.source===i}">${s} &nbsp; ${matches(i).length}</button>`).join('')}<small class="end">${rows.length} of ${all.length} entries</small></div>
         <div class="grid"><section class="panel" aria-label="Outcomes">${items || '<p class="pad">No updates here. Select All to clear the filter.</p>'}</section>
-        ${e?`<section class="panel record"><div class="cap row">${icon(e.checks?'pulse':'doc')}<h2>${e.checks?'Loop history':'Activity detail'}</h2></div><div class="pad"><div class="sub">${date(e.at)} · ${e.checks?'Last check at ':''}${time(e.at)}</div><h2>${headline(e)}</h2>${tag(origins[e.source])}<p>${markdown(e.text || (e.word==='Unknown'?'Result unknown':''))}</p><div class="sub">${text(e.by || e.title)} · ${text(e.word)}</div>
+        ${e?`<section class="panel record"><div class="cap row">${icon(e.checks?'pulse':'doc')}<h2>${e.checks?'Loop history':'Activity detail'}</h2></div><div class="pad"><div class="sub">${date(e.at)} · ${e.checks?'Last check at ':''}${time(e.at)}</div><h2>${headline(e)}</h2>${tag(origins[e.source])}<p>${markdown(e.text || (e.word==='Unknown'?'Result unknown':''))}</p><div class="sub">${actor(fresh.get(id(e)) || {by:e.by}) || text(e.title)} · ${text(e.word)}</div>
         ${e.checks?`<hr><h3>All ${e.checks.length} checks</h3><div class="attempts">${e.checks.map(a=>`<div><time>${time(a.at)}</time> ✓ No findings · ${text(a.text)} ${a.took?`${a.took} ms`:''}</div>`).join('')}</div>`:''}</div>
-        ${link(fresh.get(id(e))?.link,({Report:'Read the report',Request:'Open your ask',Run:'Open run transcript'})[e.word] || 'Open record','bottom')}${link(fresh.get(id(e))?.lead,'Ask the lead about this →','bottom')}</section>`:''}</div>`;
+        ${link(fresh.get(id(e))?.link,({Report:'Read the report',Request:'Open your ask',Run:'Open run transcript'})[e.word] || 'Open record','bottom')}<div class="bottom"><div class="row">${discuss(fresh.get(id(e)) || {})}</div></div></section>`:''}</div>`;
     }
 
     function paint() {
         const open = old===state && view.querySelector('details')?.open;
         const focus = view.querySelector('input:focus')?.getAttribute('aria-label');
         const selectedRange = old===state && view.selectionKey;
-        view.innerHTML = `<div class="row bar">${link(d.home,'← Back')}<b>${text(d.name)}</b>${link(d.activity,icon('pulse')+' Activity')}${link(d.lead,icon('chat')+' Talk to the lead','btn primary')}<span class="end">${d.emergency?'■ Emergency stop · ':''}${d.needs??0} decisions · ${d.failures??0} failures</span>${link(d.health,'Health and stop','warn')}</div><div class="shell">${sidebar()}<div class="reading-body">${d.kind==='Activity'?feed():d.kind==='Report'?report():detail()}</div></div>`;
+        view.innerHTML = `<div class="row bar">${link(d.home,'← Back')}<b>${text(d.name)}</b>${link(d.activity,icon('pulse')+' Activity')}${discuss(d)}${link(d.threadMenu,'Threads')}${d.currentThread?tag(d.currentThread):''}<span class="end">${d.emergency?'■ Emergency stop · ':''}${d.needs??0} decisions · ${d.failures??0} failures</span>${link(d.health,'Health and stop','warn')}</div><div class="shell">${sidebar()}<div class="reading-body">${d.kind==='Activity'?feed():d.kind==='Report'?report():detail()}</div></div>`;
         if (open && view.querySelector('details')) view.querySelector('details').open = true;
         if (d.warning) view.querySelector('.reading-body').insertAdjacentHTML('afterbegin',`<p class="warn">Read only · ${text(d.warning)}</p>`);
         // Plain WebView2 can suppress all event listeners. Native checkbox

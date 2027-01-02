@@ -345,6 +345,10 @@ impl Host {
 
     /// An operation, once for each request id.
     pub fn op(&mut self, request: &str, op: &Op, via: &Via, by: &Actor, canvas: &str) -> Reply {
+        self.op_with_context(request, op, via, by, canvas, "")
+    }
+
+    pub(crate) fn op_with_context(&mut self, request: &str, op: &Op, via: &Via, by: &Actor, canvas: &str, looking_at: &str) -> Reply {
         if request.is_empty() {
             return no("the request has no id");
         }
@@ -371,7 +375,7 @@ impl Host {
             }
             Err(why) => self.service.log(&format!("the answers to requests: {why}")),
         }
-        let reply = Reply::from(self.done(request, op, via, by, canvas));
+        let reply = Reply::from(self.done(request, op, via, by, canvas, looking_at));
         let kept = self.answers.change(None, |known| {
             known.push((request.to_owned(), reply.clone()));
             let over = known.len().saturating_sub(MAX_ANSWERS);
@@ -383,7 +387,7 @@ impl Host {
         reply
     }
 
-    fn done(&mut self, request: &str, op: &Op, via: &Via, by: &Actor, canvas: &str) -> Result<String, String> {
+    fn done(&mut self, request: &str, op: &Op, via: &Via, by: &Actor, canvas: &str, looking_at: &str) -> Result<String, String> {
         match op {
             Op::Connect { group, fingerprint } => return self.connect(canvas, group, fingerprint, by),
             Op::Disconnect { factory } => return self.disconnect(factory),
@@ -402,7 +406,7 @@ impl Host {
             if state.emergency || matches!(state.engine, Course::Stopped { .. } | Course::HandedOver { .. }) || open.factory.hands().stop() != Stop::No {
                 return Err("The factory is stopped.".into());
             }
-            open.factory.hands().chat(request, text, by)?;
+            open.factory.hands().chat(request, text, by, looking_at)?;
             self.tick_one(&key);
             return Ok(String::new());
         }
@@ -429,6 +433,30 @@ impl Host {
         }
         if let Op::QueueMany { todos, act, .. } = op {
             return self.queue_many(request, &key, todos, act, by);
+        }
+        if let Op::Control { act: act @ (ControlAct::ClaimNow { .. } | ControlAct::Release { .. }), .. } = op {
+            let ids = match act {
+                ControlAct::ClaimNow { resources } => resources.as_slice(),
+                ControlAct::Release { resource } => std::slice::from_ref(resource),
+                _ => unreachable!(),
+            };
+            let open = self.runs(&key)?;
+            let facts = open.factory.facts().ok_or("Resource state unavailable. Check factory status.")?;
+            if ids.is_empty() || ids.len() > 128 { return Err("Name 1 to 128 resources.".into()); }
+            for id in ids {
+                if !facts.file.more.resources.contains_key(id) { return Err(format!("Unknown resource {id}. Nothing changed. Check factory status --format json.")); }
+            }
+            self.give(request, &key, by, Act::Control(act.clone()), String::new())?;
+            let state = self.runs(&key)?.factory.state();
+            let claim = matches!(act, ControlAct::ClaimNow { .. });
+            let expected = claim.then_some(u64::MAX);
+            if ids.iter().any(|id| state.resources.get(id).and_then(|r| r.owner_until_ms) != expected) {
+                return Err("Resource change not confirmed. Check factory status.".into());
+            }
+            if !claim { return Ok(format!("Released {}. Normal start checks apply.", ids[0])); }
+            let stopping: Vec<_> = state.runs.iter().filter(|(_, r)| r.active() && r.uses.iter().any(|id| ids.contains(id))).map(|(id, _)| id.clone()).collect();
+            let users = if stopping.is_empty() { "No matching runs remain.".into() } else { format!("Stopping {}. Check factory status --format json for exit.", stopping.join(", ")) };
+            return Ok(format!("Claimed {} until release. {users}", ids.join(", ")));
         }
         let (message, act) = self.world(&key)?.op(op, by, now_ms())?;
         let Some(act) = act else { return Ok(message) };
@@ -871,7 +899,21 @@ impl Host {
         }
         let approvals: Vec<FileApproval> = views.iter().map(|view| approval_of(&self.home, &view.reg)).collect();
         let lines: Vec<String> = views.iter().zip(&approvals).map(|(view, file)| [vec![format!("{} ({}): {}", view.reg.name, view.reg.key, super::input::summary(view))], file.words(&view.clock).map(|line| format!("  {line}")).into_iter().collect(), view.health.iter().map(|line| format!("  {line}")).collect()].concat().join("\n")).collect();
-        let data = views.iter().zip(&approvals).map(|(view, file)| json!({ "key": view.reg.key, "name": view.reg.name, "state": view.state, "summary": view.summary, "health": view.health, "approval": file.state, "changed_ms": file.changed_ms, "approved_ms": file.approved_ms })).collect();
+        let data = views.iter().zip(&approvals).map(|(view, file)| {
+            let mut status = json!({ "key": view.reg.key, "name": view.reg.name, "state": view.state, "summary": view.summary, "health": view.health, "approval": file.state, "changed_ms": file.changed_ms, "approved_ms": file.approved_ms });
+            if let (Some(facts), Some(state)) = (&view.facts, &view.keeper) {
+                status["emergency"] = state.emergency.into();
+                status["resources"] = Value::Array(facts.file.more.resources.iter().map(|(id, r)| {
+                    let until = state.resources.get(id).and_then(|rec| rec.owner_until_ms);
+                    json!({"id":id,"name":r.name,"until_release":until == Some(u64::MAX),"until_ms":until.filter(|t| *t != u64::MAX)})
+                }).collect());
+                status["runs"] = Value::Array(state.runs.iter().filter(|(_, r)| r.active()).map(|(id, r)| {
+                    json!({"id":id,"stage":r.stage,"step":r.item,"agent":r.agent,"loop":r.loop_id,"uses":r.uses,"stopping":r.kill.is_some()})
+                }).collect());
+                status["unavailable"] = view.unread.clone().into();
+            }
+            status
+        }).collect();
         Reply { ok: true, message: if lines.is_empty() { "No factory is connected.".into() } else { lines.join("\n") }, data: Some(Value::Array(data)) }
     }
 
@@ -1895,6 +1937,30 @@ mod tests {
         assert!(back.ok, "{back:?}");
         host.tick();
         assert!(matches!(host.views()[0].keeper.as_ref().unwrap().engine, Course::Paused { .. }));
+    }
+
+    #[test]
+    fn lead_claim_is_an_immediate_decision_not_a_backlog_request() {
+        let desks = desks("lead-claim");
+        std::fs::write(desks.temp.join("g1/.canvas").join(FILE), "name: Guide\nresources:\n  - { id: rig, name: Test rig }\n").unwrap();
+        let mut host = host(&desks);
+        let key = connect(&mut host, &desks, "g1");
+        host.tick();
+        let send = |host: &mut Host, words: &[&str], request: &str| {
+            let (verb, mut data) = super::super::cli::request(words, Some(key.clone())).unwrap();
+            data["request"] = request.into();
+            host.request(verb.strip_prefix("works.").unwrap(), &data, &Via::Agent("lead".into()), &Actor::agent("lead", "Factory lead"), "c1", "g1")
+        };
+        let before = host.runs(&key).unwrap().factory.state().items.len();
+        assert!(!send(&mut host, &["claim", "rig", "missing"], "bad").ok);
+        assert!(host.others(now_ms()).used.is_empty());
+        let reply = send(&mut host, &["claim", "rig"], "pause");
+        assert!(reply.ok && reply.message.contains("rig") && reply.message.contains("until release"), "{reply:?}");
+        assert!(host.others(now_ms()).used.contains_key("rig"));
+        assert!(send(&mut host, &["release", "rig"], "back").ok);
+        assert_eq!(send(&mut host, &["claim", "rig"], "pause"), reply);
+        assert!(host.others(now_ms()).used.is_empty());
+        assert_eq!(host.runs(&key).unwrap().factory.state().items.len(), before);
     }
 
     #[test]

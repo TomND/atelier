@@ -1135,6 +1135,7 @@ impl App {
             _ => None,
         };
         if let Some(id) = typed {
+            crate::works::lead::intervened(self, &id);
             self.note_access(&id);
         }
         match self.conn.tx.try_send(message) {
@@ -2089,6 +2090,7 @@ impl App {
     }
 
     pub fn visible_terminals(&self) -> Vec<String> {
+        if let Some(id) = crate::works::lead::panel(self) { return vec![id.to_owned()]; }
         // Details (automations, configuration items) take over the right panel.
         if self.right_detail.is_some() {
             return Vec::new();
@@ -2150,7 +2152,7 @@ impl App {
         // launch itself reports a missing folder. A remote service is not
         // asked from here: a round trip on the UI thread to a busy service
         // froze the window (its launch answers the same).
-        if !self.conn.remote && !self.service_is_remote() && self.backend.path_info(&cwd).is_ok_and(|info| !info.dir) {
+        if !self.conn.remote && !self.service_is_remote() && crate::works::lead::id(self) != Some(id) && self.backend.path_info(&cwd).is_ok_and(|info| !info.dir) {
             self.node_errors.insert(id.to_owned(), "folder missing".into());
             self.notify(format!("Cannot open: folder not found: {cwd}"), true);
             return;
@@ -2181,7 +2183,12 @@ impl App {
                 LaunchKind::Agent(Box::new(launch))
             }
         };
-        self.send(ClientMsg::Launch { id: id.to_owned(), kind, cwd: cwd.clone(), cols, rows });
+        if !self.queue(ClientMsg::Launch { id: id.to_owned(), kind, cwd: cwd.clone(), cols, rows }) {
+            if let Some(prompt) = once.prompt { self.pending_prompts.insert(id.to_owned(), prompt); }
+            if let Some(fork) = once.fork { self.pending_forks.insert(id.to_owned(), fork); }
+            self.node_errors.insert(id.to_owned(), "service queue unavailable".into());
+            return self.notify("Start not sent. Reconnect and retry.", true);
+        }
         self.launching.insert(id.to_owned(), Instant::now());
         if once.prompt.is_some() || once.fork.is_some() || once.fresh {
             self.launch_once.insert(id.to_owned(), once);
@@ -2227,11 +2234,13 @@ impl App {
         match message {
             ServiceMsg::Frame(frame) => {
                 let id = frame.id.clone();
-                self.views.entry(id).or_default().apply(frame);
+                self.views.entry(id.clone()).or_default().apply(frame);
+                crate::works::lead::frame(self, &id);
             }
             ServiceMsg::Frame8(frame) => {
                 let id = frame.id.clone();
-                self.views.entry(id).or_default().apply8(frame);
+                self.views.entry(id.clone()).or_default().apply8(frame);
+                crate::works::lead::frame(self, &id);
             }
             ServiceMsg::Terminals(infos) => {
                 self.terms_rev += 1;
@@ -2263,6 +2272,7 @@ impl App {
                     }
                     if info.alive {
                         let launched_here = self.launching.remove(&info.id).is_some();
+                        if launched_here { crate::works::lead::started(self, &info.id); }
                         // It started: what its start used is spent.
                         self.launch_once.remove(&info.id);
                         // Started again (here, by another client or the restore):
@@ -2282,6 +2292,7 @@ impl App {
                     } else if self.launching.remove(&info.id).is_some() && info.exit_code != Some(0) {
                         self.notify(format!("Terminal exited immediately (code {:?}).", info.exit_code), true);
                     }
+                    if !info.alive { crate::works::lead::failed(self, &info.id, "terminal exited"); }
                     if !info.alive && self.owned_alive(&info.id) {
                         ended.push(info.id.clone());
                     }
@@ -2365,6 +2376,7 @@ impl App {
                 // Only a launch's errors name a terminal.
                 Some(id) => self.on_launch_error(&id, &message),
                 None => {
+                    crate::works::lead::input_error(self, &message);
                     // A todo change of this window refused (the book as it is follows): it is undone now.
                     if message.starts_with("Todo change ") {
                         crate::tasks::refused(self);
@@ -2456,6 +2468,7 @@ impl App {
         let name = self.doc.node(id).map(|n| n.name.clone()).unwrap_or_else(|| id.to_owned());
         let kept = if kept { " (its message is kept: start it again to send it)" } else { "" };
         self.notify(format!("“{name}” was not started: {reason}{kept}"), true);
+        crate::works::lead::failed(self, id, &reason);
     }
 
     /// A start the service refused: what it used only once (its first

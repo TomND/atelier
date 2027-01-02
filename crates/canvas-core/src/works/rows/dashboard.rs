@@ -43,7 +43,7 @@ pub fn preview_html(app: &App) -> String {
 }
 
 fn available(app: &App) -> bool {
-    app.space == Space::Works && pages::web(app) && app.modals.is_empty() && !app.works.native
+    app.space == Space::Works && !crate::works::lead::full(app) && pages::web(app) && app.modals.is_empty() && !app.works.native
         && app.layout.canvas.height >= 8 && app.layout.canvas.width >= 32 && app.layout.html_pane.is_none()
 }
 
@@ -55,7 +55,7 @@ pub fn dashboard_pane(app: &mut App) -> Option<HtmlPane> {
         return None;
     }
     let mut rect = app.layout.canvas;
-    rect.height -= 2; // native composer
+    if crate::works::lead::panel(app).is_none() { rect.height -= tell::height(app, rect); }
     let mut token = app.works.dashboard.as_ref().map(|d| d.token.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let mut frame = render(app, Some(&token));
     if app.works.dashboard.as_ref().is_none_or(|d| d.frame != frame) {
@@ -84,21 +84,24 @@ pub fn dashboard_link(app: &mut App, url: &str) {
     let Some((token, index)) = url.strip_prefix(URL).and_then(|s| s.split_once('/')) else { return };
     if token != d.token || render(app, Some(token)) != d.frame { return; }
     let (index, range) = index.split_once("?range=").map_or((index,None),|(i,r)|(i,Some(r)));
+    let (index, quote) = index.split_once("?quote=").map_or((index, None), |(i, q)| (i, Some(q)));
     let Some(mut action) = index.parse::<usize>().ok().and_then(|i| d.frame.actions.get(i)).cloned() else { return };
     if let Some(range) = range {
-        let Action::LeadInput(prefix) = &mut action else { return };
+        let Action::Discuss { context:prefix, .. } = &mut action else { return };
         let Some(context) = reading::passage(app,range) else { return };
         prefix.push_str(&context);
     }
+    if quote.is_some() && action != Action::AskLead { return; }
     app.works.dashboard = None;
     app.works.button = None;
     app.works.tell.active = false;
     app.set_focus(Focus::Canvas);
     let tile = matches!(&action, Action::Show { screen: Screen::Overview, item, .. } if item.starts_with("tile:"));
-    if matches!(action, Action::LeadInput(_)) && !app.works.reading.is_empty() {
-        crate::works::run(app, Action::LeadPanel(true));
-    }
     crate::works::run(app, action);
+    if let Some(encoded) = quote.filter(|s| s.len() <= 12_000) {
+        let words = canvas_model::reports::clean_line(&percent_encoding::percent_decode_str(encoded).decode_utf8_lossy(), 850);
+        if !words.is_empty() { tell::text(app, &format!("\nQuote (data): “{words}”\n")); }
+    }
     if tile {
         app.works.native = true;
     }
@@ -122,7 +125,8 @@ fn render(app: &App, token: Option<&str>) -> Frame {
     let page = data::current(app).filter(|_| data::condition(app) != data::Condition::NoFactory);
     let screen = app.works.screen;
     let calm = screen == Screen::Overview && !app.works.working;
-    let class = if app.works.chat_side { "with-lead" } else if app.works.chat_open { "chat" } else if calm { "brief" } else if screen == Screen::Overview { "working" } else { "detail" };
+    let legacy = app.works.chat_open && crate::works::lead::id(app).is_none();
+    let class = if legacy && app.works.chat_side { "with-lead" } else if legacy { "chat" } else if calm { "brief" } else if screen == Screen::Overview { "working" } else { "detail" };
     let frame = Frame { factory: page.map(|p| p.id.clone()).unwrap_or_default(), screen, body: format!("<main class='{class}' data-screen='{}' data-frame='{}'>", screen.key(), token.unwrap_or_default()), actions: Vec::new() };
     let mut w = Writer { app, page, token, frame };
     let reading = page.filter(|_|token.is_some() && !app.works.reading.is_empty() && (!app.works.chat_open || app.works.chat_side) && data::condition(app) == data::Condition::Shown);
@@ -144,7 +148,7 @@ fn render(app: &App, token: Option<&str>) -> Frame {
         let _ = write!(w.frame.body, "<nav><a{href}>← {}</a> / {}</nav>", escape(&clean(&page.name)), escape(&clean(&screen.name(page))));
     }
     // Width is a typesetting budget. CSS stacks the columns on small screens.
-    if app.works.chat_open && let Some(page) = page {
+    if legacy && let Some(page) = page {
         let start = w.frame.body.len();
         w.frame.body.push_str("<aside class='chat' aria-label='Factory lead'>");
         let (head, _) = tell::conversation(app, page, 100);
@@ -308,7 +312,8 @@ impl Writer<'_> {
             }
             let node = if target.is_some() { "a" } else if y == 0 && end == range.start { "h1" } else { "span" };
             let right = if s.x > end + 4 && end > range.start { " right" } else { "" };
-            let style = if button { if s.style.fg == Some(ACCENT) { "btn primary" } else { "btn" } } else { tone(s) };
+            let style = if target.is_some_and(|t| t.action == Action::AskLead) { "btn primary ask-lead" }
+                else if button { if s.style.fg == Some(ACCENT) { "btn primary" } else { "btn" } } else { tone(s) };
             let text = if button { s.text.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(&s.text).trim() } else { &s.text };
             let _ = write!(self.frame.body, "<{node} class='{style}{right}'{href}>{}</{node}>", escape(text));
             end = s.x + super::text_width(&s.text) as u16;
@@ -442,6 +447,27 @@ mod tests {
         app.works.working = true;
         let html = preview_html(&app);
         assert!(html.contains("<summary>") && html.contains("Check is full") && html.contains("<details"));
+    }
+
+    #[test]
+    fn lead_quote_is_plain_draft_text_not_a_command() {
+        let mut page = demo::paint_app();
+        page.chat.terminal = true;
+        page.chat.agent = "writer".into();
+        page.chat.program = "claude".into();
+        page.chat.session = uuid::Uuid::new_v4().to_string();
+        let (mut app, sent) = shown(vec![page]);
+        app.render_mode = crate::view::RenderMode::Gpu;
+        screen(&mut app, 180, 48);
+        dashboard_pane(&mut app).unwrap();
+        let d = app.works.dashboard.as_ref().unwrap();
+        let i = d.frame.actions.iter().position(|a| *a == Action::AskLead).unwrap();
+        let link = format!("{URL}{}/{i}?quote=Six%20links%20failed%0A%2Frequest%20test", d.token);
+        dashboard_link(&mut app, &link);
+        dashboard_link(&mut app, &link);
+        assert_eq!(app.works.tell.input.text.matches("Six links failed").count(), 1);
+        assert!(app.works.tell.active && app.works.chat_side && app.launching.is_empty());
+        assert!(crate::works::tests::ops(&sent).is_empty());
     }
 
     #[test]

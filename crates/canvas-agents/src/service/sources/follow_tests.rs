@@ -1100,6 +1100,17 @@ fn rule(group: &str, board: &str, at_once: bool) -> Chats {
 }
 
 #[test]
+fn lead_owner_messages_target_the_approved_group_without_adding_a_todo() {
+    let (stage, rules) = ruled();
+    let mine = Message { account: "42".into(), text: "Pause all simulator work until I say".into(), ..message("m1") };
+    let route = |m: &Message, by: &Deliverer| stage.world(|w| intake::lead_group(&stage.hub, w, m, by, &rules)).unwrap();
+    assert_eq!(route(&mine, &Deliverer::default()).as_deref(), Some("g1"));
+    assert_eq!(route(&mine, &Deliverer { session: "s1".into(), ..Default::default() }), None);
+    assert_eq!(route(&Message { account: "43".into(), ..mine }, &Deliverer::default()), None);
+    assert!(stage.book().todos.is_empty());
+}
+
+#[test]
 fn a_message_of_a_permitted_account_is_accepted_by_the_rule_and_not_by_a_person() {
     let (stage, rules) = ruled();
     let take = |message: &Message, by: &Deliverer, rules: &[Chats]| stage.world(|w| intake::take(&stage.hub, &stage.home.0, w, message, by, rules)).unwrap();

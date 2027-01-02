@@ -447,6 +447,10 @@ extracts the quote again from that edition before opening the lead draft.
 The original document still opens separately in the isolated viewer.
 While reading, the bottom input opens the lead. Tab cannot change that
 draft into a task. The side panel keeps the reading page beside the lead.
+The reading pages use the Factory thread picker. A discussion pins the
+subject or passage to the selected draft; **+ New thread** passes the same
+context to a new terminal. Activity links a receipt only to a saved session
+belonging to this factory. Opening that link does not resume the session.
 
 **Factory dashboard.** The GUI lays a script-free document over the Factory
 rows, inside the native sidebar and above the composer. `H` toggles the text
@@ -1166,3 +1170,11 @@ view over the viewer) with `CANVAS_GUI_SCREENS`.
 - Cursor blink, the Copilot-only hollow cursor for unfocused tiles, and
   hinting (text is grayscale, unhinted as in the spike).
 
+### Factory terminals and worker cards
+
+The Factory page leaves the terminal and its input outside the web view.
+The side pane uses 47% of wide layouts and 52% of narrower layouts. Both
+layouts use the same terminal tile and input path as the session box.
+`group_cards/live.rs` places temporary worker cards in unoccupied cells.
+Each card has one hit rectangle shared by the GPU and text painters. Full
+transcripts load only on demand; private terminal lines never enter a card.

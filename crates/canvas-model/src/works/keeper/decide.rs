@@ -1038,6 +1038,9 @@ impl<'a> Core<'a> {
                 let running = run.phase == Phase::Running;
                 let why = if let Some(why) = all {
                     Some(why)
+                } else if run.uses.iter().any(|id| self.s.resources.get(id).is_some_and(|r| r.owner_until_ms == Some(u64::MAX))) {
+                    // Also catches a run recovered after a restart. Timed reservations let users finish.
+                    Some(Why::Stop)
                 } else if closed {
                     Some(Why::Closed)
                 } else if self.yes_is_over(run) {

@@ -139,7 +139,11 @@ pub fn send(app: &mut App, op: Op) -> bool {
     let asked = asked_as(&op);
     let request = app.works.unanswered.iter().find(|(_, of)| **of == asked).map(|(id, _)| id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     app.works.unanswered.insert(request.clone(), asked);
-    app.bus_action(serde_json::json!({ "action": "works", "request": request, "op": op }));
+    let mut message = serde_json::json!({ "action": "works", "request": request, "op": op });
+    if let Op::Tell { kind: canvas_model::works::TellKind::Chat, text, .. } = &op {
+        message["lead_context"] = super::mentions::context(app, text).into();
+    }
+    app.bus_action(message);
     app.works.pending.insert(request, Pending { subject, factory, what: What::Works(op), at: Instant::now(), done: None });
     app.needs_draw = true;
     true
@@ -199,19 +203,31 @@ pub(crate) fn on_answer(app: &mut App, request: &str, ok: bool, message: &str) {
         return;
     }
     let shown = data::current(app).map(|f| f.id.clone()).unwrap_or_default();
+    let has_lead = super::tell::available(app);
     let Some(pending) = app.works.pending.get_mut(request) else { return };
     app.needs_draw = true;
     let (whole, message) = (message.to_owned(), super::rows::clean(message));
     if ok {
         pending.done = Some(Instant::now());
         match &pending.what {
-            // The words of a factory that is not shown now wait in its draft.
-            What::Works(Op::Tell { text, .. }) if pending.factory != shown => {
-                if app.works.drafts.get(&pending.factory).is_some_and(|draft| draft.trim() == text) {
-                    app.works.drafts.remove(&pending.factory);
+            What::Works(Op::Tell { text, kind, .. }) => {
+                use canvas_model::works::TellKind;
+                let matches = |dest: TellKind, draft: &str| {
+                    dest == *kind && draft.trim() == text || dest == TellKind::Chat && *kind == TellKind::Task && draft.trim().strip_prefix("/request ").map(str::trim) == Some(text.as_str())
+                };
+                if pending.factory == shown && matches(app.works.tell.kind, &app.works.tell.input.text) {
+                    app.works.tell.input = Default::default();
+                    if has_lead { super::tell::destination(app, TellKind::Chat); }
+                } else {
+                    for dest in [*kind, TellKind::Chat] {
+                        let key = (pending.factory.clone(), super::tell::kind_name(dest));
+                        if app.works.drafts.get(&key).is_some_and(|draft| matches(dest, &draft.text)) {
+                            app.works.drafts.remove(&key);
+                            break;
+                        }
+                    }
                 }
             }
-            What::Works(Op::Tell { text, kind, .. }) if app.works.tell.input.text.trim() == text || (*kind == canvas_model::works::TellKind::Task && app.works.tell.input.text.trim().strip_prefix("/request ").map(str::trim) == Some(text.as_str())) => app.works.tell.input = Default::default(),
             What::Works(Op::Answer { need, .. }) => {
                 app.works.notes.remove(&forms::of(&pending.factory, need));
             }

@@ -1069,11 +1069,15 @@ impl App {
             // row, stage, goal, loop or shelf summaries in a small group.
             let keep = if rows <= 5 { 1 } else if kind == CardKind::Tile { 4 } else { 5 };
             let live = facts.pages().filter(|p| facts.news_of(p) == News::Fresh).map(|p| p.runs.len().max(p.runs_total as usize)).sum::<usize>();
-            let reserve = live.min(rows.saturating_sub(keep) as usize) as u16;
+            let rich = facts.page.is_some_and(|p| p.chat.terminal) && facts.news() == News::Fresh && cols >= 24 && rows >= 4;
+            let reserve = if rich && kind == CardKind::Frame && live > 0 { rows.saturating_sub(4) }
+                else if rich { live.min(rows.saturating_sub(6) as usize) as u16 }
+                else { live.min(rows.saturating_sub(keep) as usize) as u16 };
             let budget = rows - reserve;
             let rows = match kind {
                 CardKind::Outline => Vec::new(),
                 _ if gpu && !row_fits(rect.w * scale, rect.h * scale) => Vec::new(),
+                CardKind::Tile | CardKind::Frame if rich => live::band(&facts, kind, cols, budget),
                 CardKind::Tile => tile_rows(&facts, cols, budget),
                 CardKind::Frame => {
                     let mut cache = self.levels.lanes.borrow_mut();

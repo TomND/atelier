@@ -101,7 +101,7 @@ impl App {
         if self.group_screen(group).3 <= 3 && let Some(factory) = self.factory_of(&group.id) {
             let count = self.live_count(factory);
             if count > 0 {
-                chips.push(chip(&format!(" ▶{count} "), Action::FactoryRuns { factory: factory.id.clone(), offset: 0 }, true));
+                chips.push(chip(&format!(" ▶{count} Live "), Action::FactoryRuns { factory: factory.id.clone(), offset: 0 }, true));
             }
         }
         let passives = self.group_passives(&group.id).len();

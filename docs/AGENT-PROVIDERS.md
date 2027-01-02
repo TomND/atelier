@@ -109,6 +109,18 @@ the current default.
 whose ids it fits when the canvas is read: a `provider/model` id to OpenCode,
 any other id to Copilot and Claude Code (which both got it before).
 
+## Factory lead terminals
+
+The lead uses the ordinary interactive provider command. The service identifies
+its box from the approved factory key and provider, preferring an existing
+conversation from before terminal integration. OpenCode's native ID is learned
+by the normal session watcher. The CLI receives `ATELIER_WORKS` and the box's
+session ID; Factory and todo operations use the named session's existing rights.
+The service records the lead attribution even before the next routing update.
+The initial prompt points to `.canvas/lead/CONTEXT.md` and `MEMORY.md`.
+Refreshes write the context file only. A launch race that finds an existing
+terminal rejects the unused first prompt explicitly so the client can retry.
+
 ## Canvas-wide agents and their skills
 
 Factory overview chat uses the approved agent and the same headless provider

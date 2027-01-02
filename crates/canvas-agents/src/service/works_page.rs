@@ -173,6 +173,8 @@ pub(super) fn routing_for(shared: &Shared, canvas: &str) -> Option<Routing> {
 /// window that just connected or opened another canvas ([`wake`]).
 pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
     let mut told = Told::default();
+    let mut refreshed = Instant::now();
+    let mut version = 0;
     loop {
         let chatting = lock(&shared.works_pages).values().any(|s| s.page.factories.iter().any(|f| f.chat.turns.last().is_some_and(|t| t.answer.is_empty())));
         let _ = wake.recv_timeout(if chatting { GAP } else { POLL });
@@ -206,6 +208,12 @@ pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
                     }
                 }
             }
+        }
+        let current = super::works::version(&shared);
+        if current != version || refreshed.elapsed() >= POLL {
+            version = current;
+            super::works::refresh_terminals(&shared);
+            refreshed = Instant::now();
         }
         std::thread::sleep(GAP.saturating_sub(started.elapsed()));
     }

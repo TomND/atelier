@@ -299,7 +299,7 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
 /// Who has a resource, since when, and until when.
 pub(crate) fn resource(r: &ResourceView, now: u64) -> Item {
     let since = if r.since_ms > 0 { format!(" for {}", format_age(r.since_ms, now)) } else { String::new() };
-    let until = if r.until_ms > now { format!(", {} left", format_age(now, r.until_ms)) } else { String::new() };
+    let until = if r.until_ms == u64::MAX { ", until release".into() } else if r.until_ms > now { format!(", {} left", format_age(now, r.until_ms)) } else { String::new() };
     let who = match r.by.as_str() {
         "" if r.ready => "free".into(),
         "" => "not ready".into(),

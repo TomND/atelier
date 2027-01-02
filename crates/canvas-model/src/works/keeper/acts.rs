@@ -88,6 +88,13 @@ impl Core<'_> {
                 rec.owner_since_ms = rec.owner_since_ms.filter(|_| had).or(Some(since_ms));
                 rec.owner_until_ms = Some(*until_ms);
             }
+            ControlAct::ClaimNow { resources } if resources.iter().all(|id| self.file().more.resources.contains_key(id)) => {
+                for resource in resources {
+                    let rec = self.s.resources.entry(resource.clone()).or_default();
+                    rec.owner_since_ms.get_or_insert(since_ms);
+                    rec.owner_until_ms = Some(u64::MAX);
+                }
+            }
             ControlAct::Release { resource } => {
                 if let Some(rec) = self.s.resources.get_mut(resource) {
                     (rec.owner_until_ms, rec.owner_since_ms) = (None, None);

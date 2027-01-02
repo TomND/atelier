@@ -680,13 +680,14 @@ impl World {
         }).map(drop)
     }
 
-    pub(super) fn chat(&self, request: &str, text: &str, by: &Actor) -> Result<(), String> {
+    pub(super) fn chat(&self, request: &str, text: &str, by: &Actor, looking_at: &str) -> Result<(), String> {
         if text.starts_with("/stop ") {
             self.asks.change(None, |asks| asks.chat_turn(request, text, by, now_ms()))?.ok_or("Stop was not saved")??;
             return Ok(());
         }
         let file = self.look_at_file()?;
         let agent = file.base.agents.get(&file.base.chat).ok_or("There is no approved chat agent.")?;
+        if canvas_model::agent::AgentKind::parse(&agent.program).is_some() { return Err("Open the factory lead terminal in an updated Atelier window.".into()); }
         let asks = self.asks.get()?;
         if !asks.chat_program.is_empty() && asks.chat_program != agent.program {
             return Err("The chat's original agent program is no longer selected.".into());
@@ -695,7 +696,12 @@ impl World {
             return Err("The lead is open in a terminal. Close that session before sending here.".into());
         }
         if text.trim() == "/act" { return Err("Say what the agent should do after /act.".into()); }
-        self.asks.change(None, |asks| asks.chat_turn(request, text, by, now_ms()))?.ok_or("Chat was not saved")??;
+        self.asks.change(None, |asks| {
+            let before = asks.chat.len();
+            let result = asks.chat_turn(request, text, by, now_ms());
+            if let Some(turn) = asks.chat.get_mut(before) { looking_at.clone_into(&mut turn.looking_at); }
+            result
+        })?.ok_or("Chat was not saved")??;
         Ok(())
     }
 
@@ -1377,13 +1383,10 @@ impl Hands for World {
                     }
                 }) { return RunFact::Unknown(why); }
             }
-            let stream = super::chat::output(dir, &spec.chat);
-            if let Some(session) = stream.session.filter(|_| spec.conversation.is_none() && self.asks.get().is_ok_and(|a| a.chat_session.is_empty()))
-                && let Err(why) = self.asks.change(None, |asks| asks.chat_session = session)
-            { return RunFact::Unknown(why); }
-            if let RunFact::Result(Outcome::Good, None, flags) = &fact && !stream.text.is_empty() {
+            let line = super::chat::output(dir, &spec.chat);
+            if let RunFact::Result(Outcome::Good, None, flags) = &fact && !line.is_empty() {
                 use canvas_model::works::keeper::talk::{Report, Word};
-                return RunFact::Result(Outcome::Good, Some(Report { line: stream.text, result: Word::Done, ..Default::default() }), flags.clone());
+                return RunFact::Result(Outcome::Good, Some(Report { line, result: Word::Done, ..Default::default() }), flags.clone());
             }
         }
         // The work of a maker counts when code has seen what it changed.
@@ -1545,7 +1548,8 @@ impl Hands for World {
                 let text = if send.is_empty() { Some(String::new()) } else { self.outside.brief_words(words) };
                 let Some(text) = text else { return Applied::Waits };
                 let sent = self.outside.brief(day, words);
-                if matches!(sent, Ok(true)) && lock(&self.file).more.lead_brief && self.stop() == Stop::No {
+                let scripted = { let f = lock(&self.file); f.more.lead_brief && f.base.agents.get(&f.base.chat).is_some_and(|a| canvas_model::agent::AgentKind::parse(&a.program).is_none()) };
+                if matches!(sent, Ok(true)) && scripted && self.stop() == Stop::No {
                     let request = format!("lead-brief:{day}");
                     let prompt = format!("/read Review the daily brief for {day}. In at most 100 words, explain what matters and why. Do not act.");
                     if let Err(why) = self.asks.change(None, |asks| {
