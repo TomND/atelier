@@ -352,7 +352,7 @@ fn questions(facts: &Facts, state: Option<&KeeperState>, clock: &Clock) -> Vec<R
             0 => NoteState::Question,
             _ => NoteState::Accepted,
         },
-        at_ms: told.at_ms.max(told.answered_ms),
+        at_ms: told.at_ms,
         question: true,
         answer: (told.answered_ms > 0).then(|| NoteAnswer { text: told.answer.clone(), at_ms: told.answered_ms }),
         ..RequestView::default()

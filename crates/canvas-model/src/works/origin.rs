@@ -98,7 +98,7 @@ fn input(t: &Todo, verified: bool, migration: u64) -> Instruction {
 
 pub fn decision(n: &super::NeedView) -> bool {
     matches!(n.kind, NeedKind::Decide | NeedKind::Approve | NeedKind::Do | NeedKind::Standing | NeedKind::Proposal)
-        && (!n.choices.is_empty() || !n.lines.is_empty() || matches!(n.kind, NeedKind::Standing | NeedKind::Proposal))
+        && (!n.title.is_empty() || !n.lines.is_empty())
 }
 
 pub fn ledger<'a>(p: &FactoryPage, todos: impl Iterator<Item=&'a Todo>, migration: u64, reports: &[crate::reports::Report]) -> Ledger {
@@ -110,7 +110,7 @@ pub fn ledger<'a>(p: &FactoryPage, todos: impl Iterator<Item=&'a Todo>, migratio
     for &t in all.values() {
         let mut root = t;
         for _ in 0..32 {
-            if root.level != Level::Step || discovery(root) || root.origin.is_some() { break; }
+            if root.level != Level::Step || discovery(root) || root.origin.is_some() || root.created_ms > 0 && root.created_ms <= migration { break; }
             let Some(parent) = root.parent.as_deref().and_then(|id| all.get(id)) else { break };
             if parent.level == Level::Goal { break; }
             root = parent;
@@ -128,7 +128,7 @@ pub fn ledger<'a>(p: &FactoryPage, todos: impl Iterator<Item=&'a Todo>, migratio
         l.items.insert(t.id.clone(), Demand { origin:a.origin, request:a.id.clone() });
         if t.status == Status::Done && t.level == Level::Step && let Some(at) = t.done_ms { a.checkpoint(at, &t.title); }
         for note in t.log.iter().filter(|n| n.kind == LogKind::Note) { a.checkpoint(note.ms, &note.text); }
-        if t.status.open() && let Some(why) = &t.blocked { a.next.clone_from(why); a.state = "Waiting".into(); }
+        if root.status.open() && t.status.open() && let Some(why) = &t.blocked { a.next.clone_from(why); a.state = "Waiting".into(); }
         for (kind, target, at, by) in t.proof.iter().map(|v| (v.kind.as_str(), &v.target, v.checked_ms, v.checked_by.as_deref()))
             .chain(t.prs().map(|v| ("pr", &v.target, None, None))) {
             if target.is_empty() { continue; }
@@ -137,23 +137,34 @@ pub fn ledger<'a>(p: &FactoryPage, todos: impl Iterator<Item=&'a Todo>, migratio
             if !out.requests.contains(&a.id) { out.requests.push(a.id.clone()); }
         }
     }
-    let root = |id: &str| l.items.get(id).map(|d| d.request.as_str()).unwrap_or("");
+    for q in p.requests.iter().filter(|q| q.question) {
+        let answer = q.answer.as_ref();
+        entries.entry(q.id.clone()).or_insert_with(|| Entry { id:q.id.clone(), title:q.title.clone(), words:q.words.clone(), channel:"Question".into(),
+            at_ms:q.at_ms, origin:if p.source == super::PageSource::Engine { Source::Owner } else { Source::Unknown },
+            state:if answer.is_some() { "Done" } else { q.state.word() }.into(), last:answer.map(|v| v.text.clone()).unwrap_or_default(),
+            last_ms:answer.map_or(0, |v| v.at_ms), ..Default::default() });
+    }
+    let questions: HashMap<_,_> = p.requests.iter().filter(|q| q.question).map(|q| (q.id.as_str(),q.id.as_str())).collect();
+    let root = |id: &str| l.items.get(id).map(|d| d.request.as_str()).or_else(|| questions.get(id).copied()).unwrap_or("");
     for r in reports.iter().filter(|r| r.factory == p.id && !p.id.is_empty() || r.factory.is_empty() && !p.group.is_empty() && r.group == p.group) {
         let out = results.entry(("report".into(), r.id.clone())).or_default();
         let id = root(&r.asked);
         if !id.is_empty() && !out.requests.iter().any(|x| x == id) { out.requests.push(id.into()); }
         *out = Output { kind:"report".into(), target:r.id.clone(), title:r.title.clone(), author:r.source_name.clone(), at_ms:r.created_ms, detail:r.preview.clone(), requests:std::mem::take(&mut out.requests), ..Default::default() };
     }
-    for ready in &p.ready {
-        let id = root(&ready.id);
+    let rounds = p.rounds.iter().flat_map(|r| &r.notes).filter(|n| n.state == super::NoteState::Ready).map(|n| (&n.todo,&n.words,&n.try_it));
+    let reviews = p.needs.iter().filter(|n| n.kind == NeedKind::Review).map(|n| (&n.todo,&n.title,&n.reason));
+    for (todo,title,detail) in p.ready.iter().map(|r| (&r.id,&r.title,&r.try_it)).chain(rounds).chain(reviews) {
+        let id = root(todo);
         let Some(a) = entries.get_mut(id) else { continue };
-        let t = all[ready.id.as_str()];
+        let Some(t) = all.get(todo.as_str()) else { continue };
         let key = t.proof.first().map(|v| (v.kind.clone(),v.target.clone())).unwrap_or_else(|| ("result".into(), t.id.clone()));
-        let out = results.entry(key.clone()).or_insert_with(|| Output { kind:key.0, target:key.1, requests:vec![id.into()], title:ready.title.clone(), at_ms:t.done_ms.unwrap_or(t.updated_ms), ..Default::default() });
-        out.review.clone_from(&ready.id);
-        out.detail.clone_from(&ready.try_it);
+        let out = results.entry(key.clone()).or_insert_with(|| Output { kind:key.0, target:key.1, requests:vec![id.into()], title:title.clone(), at_ms:t.done_ms.unwrap_or(t.updated_ms), ..Default::default() });
+        if !out.review.is_empty() { continue; }
+        out.review.clone_from(todo);
+        if !detail.is_empty() { out.detail.clone_from(detail); }
         a.state = "Waiting for you".into();
-        a.next.clone_from(&ready.try_it);
+        a.next.clone_from(detail);
     }
     l.outputs = results.into_values().collect();
     l.outputs.sort_by_key(|r| (r.review.is_empty(), std::cmp::Reverse(r.at_ms)));
@@ -162,7 +173,7 @@ pub fn ledger<'a>(p: &FactoryPage, todos: impl Iterator<Item=&'a Todo>, migratio
     }
     let mut rank = 0;
     for run in &p.runs {
-        if let Some(a) = entries.get_mut(root(&run.todo)) && matches!(run.state, None | Some(RunState::Running)) {
+        if let Some(a) = entries.get_mut(root(&run.todo)) && run.live_state() == RunState::Running {
             if a.runs.is_empty() { rank += 1; a.rank = rank; a.why = "Already running.".into(); }
             a.runs.push(run.id.clone());
             a.state = "Working".into();
@@ -176,28 +187,32 @@ pub fn ledger<'a>(p: &FactoryPage, todos: impl Iterator<Item=&'a Todo>, migratio
         if a.rank != 0 { continue; }
         rank += 1;
         a.rank = rank;
-        let t = all[id.as_str()];
+        let Some(t) = all.get(id.as_str()) else { continue };
         a.why = if t.live { "Do it now" } else if t.round.is_some() { "Open round" } else if a.origin == Source::Owner { "Your request" } else if discovery(t) { "Factory discovery" } else { "Queue order" }.into();
-        if let Some(why) = waits.get(id).filter(|s| !s.is_empty()) { a.why = format!("{} · {why}", a.why); }
+        if let Some(why) = waits.get(id).filter(|s| !s.is_empty() && s.as_str() != super::keeper::queue::Waits::Ready.words()) {
+            a.why = format!("{} · {why}", a.why);
+            a.state = "Waiting".into();
+            a.next = format!("{} · {why}",t.title);
+        }
         if a.next.is_empty() { a.next = format!("Plan #{rank} · {}", t.title); }
     }
     for hold in &p.held {
         for id in &hold.ids {
-            if let Some(a) = entries.get_mut(root(id)) && a.rank == 0 && all[a.id.as_str()].status.open() {
+            if let Some(a) = entries.get_mut(root(id)) && a.rank == 0 && all.get(a.id.as_str()).is_some_and(|t| t.status.open()) {
                 a.state = if hold.aside { "Aside" } else { "Stopped" }.into();
                 a.next = format!("{} · {}", hold.by, hold.why);
                 if !hold.aside { a.stopped.push(id.clone()); }
             }
         }
     }
-    for n in p.needs.iter().filter(|n| decision(n)) {
+    for n in p.needs.iter().flat_map(|n| std::iter::once(n).chain(&n.lines)).filter(|n| decision(n)) {
         if let Some(a) = entries.get_mut(root(&n.todo)) {
             a.decision.clone_from(&n.id);
             a.state = "Waiting for you".into();
             a.next.clone_from(&n.title);
         }
     }
-    l.requests = entries.into_values().filter(|a| all[a.id.as_str()].level != Level::Goal).collect();
+    l.requests = entries.into_values().filter(|a| all.get(a.id.as_str()).is_none_or(|t| t.level != Level::Goal)).collect();
     l.requests.sort_by_key(|a| std::cmp::Reverse(a.at_ms));
     l
 }
@@ -209,6 +224,23 @@ mod tests {
 
     fn request(id: &str, at: u64) -> Todo {
         Todo { id: id.into(), title: id.into(), created_ms: at, level: Level::Request, ..Default::default() }
+    }
+
+    #[test]
+    fn a_round_and_review_are_outputs_not_decisions_and_waits_name_the_block() {
+        use super::super::{NeedView, NoteState, NoteView, RoundView, WaitView};
+        let p = FactoryPage {
+            queue:vec!["step".into()], waits:vec![WaitView { id:"step".into(), why:"Waiting for the printer".into(), ..Default::default() }],
+            rounds:vec![RoundView { notes:vec![NoteView { todo:"check".into(), words:"Check margins".into(), build:"Edition 4".into(), state:NoteState::Ready, try_it:"Read page 5".into(), ..Default::default() }], ..Default::default() }],
+            needs:vec![NeedView { kind:NeedKind::Review, todo:"check".into(), ..Default::default() }], ..Default::default()
+        };
+        let items = [request("step", 1),request("check", 2)];
+        let l = ledger(&p,items.iter(),0,&[]);
+        assert_eq!(l.outputs.len(),1);
+        assert_eq!(l.requests[0].next,"Read page 5");
+        assert_eq!(l.requests[1].state,"Waiting");
+        assert!(l.requests[1].next.contains("printer"));
+        assert!(!decision(&p.needs[0]));
     }
 
     #[test]

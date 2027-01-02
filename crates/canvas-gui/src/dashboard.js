@@ -10,7 +10,7 @@ function applyFactoryPatch(change, overview) {
     block.innerHTML = change.insert.join('');
     if (block.content.childElementCount !== change.insert.length) return 'resync';
     const active = document.activeElement;
-    if (root.overviewState) root.overviewState.focus = active.matches('.factory-overview input');
+    if (root.overviewState) root.overviewState.focus = active?.matches('.factory-overview input');
     const open = new Set(Array.from(root.querySelectorAll('details[open] summary'), s => s.querySelector('b')?.textContent));
     root.setAttribute('aria-busy', 'true');
     root.insertBefore(block.content, rows[change.at] || null);
@@ -29,6 +29,9 @@ function applyFactoryPatch(change, overview) {
     if (model && !model.dataset.mounted) {
         overview(root, JSON.parse(model.content.textContent));
         model.dataset.mounted = 'true';
+        for (const detail of root.querySelectorAll('.factory-overview details')) {
+            if (open.has(detail.querySelector('summary b')?.textContent)) detail.open = true;
+        }
     }
     // Never transfer keyboard focus to the action now occupying a removed row.
     if (active && !active.isConnected && document.activeElement === document.body) { root.tabIndex = -1; root.focus({preventScroll:true}); }

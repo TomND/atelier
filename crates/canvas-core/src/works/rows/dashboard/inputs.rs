@@ -5,6 +5,25 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::fmt::Write;
 
+/// A repaint with no new service snapshot must not walk the whole board.
+/// Link dispatch still re-renders and compares the complete frame.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Stamp {
+    arrived: std::time::Instant,
+    factory: String,
+    book: Option<u64>,
+    reports: Option<u64>,
+    stale: Option<&'static str>,
+}
+
+pub(super) fn stamp(app: &super::App) -> Option<Stamp> {
+    if app.works.screen != Screen::Overview || app.works.working || app.works.chat_open || app.demo { return None; }
+    let page = data::current(app)?;
+    if page.source == PageSource::Group { return None; }
+    Some(Stamp { arrived:app.works.arrived?, factory:page.id.clone(), book:crate::tasks::book(app).map(|b| b.rev),
+        reports:app.reports.inbox.as_ref().map(|s| s.version), stale:data::off(app,page) })
+}
+
 fn slot(w: &mut Writer, action: Action) -> usize {
     let i = w.frame.actions.len();
     w.frame.actions.push(action);
@@ -29,12 +48,9 @@ pub(super) fn write(w: &mut Writer, p: &FactoryPage) {
     // A watched factory can send requests without a local board. Its time is
     // an update time; it cannot supply a verified owner or the original date.
     for r in &p.requests {
-        if l.items.contains_key(&r.id) { continue; }
-        let answered = r.answer.as_ref();
+        if r.question || l.items.contains_key(&r.id) { continue; }
         l.requests.push(Entry { id:r.id.clone(), title:r.title.clone(), words:if r.words.is_empty() { r.title.clone() } else { r.words.clone() },
-            channel:if r.question { "Question" } else { "Factory" }.into(), origin:if r.question && p.source == PageSource::Engine { Source::Owner } else { Source::Unknown },
-            at_ms:if r.question { r.at_ms } else { 0 }, state:r.state.word().into(), last:answered.map(|v| v.text.clone()).unwrap_or_default(),
-            last_ms:answered.map_or(0,|v| v.at_ms), next:r.stage.clone(), ..Default::default() });
+            channel:"Factory".into(), origin:Source::Unknown, state:r.state.word().into(), next:r.stage.clone(), ..Default::default() });
     }
     l.requests.sort_by_key(|a| std::cmp::Reverse(a.at_ms));
     let by_id: HashMap<_,_> = l.requests.iter().map(|a| (a.id.as_str(),a)).collect();
@@ -67,18 +83,19 @@ pub(super) fn write(w: &mut Writer, p: &FactoryPage) {
         let open = if o.kind == "report" && reports.iter().any(|r| r.id == o.target) { Some(Action::OpenReport(o.target.clone())) }
             else if web(&o.target) { Some(Action::OpenProof(o.target.clone())) }
             else if let Some(proof) = p.ready.iter().chain(&p.quiet).flat_map(|r| &r.proof).find(|v| !v.open.is_empty() && v.text == format!("{}: {}",o.kind,o.target)) { Some(Action::OpenProof(proof.open.clone())) }
+            else if let Some(note) = p.rounds.iter().flat_map(|r| &r.notes).find(|n| !o.review.is_empty() && n.todo == o.review) { Some(overview::show(Screen::Round,&note.id)) }
+            else if let Some(n) = p.needs.iter().find(|n| !o.review.is_empty() && n.todo == o.review) { Some(overview::show(Screen::Needs,&n.id)) }
             else if !o.review.is_empty() { Some(overview::show(Screen::Needs,&format!("ready:{}",o.review))) }
             else { None };
         if let Some(action) = open { row["open"] = slot(w,action).into(); }
         row["ask"] = point(w,"output",&o.target).into();
         row
     }).collect();
-    let mut decisions = 0;
-    let needs:Vec<_> = p.needs.iter().filter(|n| origin::decision(n)).map(|n| {
-        decisions += n.lines.len().max(1) + n.more as usize;
+    let decisions:usize = p.needs.iter().filter(|n| origin::decision(n)).map(|n| n.lines.len().max(1) + n.more as usize).sum();
+    let needs:Vec<_> = p.needs.iter().flat_map(|n| if n.lines.is_empty() { std::slice::from_ref(n) } else { n.lines.as_slice() }).filter(|n| origin::decision(n)).map(|n| {
         let request = owner(&n.todo);
         unknown |= request.is_none();
-        json!({"title":n.title,"reason":n.reason,"request":request.map(|a| &a.id),"open":slot(w,overview::show(Screen::Needs,&n.id)),"ask":point(w,"decision",&n.id)})
+        json!({"title":n.title,"reason":n.reason,"request":request.map(|a| &a.id),"open":slot(w,overview::show(Screen::Needs,&n.id)),"ask":point(w,"decision",&format!("{} (revision {})",n.id,n.rev))})
     }).collect();
     let stale = data::off(w.app,p);
     let mut warnings = p.gaps.clone();
@@ -90,7 +107,8 @@ pub(super) fn write(w: &mut Writer, p: &FactoryPage) {
     let now = w.app.works.page.as_ref().map_or(0,|page| page.sent_ms);
     let mut model = json!({"name":p.name,"key":p.id,"now":now,"state":p.state.word(),"requests":requests,"runs":runs,"runsTotal":p.runs_total.max(runs.len() as u32),
         "unknownLive":stale.is_some() || p.state==RunState::Unknown || p.runs.iter().any(|r| r.live_state()==RunState::Unknown),"outputs":outputs,
-        "needs":needs,"decisions":decisions,"unknownNeeds":p.needs_unknown || stale.is_some(),"hasUnknown":unknown,"stale":warnings.join(" · "),
+        "needs":needs,"decisions":decisions,"unknownNeeds":p.needs_unknown || stale.is_some() || p.needs_total as usize > p.needs.len(),"hasUnknown":unknown,"stale":warnings.join(" · "),
+        "readOnly":stale.is_some() || p.source == PageSource::Watched || crate::works::looks_only(w.app),"wrongTotal":p.wrong_total,"outputsTotal":outputs.len(),
         "wrong":p.wrong.iter().map(|item| &item.text).collect::<Vec<_>>(),"working":slot(w,Action::View {working:true}),"lead":slot(w,Action::LeadPanel(true)),
         "health":slot(w,overview::show(Screen::Health,"")),"round":slot(w,overview::show(Screen::Round,""))});
     let start = w.frame.body.len();
@@ -98,7 +116,26 @@ pub(super) fn write(w: &mut Writer, p: &FactoryPage) {
     if text.len() > 850_000 {
         // Keep source counts and IDs when a verbose board exceeds the host budget.
         for row in model["requests"].as_array_mut().into_iter().flatten().filter(|r| r["origin"] != "owner" && r["rank"].is_null()) {
-            if let Some(obj) = row.as_object_mut() { obj.retain(|k,_| matches!(k.as_str(),"id"|"origin"|"board"|"ask"|"at_ms"|"state")); }
+            if let Some(obj) = row.as_object_mut() { obj.retain(|k,_| matches!(k.as_str(),"id"|"origin"|"board"|"ask"|"at_ms"|"state"|"words")); }
+            row["words"] = json!(canvas_model::reports::clean_line(row["words"].as_str().unwrap_or_default(),80));
+        }
+        if let Some(list) = model["outputs"].as_array_mut() { list.truncate(100); }
+        text = escape(&model.to_string());
+    }
+    if text.len() > 850_000 {
+        let important = |id:&str| by_id.get(id).is_some_and(|a| a.origin == Source::Owner || a.rank != 0 || !a.runs.is_empty());
+        let mut counts = HashMap::new();
+        for a in &l.requests { *counts.entry(a.origin).or_insert(0usize) += 1; }
+        model["counts"] = json!(counts);
+        if let Some(rows) = model["requests"].as_array_mut() {
+            rows.sort_by_key(|r| !important(r["id"].as_str().unwrap_or_default()));
+            rows.truncate(400);
+            rows.sort_by_key(|r| std::cmp::Reverse(r["at_ms"].as_u64()));
+            for r in rows {
+                for field in ["words","last","next","why"] {
+                    if let Some(value) = r[field].as_str() { r[field] = json!(canvas_model::reports::clean_line(value,300)); }
+                }
+            }
         }
         text = escape(&model.to_string());
     }

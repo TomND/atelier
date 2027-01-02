@@ -30,6 +30,7 @@ pub(in crate::works) struct Dashboard {
     token: String,
     frame: Frame,
     html: Arc<String>,
+    inputs: Option<inputs::Stamp>,
 }
 
 fn escape(s: &str) -> String {
@@ -55,6 +56,10 @@ pub fn dashboard_pane(app: &mut App) -> Option<HtmlPane> {
     }
     let mut rect = app.layout.canvas;
     rect.height -= 2; // native composer
+    let inputs = inputs::stamp(app);
+    if inputs.is_some() && let Some(d) = &app.works.dashboard && inputs == d.inputs {
+        return Some(HtmlPane { rect, id: format!("dashboard/{}", d.token), origin: HtmlOrigin::Dashboard, source: HtmlSource::Document(d.html.clone()) });
+    }
     let mut token = app.works.dashboard.as_ref().map(|d| d.token.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let mut frame = render(app, Some(&token));
     if app.works.dashboard.as_ref().is_none_or(|d| d.frame != frame) {
@@ -69,7 +74,9 @@ pub fn dashboard_pane(app: &mut App) -> Option<HtmlPane> {
             app.works.dashboard = None;
             return None;
         }
-        app.works.dashboard = Some(Dashboard { token, frame, html });
+        app.works.dashboard = Some(Dashboard { token, frame, html, inputs });
+    } else if let Some(d) = &mut app.works.dashboard {
+        d.inputs = inputs;
     }
     let d = app.works.dashboard.as_ref()?;
     Some(HtmlPane { rect, id: format!("dashboard/{}", d.token), origin: HtmlOrigin::Dashboard, source: HtmlSource::Document(d.html.clone()) })
@@ -406,6 +413,26 @@ fn chart(out: &mut String, values: &[f64], limit: Option<f64>) {
 mod tests {
     use super::*;
     use crate::works::{demo, tests::{screen, shown}};
+
+    #[test]
+    fn overview_context_is_a_draft_and_large_imports_fit_the_frame() {
+        use canvas_model::todos::{Board, Todo, TodoBook, Migration};
+        let mut page = demo::paint_app();
+        page.chat.agent = "writer".into();
+        let (mut app, sent) = shown(vec![page]);
+        let todos = (1..=2450).map(|i| Todo { id:format!("B-{i}"), board:"b".into(), title:format!("Imported item {i} </template><script>"), created_ms:i, ..Default::default() }).collect();
+        app.bus.todos = Some(TodoBook { boards:vec![Board { id:"b".into(), canvas_groups:vec!["g-paint".into()], ..Default::default() }], todos, migration:Some(Migration { ms:3000, ..Default::default() }), ..Default::default() });
+        app.render_mode = crate::view::RenderMode::Gpu;
+        screen(&mut app, 120, 40);
+        dashboard_pane(&mut app).unwrap();
+        let d = app.works.dashboard.as_ref().unwrap();
+        assert!(d.html.contains("<template data-overview>") && !d.html.contains("<script>"));
+        let i = d.frame.actions.iter().position(|a| matches!(a, Action::LeadContext(text) if text.contains("B-2450"))).unwrap();
+        let url = format!("{URL}{}/{i}",d.token);
+        dashboard_link(&mut app,&url);
+        assert!(app.works.chat_side && app.works.tell.input.text.contains("B-2450"));
+        assert!(crate::works::tests::ops(&sent).is_empty());
+    }
 
     #[test]
     fn every_screen_has_a_title_and_an_inert_preview() {

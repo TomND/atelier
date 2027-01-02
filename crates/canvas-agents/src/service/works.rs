@@ -608,6 +608,7 @@ impl Outside for Desk {
         let brief = calm::brief_markdown(&page, now, 300);
         Some(serde_json::json!({"state":page.state,"summary":page.summary,"stages":page.stages,"runs":page.runs,
             "brief":brief,"health":page.health,"failed":page.failed,"needs_total":page.needs_total,"queue_total":page.queue_total,
+            "queue":page.queue,"held":page.held,"resources":page.resources,"emergency":page.emergency,"ready":page.ready,
             "waits":page.waits,"loops":page.loops,"needs":page.needs,"goals":page.goals,"requests":page.requests}).to_string())
     }
 }

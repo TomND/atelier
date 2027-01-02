@@ -73,12 +73,14 @@ function factoryOverview(root, data) {
         const out = d.outputs.filter(o=>o.requests.length?o.requests.some(id=>match(byId.get(id))):match(null));
         const waiting = out.filter(o=>o.review), recent = out.filter(o=>!o.review);
         const count = d.decisions ?? d.needs.length;
-        const filters = Object.entries(sources).filter(([id])=>id!=='unknown'||s.source===id||d.hasUnknown||d.requests.some(a=>a.origin===id)).map(([id,name])=>`<button class="filter ${s.source===id?'active':''}" data-cmd="filter" data-id="${id}" aria-pressed="${s.source===id}">${name}<span>${id==='all'?d.requests.length:d.requests.filter(a=>a.origin===id).length}</span></button>`).join('');
+        const totalInputs = d.counts ? Object.values(d.counts).reduce((x,y)=>x+y,0) : d.requests.length;
+        const countFor = id => id==='all'?totalInputs:d.counts?.[id]??d.requests.filter(a=>a.origin===id).length;
+        const filters = Object.entries(sources).filter(([id])=>id!=='unknown'||s.source===id||d.hasUnknown||countFor(id)).map(([id,name])=>`<button class="filter ${s.source===id?'active':''}" data-cmd="filter" data-id="${id}" aria-pressed="${s.source===id}">${name}<span>${countFor(id)}</span></button>`).join('');
         const more = (id,n,max=3) => n>max?`<div class="base">${button(`Show all ${n} →`,'view',id)}</div>`:'';
         const title = {overview:'Working overview',asks:'Your asks',outputs:'Outputs',plan:'Priorities',runs:'Now'}[s.view];
         const total = s.source==='all' ? d.runsTotal ?? runs.length : runs.length;
         const summary = ledger?'Newest first · Sorted by the original request time':`${d.unknownLive?'Live state unknown':`${total} agent${total===1?'':'s'} working`} &nbsp; · &nbsp; ${waiting.length} to review &nbsp; · &nbsp; <span class="amber">${d.unknownNeeds?'Decisions unknown':count?`${count} open decision${count===1?'':'s'}`:'No open decisions'}</span>`;
-        const header = `<header><nav><span class="flex brand"><svg class="logo" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M2 21V9l8 5V9l8 5V4h6v19H2zM6 19h4m4 0h4"/></svg><b>Factory</b></span><span class="sep">/</span><b>${esc(d.name)}</b><span class="tabs">${button('Overview','view','overview','tab'+(home?' active':''))}${button('Your asks','view','asks','tab'+(ledger?' active':''))}</span></nav><span class="push meta wide">${date(d.now)} · ${time(d.now)}</span><span class="mint wide">${d.stale?'Read only':'✓ Connected'}</span>${link('&gt;_ &nbsp; Talk to lead',d.lead,'')}</header>`;
+        const header = `<header><nav><span class="flex brand"><svg class="logo" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M2 21V9l8 5V9l8 5V4h6v19H2zM6 19h4m4 0h4"/></svg><b>Factory</b></span><span class="sep">/</span><b>${esc(d.name)}</b><span class="tabs">${button('Overview','view','overview','tab'+(home?' active':''))}${button('Your asks','view','asks','tab'+(ledger?' active':''))}</span></nav><span class="push meta wide">${date(d.now)} · ${time(d.now)}</span><span class="mint wide">${d.readOnly?'Read only':'✓ Connected'}</span>${link('&gt;_ &nbsp; Talk to lead',d.lead,'')}</header>`;
         const tools = `<div class="flex summary"><h1>${title}</h1><span class="meta">${summary}</span><span class="push meta">${home?'Updated at '+time(d.now):button('← Overview','view','overview')}</span></div><div class="tools"><span class="label">Source</span><div class="filters">${filters}</div>${s.source!=='all'||s.query?button('Clear filter','filter','all'):''}<span class="push meta">${ledger?'<input type="search" placeholder="Search requests and updates" aria-label="Search requests">':`${items.length} of ${d.requests.length} requests · All sections`}</span></div>`;
         let body;
         if (ledger) body = '<section><div class="head ledger label"><span>Source / time</span><span>Original request</span><span>State / priority</span><span>Last update and next step</span><span>Open</span></div><div class="rows"></div></section>';
@@ -87,7 +89,8 @@ function factoryOverview(root, data) {
         ${s.source==='all'?['factory','imported','unknown'].map(k=>{const group=items.filter(a=>a.origin===k);return group.length?`<section><details class="base"><summary><b>${sources[k]}</b> · ${group.length}</summary>${group.slice(0,3).map(ask).join('')}${button('Show all →','filter',k)}</details></section>`:''}).join(''):''}</div>
         <div class="stack"><section>${head(1,'Priorities',plan.length,'Order across all sources')}${plan.slice(0,3).map(priority).join('')||empty('No rank')}${more('plan',plan.length)}</section><section>${head(2,'Now',total,'Active agents')}${runs.slice(0,3).map(agent).join('')||empty(d.unknownLive?'Live state unknown':'Idle')}${more('runs',runs.length)}</section></div>
         <section class="outputs">${head(3,'Outputs',out.length,button('All outputs →','view','outputs'))}<div class="sub label ${waiting.length?'amber':''}">Waiting for your review · ${waiting.length}</div>${waiting.slice(0,1).map(result).join('')||'<p></p>'}${more('outputs',waiting.length,1)}<div class="sub label recent">Recent results</div>${recent.slice(0,3).map(result).join('')||empty('No output yet')}</section></div>`;
-        const footer = `<footer><span>${esc(d.name)} · ${esc(d.state)}</span>${link('WENT WRONG · '+(d.wrong.length?d.wrong.length:d.stale?'Unknown':'✓ No failures'),d.health)}<span>Stopped requests: ${d.requests.filter(a=>a.state==='Stopped').length}</span>${link('Round',d.round)}${link('Working view',d.working)}${link('Health',d.health)}</footer>`;
+        const footer = `<footer><span>${esc(d.name)} · ${esc(d.state)}</span>${link('WENT WRONG · '+(d.wrongTotal||d.wrong.length||(d.stale?'Unknown':'✓ No failures')),d.health)}<span>Stopped requests: ${d.requests.filter(a=>a.state==='Stopped').length}</span>${link('Round',d.round)}${link('Working view',d.working)}${link('Health',d.health)}</footer>`;
+        if (d.counts || d.outputsTotal>d.outputs.length) body=`<p class="amber">Preview: ${d.requests.length} of ${totalInputs} inputs · ${d.outputs.length} of ${d.outputsTotal} outputs. Ask the lead for the full record.</p>`+body;
         box.innerHTML = header+`<div class="body">${d.stale?`<p class="amber">${esc(d.stale)}</p>`:''}${d.wrong.slice(0,3).map(w=>`<p class="amber">! ${cap(w)}</p>`).join('')}${tools}${body}${footer}</div><dialog aria-labelledby="overview-title"></dialog>`;
         if (ledger) { box.querySelector('input').value=s.query; rows(); }
         if (s.modal) show(...s.modal);
@@ -109,7 +112,7 @@ function factoryOverview(root, data) {
         dlg.onclose=()=>{if(dlg.isConnected)s.modal=null;};
         if(!dlg.open) dlg.showModal();
     }
-    box.onclick = e => {
+    box.addEventListener('click', e => {
         const target=e.target.closest('[data-cmd]');
         if(!target) return;
         const {cmd,id}=target.dataset;
@@ -120,8 +123,8 @@ function factoryOverview(root, data) {
         if(cmd!=='page') s.query='';
         s.page=cmd==='page'?Number(id):0;
         draw(); window.scrollTo(0,0);
-    };
-    box.oninput=e=>{s.query=e.target.value; s.page=0; rows();};
+    });
+    box.addEventListener('input',e=>{s.query=e.target.value; s.page=0; rows();});
     draw();
     if(s.focus) { const input=box.querySelector('input'); input?.focus({preventScroll:true}); s.focus=false; }
 }
