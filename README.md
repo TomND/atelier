@@ -1439,6 +1439,10 @@ chat. Drop files or paste a screenshot or copied Windows files with Ctrl+V.
 The composer sends a first prompt or pastes into the running session and presses
 Enter after the terminal's paste delay. Check the prompt before retrying an
 interrupted paste. Use the provider's own commands for history and topics.
+**In terminal** means the message appeared there. **Agent started its answer**
+requires new assistant text after that message in the provider's history.
+Some providers record text only after streaming. A spinner or tool call alone
+does not confirm an answer.
 
 Messages from accounts listed as owners on the selected factory board go to
 the default thread through session mail. They wait for an open, idle terminal.

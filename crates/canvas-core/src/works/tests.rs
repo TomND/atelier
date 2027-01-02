@@ -1083,6 +1083,31 @@ fn lead_terminal_context_stays_with_a_draft_when_the_page_changes() {
 }
 
 #[test]
+fn lead_echo_is_not_an_answer_and_a_stale_turn_cannot_confirm_a_new_one() {
+    use canvas_model::transcript::{Entry, EntryKind::*};
+    let (mut app, _sent, id) = lead_window();
+    app.terms.insert(id.clone(), crate::protocol::TermInfo { id: id.clone(), alive: true, started_ms: 9, ..Default::default() });
+    tell::text(&mut app, "Check the proof");
+    tell::submit(&mut app);
+    echo_lead(&mut app, &id, "Check the proof");
+    lead::tick(&mut app, std::time::Instant::now() + Duration::from_secs(1));
+    assert!(app.works.receipts[&id].note.contains("In terminal"));
+    echo_lead(&mut app, &id, "Spinner and other terminal changes");
+    let entry = |kind, ms, text: &str| Entry { kind, ms, text: text.into(), ..Default::default() };
+    let words = "Check the proof";
+    let old = [entry(User, 5, words), entry(Assistant, 6, "Old answer")];
+    assert!(!lead::answered(&old, words, 10));
+    let mut turn = vec![entry(User, 11, "Check the proof\n\nThe owner looks at: Queue"), entry(Tool, 12, "Check"), entry(Note, 13, "Working")];
+    assert!(!lead::answered(&turn, words, 10));
+    turn.push(entry(Assistant, 14, "The proof is ready"));
+    assert!(lead::answered(&turn, words, 10));
+    assert!(!lead::answered(&turn, "Check", 10));
+    turn.push(entry(User, 15, "Another question"));
+    assert!(!lead::answered(&turn, words, 10));
+    assert!(app.works.receipts[&id].note.contains("In terminal"));
+}
+
+#[test]
 fn lead_thread_title_comes_from_the_first_message_and_respects_renames() {
     let (mut app, _sent, id) = lead_window();
     let original = app.doc.node(&id).unwrap().name.clone();
