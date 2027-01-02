@@ -41,7 +41,7 @@ pub fn preview_html(app: &App) -> String {
 }
 
 fn available(app: &App) -> bool {
-    app.space == Space::Works && pages::web(app) && app.modals.is_empty() && !app.works.native
+    app.space == Space::Works && !crate::works::lead::full(app) && pages::web(app) && app.modals.is_empty() && !app.works.native
         && app.layout.canvas.height >= 8 && app.layout.canvas.width >= 32 && app.layout.html_pane.is_none()
 }
 
@@ -53,7 +53,7 @@ pub fn dashboard_pane(app: &mut App) -> Option<HtmlPane> {
         return None;
     }
     let mut rect = app.layout.canvas;
-    rect.height -= 2; // native composer
+    rect.height -= tell::height(app, rect);
     let mut token = app.works.dashboard.as_ref().map(|d| d.token.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let mut frame = render(app, Some(&token));
     if app.works.dashboard.as_ref().is_none_or(|d| d.frame != frame) {
@@ -111,7 +111,8 @@ fn render(app: &App, token: Option<&str>) -> Frame {
     let page = data::current(app).filter(|_| data::condition(app) != data::Condition::NoFactory);
     let screen = app.works.screen;
     let calm = screen == Screen::Overview && !app.works.working;
-    let class = if app.works.chat_side { "with-lead" } else if app.works.chat_open { "chat" } else if calm { "brief" } else if screen == Screen::Overview { "working" } else { "detail" };
+    let legacy = app.works.chat_open && crate::works::lead::id(app).is_none();
+    let class = if legacy && app.works.chat_side { "with-lead" } else if legacy { "chat" } else if calm { "brief" } else if screen == Screen::Overview { "working" } else { "detail" };
     let frame = Frame { factory: page.map(|p| p.id.clone()).unwrap_or_default(), screen, body: format!("<main class='{class}' data-screen='{}' data-frame='{}'>", screen.key(), token.unwrap_or_default()), actions: Vec::new() };
     let mut w = Writer { app, page, token, frame };
     if let Some(p) = page.filter(|p| p.layout.version == 1 && !p.layout.accent.is_empty()) {
@@ -126,7 +127,7 @@ fn render(app: &App, token: Option<&str>) -> Frame {
         let _ = write!(w.frame.body, "<nav><a{href}>← {}</a> / {}</nav>", escape(&clean(&page.name)), escape(&clean(&screen.name(page))));
     }
     // Width is a typesetting budget. CSS stacks the columns on small screens.
-    if app.works.chat_open && let Some(page) = page {
+    if legacy && let Some(page) = page {
         let start = w.frame.body.len();
         w.frame.body.push_str("<aside class='chat' aria-label='Factory lead'>");
         let (head, _) = tell::conversation(app, page, 100);

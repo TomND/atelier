@@ -2089,6 +2089,7 @@ impl App {
     }
 
     pub fn visible_terminals(&self) -> Vec<String> {
+        if let Some(id) = crate::works::lead::panel(self) { return vec![id.to_owned()]; }
         // Details (automations, configuration items) take over the right panel.
         if self.right_detail.is_some() {
             return Vec::new();
@@ -2181,7 +2182,12 @@ impl App {
                 LaunchKind::Agent(Box::new(launch))
             }
         };
-        self.send(ClientMsg::Launch { id: id.to_owned(), kind, cwd: cwd.clone(), cols, rows });
+        if !self.queue(ClientMsg::Launch { id: id.to_owned(), kind, cwd: cwd.clone(), cols, rows }) {
+            if let Some(prompt) = once.prompt { self.pending_prompts.insert(id.to_owned(), prompt); }
+            if let Some(fork) = once.fork { self.pending_forks.insert(id.to_owned(), fork); }
+            self.node_errors.insert(id.to_owned(), "service queue unavailable".into());
+            return self.notify("Start not sent. Reconnect and retry.", true);
+        }
         self.launching.insert(id.to_owned(), Instant::now());
         if once.prompt.is_some() || once.fork.is_some() || once.fresh {
             self.launch_once.insert(id.to_owned(), once);
@@ -2263,6 +2269,7 @@ impl App {
                     }
                     if info.alive {
                         let launched_here = self.launching.remove(&info.id).is_some();
+                        if launched_here { crate::works::lead::started(self, &info.id); }
                         // It started: what its start used is spent.
                         self.launch_once.remove(&info.id);
                         // Started again (here, by another client or the restore):
@@ -2282,6 +2289,7 @@ impl App {
                     } else if self.launching.remove(&info.id).is_some() && info.exit_code != Some(0) {
                         self.notify(format!("Terminal exited immediately (code {:?}).", info.exit_code), true);
                     }
+                    if !info.alive { crate::works::lead::failed(self, &info.id, "terminal exited"); }
                     if !info.alive && self.owned_alive(&info.id) {
                         ended.push(info.id.clone());
                     }
@@ -2456,6 +2464,7 @@ impl App {
         let name = self.doc.node(id).map(|n| n.name.clone()).unwrap_or_else(|| id.to_owned());
         let kept = if kept { " (its message is kept: start it again to send it)" } else { "" };
         self.notify(format!("“{name}” was not started: {reason}{kept}"), true);
+        crate::works::lead::failed(self, id, &reason);
     }
 
     /// A start the service refused: what it used only once (its first

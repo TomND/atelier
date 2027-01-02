@@ -248,8 +248,10 @@ fixed-size chips) have these checks, on a separate canvas of the sandbox
 
 ## Last run
 
-Factory lead: row 66b now checks a streamed Markdown table and Stop in the
-script-free GUI. The TUI shows text and shared controls. The GUI also renders
+Factory lead: native providers use the canvas terminal tile in both full and
+side layouts. Row 66b covers the legacy page. Both clients share Ctrl+L, multiline editing, recall, the
+reply fold and the composer height. Windows Explorer paste uses CF_HDROP.
+The TUI shows text and shared controls. The GUI also renders
 links to work, runs and needs. Windows verification pending.
 
 The shared Factory working view and canvas use the same live state and

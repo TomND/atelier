@@ -59,6 +59,7 @@ pub fn on_works(app: &mut App, json: &str) {
             app.works.link.elsewhere.get_or_insert(now);
         }
         Ok(Msg::Page(page)) => {
+            let had_lead = super::tell::available(app);
             if !page.look_only {
                 for factory in &page.factories { lead_box(app, factory); }
             }
@@ -74,6 +75,9 @@ pub fn on_works(app: &mut App, json: &str) {
             app.works.arrived = Some(Instant::now());
             app.works.link = Link { shown: app.works.link.shown, ..Link::default() };
             bind(app, name);
+            if had_lead != super::tell::available(app) {
+                super::tell::default_kind(app);
+            }
         }
         Ok(Msg::Answer { request, ok, message }) => super::send::on_answer(app, &request, ok, &message),
         Ok(Msg::Unknown) | Err(_) => return,
@@ -88,14 +92,15 @@ fn lead_box(app: &mut App, page: &FactoryPage) {
     use canvas_model::doc::{Node, NodeKind};
     let id = &page.chat.session;
     let Some(agent) = canvas_model::agent::AgentKind::parse(&page.chat.program) else { return };
-    if !agent.is_session_id(id) || app.doc.group(&page.group).is_none() || app.doc.nodes.iter().any(|n| n.id == *id || n.agent_session.as_ref() == Some(id)) { return; }
+    let native = agent.is_session_id(id);
+    if !(native || page.chat.terminal && canvas_model::agent::is_session_id(id)) || app.doc.group(&page.group).is_none() || app.doc.nodes.iter().any(|n| n.id == *id || n.agent_session.as_ref() == Some(id)) { return; }
     let (_, (x, y)) = app.slot_or_overflow(&page.group);
     app.doc.nodes.push(Node {
         id: id.clone(), kind: NodeKind::Session, name: format!("Factory lead · {}", page.name), x, y,
         cwd: Some(page.folder.clone()), parent: None, agent_key: None, source: Some("factory-lead".into()),
-        command: None, fresh: false, automation: None, synced_name: None, reviewed_ms: None, mcp_off: None,
-        passive: None, no_messages: true, agent: Some(agent.id().into()), agent_session: Some(id.clone()),
-        last_used_ms: None, accessed_ms: None, stacked: false, model: None, subagents_shown: None,
+        command: None, fresh: !native, automation: None, synced_name: None, reviewed_ms: None, mcp_off: None,
+        passive: None, no_messages: true, agent: Some(agent.id().into()), agent_session: native.then(|| id.clone()),
+        last_used_ms: None, accessed_ms: None, stacked: false, model: Some(page.chat.model.clone()).filter(|s| !s.is_empty()), subagents_shown: None,
         unplaced: false, hidden: false, placement: None,
     });
     app.mark_dirty();
@@ -186,13 +191,6 @@ fn bind(app: &mut App, name: Option<String>) {
     }
     let Some(first) = ids.first().cloned() else { return };
     if gone {
-        let draft = app.works.drafts.remove(&first).unwrap_or_default();
-        let typed = std::mem::replace(&mut app.works.tell.input, crate::dialogs::TextInput::new(&draft));
-        let old = std::mem::take(&mut app.works.factory);
-        if !typed.text.is_empty() {
-            app.works.drafts.insert(old, typed.text);
-        }
-        app.works.tell.active = false;
         super::open(app, crate::spaces::NavTarget::Works { factory: first, screen: super::Screen::Overview, item: String::new() });
     } else if app.works.factory.is_empty() {
         app.works.factory = first;

@@ -36,7 +36,9 @@ mod finished;
 mod forms;
 mod goals;
 mod health;
+pub(crate) mod lead;
 mod loops;
+mod mentions;
 mod needs;
 mod outbox;
 mod overview;
@@ -132,9 +134,11 @@ pub struct State {
     pub working: bool,
     custom_view: String,
     chat_open: bool,
+    delivery: Option<lead::Delivery>,
+    history: HashMap<String, Vec<String>>,
     chat_side: bool,
     chat_search: String,
-    chat_drafts: forms::Texts,
+    uploads: HashMap<String, usize>,
     /// The selected line of each screen (its id).
     pub selected: HashMap<Screen, String>,
     pub scroll: HashMap<Screen, usize>,
@@ -144,7 +148,7 @@ pub struct State {
     pub(crate) link: data::Link,
     /// "Tell the factory", and what was typed for the factories not shown.
     pub tell: tell::Tell,
-    drafts: forms::Texts,
+    drafts: HashMap<(String, &'static str), crate::dialogs::TextInput>,
     /// Requests on their way (their ids).
     pub(crate) pending: BTreeMap<String, send::Pending>,
     /// Operations without an answer yet: request → the operation. They stay
@@ -236,6 +240,7 @@ pub enum Action {
     CustomView(String),
     Chat(bool),
     LeadPanel(bool),
+    LeadStart,
     LeadInput(String),
     /// Views a place that a line leads to.
     Link(PageTarget),
@@ -496,13 +501,17 @@ pub fn run(app: &mut App, action: Action) {
             app.works.selected.remove(&Screen::Overview);
             app.works.button = None;
         }
+        Action::LeadStart => lead::start(app, None),
         Action::LeadPanel(open) => {
             app.works.chat_side = open;
             tell::chat_mode(app, open);
             app.works.tell.active = open;
+            if open { app.set_focus(Focus::Canvas); }
+            lead::focus(app);
             app.works.button = None;
         }
         Action::LeadInput(prefix) => {
+            tell::destination(app, TellKind::Chat);
             if app.works.tell.input.text.is_empty() {
                 app.works.tell.input.set(&prefix);
                 app.works.tell.kind = canvas_model::works::TellKind::Chat;
@@ -514,6 +523,13 @@ pub fn run(app: &mut App, action: Action) {
             app.works.chat_side = false;
             if open && data::current(app).is_none_or(|f| f.chat.agent.is_empty()) { return; }
             tell::chat_mode(app, open);
+            if lead::id(app).is_some() {
+                app.works.button = None;
+                app.works.tell.active = open;
+                app.set_focus(Focus::Canvas);
+                lead::focus(app);
+                return;
+            }
             app.works.screen = Screen::Overview;
             app.works.native = false;
             app.works.button = None;
@@ -529,9 +545,9 @@ pub fn run(app: &mut App, action: Action) {
             }
             app.set_focus(Focus::Canvas);
             app.works.tell.active = true;
-            app.works.tell.kind = kind.unwrap_or(app.works.tell.kind);
+            if let Some(kind) = kind { tell::destination(app, kind); }
         }
-        Action::TellKind(Some(kind)) => app.works.tell.kind = kind,
+        Action::TellKind(Some(kind)) => tell::destination(app, kind),
         Action::TellKind(None) => tell::turn(app, 1),
         Action::TellSend => tell::submit(app),
         Action::Answer { need, rev, choice, sure } => needs::give(app, &need, rev, choice, sure),
@@ -839,16 +855,7 @@ pub fn open(app: &mut App, target: NavTarget) {
                 app.works.queue = queue::Filter::default();
                 app.works.finished = queue::Filter::default();
                 app.works.quiet_open = false;
-                let before = data::current(app).map(|f| f.id.clone()).unwrap_or_default();
-                if before != factory {
-                    let draft = app.works.drafts.remove(&factory).unwrap_or_default();
-                    let typed = std::mem::replace(&mut app.works.tell.input, crate::dialogs::TextInput::new(&draft));
-                    if !typed.text.is_empty() {
-                        app.works.drafts.insert(before, typed.text);
-                    }
-                    app.works.tell.active = false;
-                }
-                app.works.factory = factory;
+                tell::switch_factory(app, factory);
             }
             app.works.screen = screen;
             app.works.native = false;
@@ -882,7 +889,7 @@ const CALM: u16 = 100;
 
 /// The main area: the page, and "tell the factory" in its last two rows.
 pub fn draw_main(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
-    let tell = if area.height >= 8 { 2 } else { 0 };
+    let tell = tell::height(app, area);
     let page = Rect { height: area.height - tell, ..area };
     let calm = app.works.screen == Screen::Queue || app.works.screen == Screen::Overview && !app.works.working;
     let width = if calm { page.width.min(CALM) } else { page.width };
@@ -905,7 +912,7 @@ pub fn text(app: &App, width: u16) -> Vec<String> {
 /// The screen shown: its first lines, then the rest, dimmed under "what it
 /// said" while that is not of now.
 fn page_rows(app: &App, width: u16) -> rows::Rows {
-    if app.works.chat_side && let Some(page) = data::current(app) {
+    if app.works.chat_side && lead::id(app).is_none() && let Some(page) = data::current(app) {
         let side = (width / 3).max(38).min(width);
         let (mut head, body) = tell::conversation(app, page, side);
         head.append(body);
@@ -934,6 +941,8 @@ fn main_rows(app: &App, width: u16) -> rows::Rows {
     let off = data::off(app, page);
     if !app.works.chat_open && !page.chat.agent.is_empty() {
         head.buttons(vec![rows::Button::new("Talk to the lead", Action::Chat(true)), rows::Button::new("Factory chat · side panel", Action::LeadPanel(true))]);
+    } else if let Some(id) = lead::panel(app) {
+        head.buttons(lead::buttons(app, id));
     }
     if off.is_some() && app.works.screen != Screen::Overview {
         // The other screens say it too: none of them is of now.
@@ -1018,6 +1027,11 @@ pub fn dialog_text(app: &mut App, dialog: &mut Dialog, text: &str) {
 pub fn on_key(app: &mut App, key: KeyEvent) -> bool {
     if key.kind == crate::input::KeyEventKind::Release {
         return false;
+    }
+    if matches!(key.code, KeyCode::Char('l' | 'L')) && key.modifiers == Modifiers::CONTROL && tell::available(app) {
+        run(app, Action::TellStart(Some(TellKind::Chat)));
+        app.needs_draw = true;
+        return true;
     }
     let handled = match app.focus {
         // A click in the sidebar gives it the keyboard; the page beside it still
@@ -1157,8 +1171,20 @@ pub(crate) fn scroll(app: &mut App, x: u16, y: u16, rows: i32) {
 
 /// A file upload belongs to the selected lead, never to a board draft.
 pub(crate) fn lead_target(app: &App) -> Option<String> {
-    if app.space != Space::Works || !app.works.chat_open || !app.modals.is_empty() || app.works.tell.kind != TellKind::Chat { return None; }
+    if app.space != Space::Works || !app.modals.is_empty() || app.works.tell.kind != TellKind::Chat { return None; }
     data::current(app).map(|f| f.id.clone())
+}
+
+pub fn paste_attachment(app: &mut App) -> bool {
+    if !app.works.tell.active || app.focus != Focus::Canvas || lead_target(app).is_none() { return false; }
+    #[cfg(windows)]
+    if let Ok(paths) = crate::clipboard::files() && !paths.is_empty() {
+        app.lead_upload(paths);
+        return true;
+    }
+    if !app.platform.clipboard_has_image() { return false; }
+    app.lead_upload(Vec::new());
+    true
 }
 
 pub(crate) fn attach_lead(app: &mut App, factory: &str, paths: &[String]) {
@@ -1168,6 +1194,13 @@ pub(crate) fn attach_lead(app: &mut App, factory: &str, paths: &[String]) {
         return app.notify("The attachment paths do not fit in this message.", true);
     }
     tell::text(app, &attached);
+}
+
+pub(crate) fn uploading(app: &mut App, factory: &str, started: bool) {
+    let count = app.works.uploads.entry(factory.into()).or_default();
+    if started { *count += 1; } else { *count = count.saturating_sub(1); }
+    if *count == 0 { app.works.uploads.remove(factory); }
+    app.needs_draw = true;
 }
 
 /// IME text or a paste while the module has the keyboard; false: not taken.
@@ -1183,6 +1216,7 @@ pub fn on_text(app: &mut App, text: &str) -> bool {
 /// Every UI pass, in every space: follows the connection.
 pub fn tick(app: &mut App) {
     data::tick(app);
+    lead::tick(app, Instant::now());
 }
 
 /// Go to's factories.
