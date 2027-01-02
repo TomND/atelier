@@ -1157,6 +1157,12 @@ view over the viewer) with `CANVAS_GUI_SCREENS`.
 
 ### Factory terminals and worker cards
 
+The dashboard mounts `factory_ui.js` and `factory_ui.css` once per document.
+It decorates new parts before insertion, including with page scripts disabled.
+The frame owns the links. On terminal-backed pages, answer choices are text
+and management buttons have no link slot. **Talk about this** opens the draft.
+`python tools/test-factory-ui.py` checks the shared rows in headless Edge.
+
 The Factory page leaves the terminal and its input outside the web view.
 The side pane uses 47% of wide layouts and 52% of narrower layouts. Both
 layouts use the same terminal tile and input path as the session box.

@@ -1,0 +1,26 @@
+// Fixed host code. Keep the Rust fragment boundaries and link slots intact.
+function factoryUI(root, css) {
+    if (!root || root.classList.contains('factory-ui')) return;
+    root.classList.add('factory-ui');
+    const sheet = document.createElement('style');
+    sheet.textContent = css;
+    document.head.append(sheet);
+
+    function decorate(part) {
+        if (!part.matches('.part')) return;
+        for (const label of part.querySelectorAll('h2.label > span:first-child')) {
+            const count = /^(.*\S) (\d+)$/.exec(label.textContent);
+            if (!count || label.children.length) continue;
+            const badge = document.createElement('span');
+            badge.className = 'count';
+            badge.textContent = count[2];
+            label.replaceChildren(count[1] + ' ', badge);
+        }
+        for (const row of part.querySelectorAll('.row:only-child, section > .row')) {
+            if (row.childElementCount === 1 && row.firstElementChild.matches('span.muted') &&
+                /^(nothing|none|no |there (are|is) no )/i.test(row.textContent.trim())) row.classList.add('empty');
+        }
+    }
+    for (const part of root.children) decorate(part);
+    root.decorateFactoryPart = decorate;
+}

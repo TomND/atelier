@@ -248,6 +248,10 @@ fixed-size chips) have these checks, on a separate canvas of the sandbox
 
 ## Last run
 
+Factory reading pages: the HTML dashboard keeps **Talk about this**, **Threads**
+and **+ New thread** together. Row 66 checks the terminal entry. Last local
+check: headless Edge with scripts disabled and the core dashboard tests.
+
 Factory lead: native providers use the canvas terminal tile in both full and
 side layouts. Row 66b checks thread entry points and the legacy page; desktop
 rerun pending integration. Both clients share Ctrl+L, multiline editing, recall, the

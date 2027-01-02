@@ -277,11 +277,30 @@ impl Writer<'_> {
             else if y == 2 && self.frame.screen == Screen::Overview && !self.app.works.working && !self.app.works.chat_open { "headline" }
             else { "row" };
         let tag = if heading { "h2" } else if y == 0 { "header" } else { "div" };
-        let _ = write!(self.frame.body, "<{tag} class='{class}'>");
+        let reading = self.token.is_some() && self.page.is_some_and(|p| p.chat.terminal);
+        let lead = reading && line.targets.iter().any(|t| range.contains(&t.x) && t.action == Action::AskLead);
+        let extra = if lead { " lead-entry" } else { "" };
+        let _ = write!(self.frame.body, "<{tag} class='{class}{extra}'>");
         let mut end = range.start;
         let mut group = false;
         for s in spans {
             let target = line.targets.iter().find(|t| s.x >= t.x && s.x - t.x < t.w);
+            // Keep the options as evidence, without registering a decision in the frame.
+            if reading && let Some(t) = target {
+                match &t.action {
+                    Action::Answer { .. } | Action::AnswerLines { .. } | Action::Propose { .. } => {
+                        let _ = write!(self.frame.body, "<span class='choice'>{}</span>", escape(s.text.trim_matches(['[', ']']).trim()));
+                        continue;
+                    }
+                    Action::AskBack(_) | Action::NeedNote(_) | Action::Reopen(_) | Action::Good(_) | Action::NotRight(_)
+                    | Action::GoodAsk(_) | Action::GoodMany { .. } | Action::StartRound | Action::AddNote(_) | Action::EndRound(_)
+                    | Action::Undo(_) | Action::Loop { .. } | Action::LoopFeedback(_) | Action::NewGoal | Action::PinTile { .. }
+                    | Action::Control(_) | Action::Send(_) | Action::Grant { .. } | Action::TakeOver | Action::EndStanding(_)
+                    | Action::QueueAsk { .. } | Action::QueueMany { .. } | Action::BudgetAsk(_) | Action::ClaimAsk(_)
+                    | Action::DisconnectAsk | Action::MarkRead(_) | Action::TellStart(_) => continue,
+                    _ => {}
+                }
+            }
             let button = target.is_some_and(|t| t.button || matches!(t.action, Action::View { .. }));
             let href = target.map(|t| self.link(&t.action)).unwrap_or_default();
             if button && !group {
@@ -293,6 +312,7 @@ impl Writer<'_> {
             let style = if target.is_some_and(|t| t.action == Action::AskLead) { "btn primary ask-lead" }
                 else if button { if s.style.fg == Some(ACCENT) { "btn primary" } else { "btn" } } else { tone(s) };
             let text = if button { s.text.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(&s.text).trim() } else { &s.text };
+            let text = if lead && target.is_some_and(|t| t.action == Action::AskLead) { "Talk about this" } else { text };
             let _ = write!(self.frame.body, "<{node} class='{style}{right}'{href}>{}</{node}>", escape(text));
             end = s.x + super::text_width(&s.text) as u16;
         }
@@ -408,6 +428,22 @@ fn chart(out: &mut String, values: &[f64], limit: Option<f64>) {
 mod tests {
     use super::*;
     use crate::works::{demo, tests::{screen, shown}};
+
+    #[test]
+    fn factory_reading_keeps_choices_and_stop_but_has_no_order_links() {
+        let mut page = demo::paint_app();
+        page.chat.terminal = true;
+        let (mut app, _) = shown(vec![page]);
+        for view in Screen::ALL {
+            app.works.screen = view;
+            app.works.working = true;
+            let frame = render(&app, Some("test"));
+            assert!(frame.actions.contains(&Action::AskLead), "{view:?}");
+            assert!(!frame.actions.iter().any(|a| matches!(a, Action::Answer { .. } | Action::Control(_) | Action::Good(_) | Action::Loop { .. } | Action::QueueAsk { .. } | Action::NewGoal)), "{view:?}");
+            if view == Screen::Health { assert!(frame.actions.contains(&Action::StopNow(false))); }
+            if view == Screen::Needs { assert!(frame.body.contains("PNG only") && frame.body.contains("class='choice'")); }
+        }
+    }
 
     #[test]
     fn every_screen_has_a_title_and_an_inert_preview() {

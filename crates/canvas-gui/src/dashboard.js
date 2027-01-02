@@ -9,6 +9,7 @@ function applyFactoryPatch(change) {
     const block = document.createElement('template');
     block.innerHTML = change.insert.join('');
     if (block.content.childElementCount !== change.insert.length) return 'resync';
+    for (const part of block.content.children) root.decorateFactoryPart?.(part);
     const active = document.activeElement;
     const open = new Set(Array.from(root.querySelectorAll('details[open] summary'), s => s.querySelector('b')?.textContent));
     root.setAttribute('aria-busy', 'true');

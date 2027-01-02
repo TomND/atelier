@@ -1394,6 +1394,11 @@ program that reads it runs.
 
 ## Factories
 
+**Read with a Factory agent.** On the HTML pages of a factory with a terminal,
+select text and choose **Talk about this**. Use **Threads** to return to a
+conversation or **+ New thread** to start another. Give orders in the terminal.
+Health keeps **Stop now** available.
+
 **Recovery alerts.** A run that ended outside the saved state appears once in
 *Went wrong*. It does not hold new work. Ask a Factory agent to review it, or
 use `atelier factory status --format json` (`recovery_alerts`) and

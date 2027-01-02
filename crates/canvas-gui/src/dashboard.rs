@@ -20,6 +20,13 @@ struct Document {
 }
 
 impl Document {
+    fn mount(&self) -> String {
+        let script = self.patch(json!({"base":self.token,"next":self.token,"at":0,"remove":0,"insert":[]}));
+        let ui = include_str!("factory_ui.js");
+        let css = json!(include_str!("factory_ui.css"));
+        format!("({ui})(document.querySelector('body > main'), {css});{script}")
+    }
+
     fn patch(&self, data: Value) -> String {
         let mount = if self.source.contains("ask-lead") {
             format!("({})(document.querySelector('body > main'), {});", include_str!("factory_lead.js"), json!(include_str!("factory_lead.css")))
@@ -102,7 +109,7 @@ impl Surface {
                 if state["report"] == self.loaded && state["visible"] == true && state["view"] == "plain" && state["views"][0]["loading"] == false {
                     self.mount = None;
                     let (send, reply) = crossbeam_channel::bounded(1);
-                    let script = shown.patch(json!({"base":shown.token,"next":shown.token,"at":0,"remove":0,"insert":[]}));
+                    let script = shown.mount();
                     web.eval(&script, send);
                     self.pending = Some(Pending { next: shown.clone(), reply, since: Instant::now() });
                 } else if start.elapsed() > Duration::from_secs(10) {
@@ -124,7 +131,7 @@ impl Surface {
             }
         }
         self.loaded.clone_from(&pane.id);
-        self.mount = (source.contains("<section data-window=") || source.contains("ask-lead")).then(Instant::now);
+        self.mount = Some(Instant::now());
         self.shown = Some(next);
         None
     }
