@@ -180,7 +180,9 @@ fn quick(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
     let latest = if chat.partial.is_empty() { chat.turns.iter().rev().find(|t| !t.answer.is_empty()).map_or("", |t| t.answer.as_str()) } else { &chat.partial };
     let fold = if app.works.chat_side { "▾" } else { "▸" };
     let preview = super::mentions::suggestion(app).map_or_else(|| super::rows::clean(latest), |(_, id, label)| format!("Tab: {id}  {label}"));
-    let summary = format!("{fold} Lead · {status}  {preview}");
+    let summary = if chat.terminal && !app.owned_alive(&chat.session) && let Some(why) = app.node_errors.get(&chat.session) {
+        format!("{fold} Lead · ! {why} · Send to retry")
+    } else { format!("{fold} Lead · {status}  {preview}") };
     let (x, y) = (i32::from(area.x), i32::from(area.y));
     let width = area.width.saturating_sub(22).max(1);
     let input = &app.works.tell.input;

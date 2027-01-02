@@ -26,15 +26,27 @@ pub(crate) fn panel(app: &App) -> Option<&str> {
 
 pub(crate) fn full(app: &App) -> bool { panel(app).is_some() && !app.works.chat_side }
 
+fn header(app: &App, width: u16) -> super::rows::Rows {
+    let mut head = super::rows::Rows::new(width);
+    head.title("Factory lead", buttons(app, panel(app).unwrap_or_default()));
+    head
+}
+
 pub(crate) fn terminal_area(app: &App, canvas: Rect) -> Rect {
-    Rect { y: canvas.y + 1, height: canvas.height.saturating_sub(1 + tell::height(app, canvas)), ..canvas }
+    let room = canvas.height.saturating_sub(tell::height(app, canvas));
+    let top = (header(app, canvas.width).len() as u16).min(room.saturating_sub(3));
+    Rect { y: canvas.y + top, height: room - top, ..canvas }
 }
 
 pub(crate) fn draw_full(app: &mut App, buf: &mut ratatui::buffer::Buffer, canvas: Rect) -> Option<(u16, u16)> {
-    let id = panel(app)?.to_owned();
-    let mut head = super::rows::Rows::new(canvas.width);
-    head.title("Factory lead", buttons(app, &id));
-    super::rows::draw(app, buf, Rect { height: 1, ..canvas }, &head);
+    let head = header(app, canvas.width);
+    let screen = app.works.screen;
+    let selected = app.works.selected.remove(&screen);
+    let scroll = app.works.scroll.remove(&screen);
+    let top = terminal_area(app, canvas).y - canvas.y;
+    super::rows::draw(app, buf, Rect { height: top, ..canvas }, &head);
+    if let Some(id) = selected { app.works.selected.insert(screen, id); }
+    if let Some(row) = scroll { app.works.scroll.insert(screen, row); }
     let height = tell::height(app, canvas);
     if height == 0 { return None; }
     tell::draw(app, buf, Rect { y: canvas.bottom() - height, height, ..canvas })

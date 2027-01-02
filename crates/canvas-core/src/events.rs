@@ -525,6 +525,9 @@ impl App {
         }
         self.term_select = None;
         if !self.owned_alive(&id) {
+            if crate::works::lead::panel(self) == Some(id.as_str()) && self.launching.contains_key(&id) {
+                return self.notify("The lead is starting. Wait for its prompt before typing.", false);
+            }
             // Keys on an exited terminal: Enter restarts it (an explicit
             // start), anything else returns to the canvas.
             if key.code == KeyCode::Enter {

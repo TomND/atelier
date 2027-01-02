@@ -1020,6 +1020,26 @@ fn asks_show_once_in_the_inbox() {
 // ---------- the working view and tiles ----------
 
 #[test]
+fn lead_terminal_full_view_retains_the_selected_item_and_wraps_its_controls() {
+    let mut page = demo::paint_app();
+    page.chat.agent = "writer".into();
+    page.chat.program = "claude".into();
+    page.chat.session = uuid::Uuid::new_v4().to_string();
+    page.chat.terminal = true;
+    let (mut app, sent) = shown(vec![page]);
+    app.works.screen = Screen::Queue;
+    app.works.selected.insert(Screen::Queue, "step:PA-032".into());
+    app.works.scroll.insert(Screen::Queue, 6);
+    run(&mut app, Action::Chat(true));
+    let view = screen(&mut app, 82, 28);
+    assert!(view.contains("Start / Resume") && view.contains("Side panel"), "{view}");
+    assert_eq!(app.works.selected[&Screen::Queue], "step:PA-032");
+    assert_eq!(app.works.scroll[&Screen::Queue], 6);
+    assert!(mentions::context(&app, "why?").contains("step PA-032"));
+    assert!(!sent.try_iter().any(|m| matches!(m, ClientMsg::Launch { .. })));
+}
+
+#[test]
 fn lead_terminal_uses_one_real_tile_and_submits_only_once() {
     use crate::protocol::{Input, Key, LaunchKind, TermInfo};
     let mut page = demo::paint_app();
