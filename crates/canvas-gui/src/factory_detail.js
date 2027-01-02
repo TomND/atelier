@@ -227,7 +227,7 @@ function factoryReading(root, css) {
         <div class="grid"><section class="panel" aria-label="Outcomes">${items || '<p class="pad">No updates here. Select All to clear the filter.</p>'}</section>
         ${e?`<section class="panel record"><div class="cap row">${icon(e.checks?'pulse':'doc')}<h2>${e.checks?'Loop history':'Activity detail'}</h2></div><div class="pad"><div class="sub">${date(e.at)} · ${e.checks?'Last check at ':''}${time(e.at)}</div><h2>${headline(e)}</h2>${tag(origins[e.source])}<p>${markdown(e.text || (e.word==='Unknown'?'Result unknown':''))}</p><div class="sub">${actor(fresh.get(id(e)) || {by:e.by}) || text(e.title)} · ${text(e.word)}</div>
         ${e.checks?`<hr><h3>All ${e.checks.length} checks</h3><div class="attempts">${e.checks.map(a=>`<div><time>${time(a.at)}</time> ✓ No findings · ${text(a.text)} ${a.took?`${a.took} ms`:''}</div>`).join('')}</div>`:''}</div>
-        ${link(fresh.get(id(e))?.link,({Report:'Read the report',Request:'Open your ask',Run:'Open run transcript'})[e.word] || 'Open record','bottom')}<div class="bottom"><div class="row">${discuss(fresh.get(id(e)) || {})}</div></div></section>`:''}</div>`;
+        ${link(fresh.get(id(e))?.link,({Report:'Read the report',Request:'Open your ask',Run:'Open run transcript'})[e.word] || 'Open record','bottom')}<div class="bottom"><div class="row">${discuss(fresh.get(id(e)) || {})}<button class="back-event" data-back>← Back to update</button></div></div></section>`:''}</div>`;
     }
 
     function paint() {
@@ -258,6 +258,10 @@ function factoryReading(root, css) {
             label.append(input,...button.childNodes); button.replaceWith(label);
         }
         view.selectionKey = '';
+        const bar = view.querySelector('.bar');
+        view.barSize?.disconnect();
+        const fit = () => view.style.setProperty('--bar-height',`${bar.offsetHeight+10}px`);
+        view.barSize = new ResizeObserver(fit); view.barSize.observe(bar); fit();
         if (selectedRange && d.kind==='Report') {
             const [a,b] = selectedRange.split(':').map(Number);
             select(a,b-a); view.selectionKey = selectedRange;
@@ -271,6 +275,10 @@ function factoryReading(root, css) {
         input.checked = false;
         const button = input.parentElement;
         const b = button.dataset;
+        if (b.back != null) {
+            const row = view.querySelector('.event.selected');
+            row?.scrollIntoView({block:'center'}); row?.querySelector('input')?.focus({preventScroll:true}); return;
+        }
         if (b.clearQuote != null) {
             window.getSelection()?.removeAllRanges(); view.selectionKey='';
             view.querySelector('#selection').replaceChildren(); pointAt(d);

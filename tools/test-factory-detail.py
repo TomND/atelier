@@ -118,4 +118,18 @@ with sync_playwright() as driver:
     assert '?range=' not in page.locator('.bar a.primary').get_attribute('href')
     page.set_viewport_size({'width':320,'height':750})
     assert page.locator('.bar').bounding_box()['height'] < 170
+    for width in [320, 1440]:
+        page.set_viewport_size({'width':width,'height':800})
+        paint(kind='Activity',key=f'long-{width}',events=[dict(at=data['now']-i*60000,source=1,title=f'Update {i}',word='Run',lead=100+i) for i in range(100)])
+        page.locator('.event').nth(55).evaluate('el => el.scrollIntoView({block:"center"})')
+        page.locator('.event').nth(55).click()
+        poll()
+        assert 'Update 55' in page.inner_text('.record')
+        assert page.locator('.bar a.primary').get_attribute('href').endswith('/155')
+        assert page.locator('.record').bounding_box()['y'] >= page.locator('.bar').bounding_box()['height']
+        assert page.locator('.record').bounding_box()['y'] < 400
+        if width == 320:
+            page.get_by_text('Back to update',exact=False).click()
+            poll()
+            assert 0 < page.locator('.event.selected').bounding_box()['y'] < 650
     browser.close()

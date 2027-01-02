@@ -457,6 +457,8 @@ Each speech bubble points the selected thread at that specific record.
 The discussion bar follows the selected event, comment or report passage.
 It stays in view on long pages. Clear a quoted passage with its × before
 discussing the report as a whole.
+On wide pages the selected event stays beside the feed as it scrolls. In a
+narrow pane **Back to update** returns to the same row.
 
 **Factory dashboard.** The GUI lays a script-free document over the Factory
 rows, inside the native sidebar and above the composer. `H` toggles the text
