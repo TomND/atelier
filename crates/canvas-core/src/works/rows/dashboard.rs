@@ -16,6 +16,8 @@ use crate::works::{Screen, data, health, loops, main_rows, overview, pages, tell
 
 const URL: &str = "https://factory.canvas.invalid/";
 mod inputs;
+mod reading;
+pub(in crate::works) use reading::load_reading_report;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Frame {
@@ -89,8 +91,14 @@ pub fn dashboard_link(app: &mut App, url: &str) {
     let Some(d) = app.works.dashboard.as_ref() else { return };
     let Some((token, index)) = url.strip_prefix(URL).and_then(|s| s.split_once('/')) else { return };
     if token != d.token || render(app, Some(token)) != d.frame { return; }
+    let (index, range) = index.split_once("?range=").map_or((index,None),|(i,r)|(i,Some(r)));
     let (index, quote) = index.split_once("?quote=").map_or((index, None), |(i, q)| (i, Some(q)));
-    let Some(action) = index.parse::<usize>().ok().and_then(|i| d.frame.actions.get(i)).cloned() else { return };
+    let Some(mut action) = index.parse::<usize>().ok().and_then(|i| d.frame.actions.get(i)).cloned() else { return };
+    if let Some(range) = range {
+        let Action::Discuss { context:prefix, .. } = &mut action else { return };
+        let Some(context) = reading::passage(app,range) else { return };
+        prefix.push_str(&context);
+    }
     if quote.is_some() && action != Action::AskLead { return; }
     app.works.dashboard = None;
     app.works.button = None;
@@ -129,6 +137,13 @@ fn render(app: &App, token: Option<&str>) -> Frame {
     let class = if legacy && app.works.chat_side { "with-lead" } else if legacy { "chat" } else if calm { "brief" } else if screen == Screen::Overview { "working" } else { "detail" };
     let frame = Frame { factory: page.map(|p| p.id.clone()).unwrap_or_default(), screen, body: format!("<main class='{class}' data-screen='{}' data-frame='{}'>", screen.key(), token.unwrap_or_default()), actions: Vec::new() };
     let mut w = Writer { app, page, token, frame };
+    let reading = page.filter(|_|token.is_some() && !app.works.reading.is_empty() && (!app.works.chat_open || app.works.chat_side) && data::condition(app) == data::Condition::Shown);
+    if reading.is_some() {
+        w.frame.body.push_str("<div id='reading'></div>");
+    } else if token.is_some() && page.is_some() && data::condition(app) == data::Condition::Shown {
+        let activity = w.link(&Action::Reading("activity".into()));
+        let _ = write!(w.frame.body, "<a class='btn'{activity}>Activity →</a>");
+    }
     if let Some(p) = page.filter(|p| p.layout.version == 1 && !p.layout.accent.is_empty()) {
         let css = format!(":root {{ --accent: {}; }}", p.layout.accent);
         if let Ok(color) = canvas_model::works::layout::accent(&css) {
@@ -136,7 +151,7 @@ fn render(app: &App, token: Option<&str>) -> Frame {
         }
     }
     if token.is_none() { w.frame.body.push_str("<small>Preview: no live data</small>"); }
-    if let Some(page) = page && screen != Screen::Overview {
+    if let Some(page) = page && screen != Screen::Overview && reading.is_none() {
         let href = w.link(&overview::show(Screen::Overview, ""));
         let _ = write!(w.frame.body, "<nav><a{href}>← {}</a> / {}</nav>", escape(&clean(&page.name)), escape(&clean(&screen.name(page))));
     }
@@ -160,6 +175,10 @@ fn render(app: &App, token: Option<&str>) -> Frame {
             w.frame.body.push_str("</main>");
             return w.frame;
         }
+    }
+    if let Some(page) = reading {
+        w.reading(page, &app.works.reading);
+        return w.frame;
     }
     if calm && token.is_some() && let Some(page) = page.filter(|p| p.source != canvas_model::works::PageSource::Group) {
         inputs::write(&mut w, page);
@@ -296,7 +315,10 @@ impl Writer<'_> {
         for s in spans {
             let target = line.targets.iter().find(|t| s.x >= t.x && s.x - t.x < t.w);
             let button = target.is_some_and(|t| t.button || matches!(t.action, Action::View { .. }));
-            let href = target.map(|t| self.link(&t.action)).unwrap_or_default();
+            let href = target.map(|t| match &t.action {
+                Action::OpenReport(id) => self.link(&Action::Reading(format!("report:{id}"))),
+                a => self.link(a),
+            }).unwrap_or_default();
             if button && !group {
                 self.frame.body.push_str("<span class='actions'>");
                 group = true;
@@ -310,6 +332,10 @@ impl Writer<'_> {
             end = s.x + super::text_width(&s.text) as u16;
         }
         if group { self.frame.body.push_str("</span>"); }
+        if let Some(p) = place && let Some(page) = self.page && let Some(key) = reading::key_for(page, &p.id) {
+            let href = self.link(&Action::Reading(key));
+            let _ = write!(self.frame.body, "<a{href}>Details →</a>");
+        }
         let _ = write!(self.frame.body, "</{tag}>");
         if let (Some(id), Some(page)) = (place.and_then(|p| p.id.strip_prefix("request:")), self.page)
             && let Some(r) = page.requests.iter().find(|r| r.id == id && r.of > 0)

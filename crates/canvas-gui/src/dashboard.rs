@@ -21,6 +21,12 @@ struct Document {
 
 impl Document {
     fn patch(&self, data: Value) -> String {
+        if self.source.contains("id='reading'") {
+            let patch = include_str!("dashboard.js");
+            let css = json!(include_str!("factory_detail.css"));
+            let mount = include_str!("factory_detail.js");
+            return format!("(() => {{ const result = ({patch})({data}); if (result === 'applied') ({mount})(document.querySelector('body > main'), {css}); return result; }})()");
+        }
         let mount = if self.source.contains("ask-lead") {
             format!("({})(document.querySelector('body > main'), {});", include_str!("factory_lead.js"), json!(include_str!("factory_lead.css")))
         } else { String::new() };
@@ -73,7 +79,7 @@ impl Surface {
             && let Some(shown) = &self.shown
         {
             let (send, reply) = crossbeam_channel::bounded(1);
-            let script = format!("document.querySelector('main[data-frame=\"{}\"] .viewport')?.refreshWindow?.()", shown.token);
+            let script = format!("document.querySelector('main[data-frame=\"{}\"] :is(.viewport,#reading)')?.refreshWindow?.()", shown.token);
             web.eval(&script, send);
             self.refreshing = Some(reply);
             self.refresh = Some(Instant::now());
@@ -85,7 +91,7 @@ impl Surface {
             _ => false,
         };
         self.shown = self.pending.take().filter(|_| result).map(|p| p.next);
-        self.refresh = self.shown.as_ref().filter(|d| d.source.contains("<section data-window=")).map(|_| Instant::now());
+        self.refresh = self.shown.as_ref().filter(|d| d.source.contains("<section data-window=") || d.source.contains("id='reading'")).map(|_| Instant::now());
         true
     }
 
@@ -124,7 +130,7 @@ impl Surface {
             }
         }
         self.loaded.clone_from(&pane.id);
-        self.mount = (source.contains("<section data-window=") || source.contains("ask-lead") || source.contains("<template data-overview>")).then(Instant::now);
+        self.mount = (source.contains("<section data-window=") || source.contains("id='reading'") || source.contains("ask-lead") || source.contains("<template data-overview>")).then(Instant::now);
         self.shown = Some(next);
         None
     }

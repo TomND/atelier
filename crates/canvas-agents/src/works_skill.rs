@@ -190,6 +190,13 @@ Respect limits and emergency stop. Never repeat a yes or lift emergency stop you
 Return the request ID. Answer questions directly. Respect /read.
 Keep decisions, reasons and open work in .canvas/lead/MEMORY.md and topic notes.
 Report outcomes and undo options. Link [work](todo:ID), [run](run:ID), [need](need:ID).
+For feedback, `atelier factory feedback` reads threads. Pass one JSON argument to write:
+{"do":"start","item":{"kind":"report","id":"ID"},"passage":{"start":0,"quote":"Text"},"note":{"reaction":"comment","text":"Owner words"}}
+Keep the selected edition and Unicode offset. Omit passage for a whole item. Use kind step for step memory.
+{"do":"reply","id":"feedback-1","rev":1,"note":{"reaction":"comment","text":"Owner follow-up"}}
+{"do":"lead","id":"feedback-1","rev":2,"acted":false,"text":"Your answer"}
+Set acted true only with proof; include a separate report:ID, todo:ID or run:ID in text.
+{"do":"resolve","id":"feedback-1","rev":3,"closed":true} (false reopens). Read the latest rev first.
 "#;
 
 #[cfg(test)]

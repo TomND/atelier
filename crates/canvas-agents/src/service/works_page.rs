@@ -93,7 +93,7 @@ impl Sent {
     /// `look_only`: for a window that cannot approve or answer.
     fn message(&self, look_only: bool) -> ServiceMsg {
         let mut page = WorksPage { sent_ms: now_ms(), look_only, ..self.page.clone() };
-        if look_only { for f in &mut page.factories { f.chat = Default::default(); } }
+        if look_only { for f in &mut page.factories { f.chat = Default::default(); f.feedback.clear(); } }
         ServiceMsg::Works { json: serde_json::to_string(&Msg::Page(page)).unwrap_or_default() }
     }
 }
@@ -226,7 +226,14 @@ fn make(shared: &Shared, routing: &Routing) {
     // Files are read without the lock: a slow disk does not hold a window that
     // connects now.
     let mut files = std::mem::take(&mut lock(&shared.works_pages).entry(routing.canvas.clone()).or_default().files);
-    let page = page(&routing.canvas, &inputs, &mut files, now);
+    let mut page = page(&routing.canvas, &inputs, &mut files, now);
+    for f in page.factories.iter_mut().filter(|f| f.source == PageSource::Engine) {
+        match crate::works::feedback::recent(&shared.instance.home, &f.id) {
+            Ok(threads) => f.feedback = threads,
+            Err(_) => f.gaps.push("Report comments unavailable.".into()),
+        }
+    }
+    if page.factories.iter().any(|f|!f.feedback.is_empty()) { fit(&mut page); }
     let mut pages = lock(&shared.works_pages);
     let sent = pages.entry(routing.canvas.clone()).or_default();
     sent.files = files;
@@ -550,6 +557,7 @@ fn page(canvas: &str, inputs: &[PageInput], files: &mut Files, now: u64) -> Work
 fn fit(page: &mut WorksPage) {
     let steps: [fn(&mut FactoryPage); 5] = [
         |f| {
+            f.feedback.clear();
             if f.chat.turns.len() > 1 { f.chat.turns.drain(..f.chat.turns.len() - 1); }
             for panel in &mut f.layout.panels {
                 panel.content.clear();
@@ -875,6 +883,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         tiles: Vec::new(),
         layout: input.layout.clone(),
         chat: input.chat.clone(),
+        feedback: Vec::new(),
         controls: input.controls.clone(),
         health,
         findings: input.findings.clone(),

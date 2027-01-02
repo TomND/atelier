@@ -109,7 +109,7 @@ pub fn command(route: &str, verb: &str) -> Right {
         ("works", "request" | "standing") => Proposal,
         ("works", "pause" | "hold" | "stop") => Reduce,
         ("works", "resume") => ChatControl,
-        ("works", "approve" | "connect" | "import" | "end-emergency" | "pin" | "unpin" | "loop-up" | "loop-down" | "loop-keep" | "decide") | ("ask", "answer") => Person,
+        ("works", "approve" | "connect" | "import" | "end-emergency" | "pin" | "unpin" | "loop-up" | "loop-down" | "loop-keep" | "decide" | "feedback") | ("ask", "answer") => Person,
         ("works", "export") => Export,
         ("prs", "untrack" | "dismiss" | "retry" | "reassign") | ("reviews", "done" | "dismiss") => Session,
         ("reviews", "approve" | "dismiss-message") => Person,

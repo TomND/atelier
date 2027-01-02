@@ -437,6 +437,29 @@ inbox (README, Reports) gets the same treatment: a toast with its title and
 publisher and a flashing button while the window is in the background
 (`Platform::report_arrived`).
 
+**Factory reading pages.** Details and Activity use a fixed host renderer over
+the current page and todo book. Links index the current dashboard frame.
+`python tools/test-factory-detail.py` checks the DOM in headless Edge with
+Playwright. The visit marker lasts for the current window, per factory.
+The report reader uses the existing backend and formatted text model. A
+selection link carries only numeric offsets. The host checks the frame and
+extracts the quote again from that edition before opening the lead draft.
+The original document still opens separately in the isolated viewer.
+While reading, the bottom input opens the lead. Tab cannot change that
+draft into a task. The side panel keeps the reading page beside the lead.
+The reading pages use the Factory thread picker. A discussion pins the
+subject or passage to the selected draft; **+ New thread** passes the same
+context to a new terminal. Activity links a receipt only to a saved session
+belonging to this factory. Opening that link does not resume the session.
+The four short lines above each reading page keep Now, Latest input,
+Output and Health visible when the side terminal hides the wide sidebar.
+Each speech bubble points the selected thread at that specific record.
+The discussion bar follows the selected event, comment or report passage.
+It stays in view on long pages. Clear a quoted passage with its × before
+discussing the report as a whole.
+On wide pages the selected event stays beside the feed as it scrolls. In a
+narrow pane **Back to update** returns to the same row.
+
 **Factory dashboard.** The GUI lays a script-free document over the Factory
 rows, inside the native sidebar and above the composer. `H` toggles the text
 grid. The document uses escaped spans, CSS columns, stage cards and SVG trends.

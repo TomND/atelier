@@ -60,6 +60,14 @@ pub(super) fn complete(app: &mut App) -> bool {
 
 pub(super) fn context(app: &App, text: &str) -> String {
     let Some(page) = data::current(app) else { return String::new() };
+    if !app.works.reading.is_empty() {
+        let reference = &app.works.reading;
+        let query = reference.strip_prefix("step:").or_else(||reference.strip_prefix("request:")).map(|id|format!("todo:{id}"));
+        let mut parts = vec![clean_line(reference,512)];
+        if let Some((_,title)) = lookup(app,query.as_deref().unwrap_or(reference),true) { parts.push(title); }
+        references(app,text,&mut parts);
+        return parts.join(" · ");
+    }
     let screen = app.works.screen;
     let mut parts = vec![screen.name(page)];
     if let Some(selected) = app.works.selected.get(&screen) {

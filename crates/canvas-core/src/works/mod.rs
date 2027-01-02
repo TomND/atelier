@@ -188,6 +188,10 @@ pub struct State {
     pub(crate) sel_at: HashMap<Screen, usize>,
     pub(crate) drawn: rows::Drawn,
     dashboard: Option<rows::dashboard::Dashboard>,
+    reading: String,
+    reading_report: Option<Result<std::sync::Arc<crate::reports_model::Content>, String>>,
+    visits: HashMap<String, u64>,
+    previous_visit: Option<u64>,
     /// Keyboard navigation uses the native grid and its exact scroll positions.
     native: bool,
     /// The pages of tiles, by factory and tile.
@@ -238,6 +242,8 @@ impl State {
 /// The page's commands (`dialogs::Action::Works`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    Reading(String),
+    Discuss { context: String, new: bool },
     /// Views a screen of a factory (empty: the one shown), at a line. A jump
     /// (back returns).
     Show { factory: String, screen: Screen, item: String },
@@ -449,6 +455,35 @@ pub fn run(app: &mut App, action: Action) {
     }
     let factory = data::current(app).map(|f| f.id.clone()).unwrap_or_default();
     match action {
+        Action::Reading(item) => {
+            app.works.tell.active = false;
+            if app.works.tell.input.text.is_empty() { app.works.pinned_context.remove(&tell::topic(app)); }
+            if let Some(id) = item.strip_prefix("report:") {
+                rows::dashboard::load_reading_report(app, id);
+            }
+            if item == "activity" && app.works.reading != item {
+                let now = data::now(app);
+                app.works.previous_visit = app.works.visits.insert(factory, now);
+            }
+            app.works.reading = item;
+        }
+        Action::Discuss { context, new } => {
+            if lead::id(app).is_none() {
+                run(app,Action::LeadPanel(true));
+                return run(app,Action::LeadInput(context));
+            }
+            if new {
+                if let Some(why) = data::current(app).and_then(|page|data::off(app,page)) { return app.notify(why,true); }
+                return threads::new_with_context(app,false,context);
+            }
+            run(app,Action::AskLead);
+            let key = tell::topic(app);
+            if app.works.delivery.contains_key(&key) || !app.works.tell.input.text.is_empty() {
+                return app.notify("Finish this draft or open a new thread. Its context is unchanged.",false);
+            }
+            app.works.no_context.remove(&key);
+            app.works.pinned_context.insert(key,context);
+        }
         Action::Show { factory: other, screen, item } => {
             let factory = if other.is_empty() { factory } else { other };
             app.navigate(Space::Works, NavTarget::Works { factory, screen, item });
@@ -585,6 +620,7 @@ pub fn run(app: &mut App, action: Action) {
             if open { app.set_focus(Focus::Canvas); }
         }
         Action::NextNeed => needs::next(app),
+        Action::TellStart(_) | Action::TellKind(_) if !app.works.reading.is_empty() && lead::id(app).is_none() => run(app, Action::LeadPanel(true)),
         Action::TellStart(_) => {
             if data::current(app).is_none() {
                 return app.notify("Choose a factory first.", false);
@@ -882,6 +918,7 @@ pub fn click(app: &mut App, hit: Hit, mouse: MouseEvent) {
 pub fn open(app: &mut App, target: NavTarget) {
     match target {
         NavTarget::Works { factory, screen, item } => {
+            app.works.reading.clear();
             if !factory.is_empty() && app.works.page.is_some() && app.works.factory(&factory).is_none() {
                 return app.notify("That factory is not on this canvas any more.", false);
             }
@@ -1108,6 +1145,7 @@ fn page_key(app: &mut App, key: &KeyEvent) -> bool {
         KeyCode::Char('c' | 'C') => run(app, Action::Chat(true)),
         KeyCode::Esc if app.works.chat_side => run(app, Action::LeadPanel(false)),
         KeyCode::Esc if app.works.chat_open => run(app, Action::Chat(false)),
+        KeyCode::Esc if !app.works.reading.is_empty() => app.works.reading.clear(),
         KeyCode::Up => step(app, -1),
         KeyCode::Down => step(app, 1),
         KeyCode::PageUp => scroll_by(app, -page),

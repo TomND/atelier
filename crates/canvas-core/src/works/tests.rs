@@ -1063,6 +1063,25 @@ fn lead_terminal_m3_sections_and_draft_recovery() {
 }
 
 #[test]
+fn reading_threads_keep_the_quote_with_its_draft_and_show_the_actor_without_launching() {
+    let (mut app,sent,root) = lead_window();
+    let item = "report:edition-2";
+    run(&mut app,Action::Reading(item.into()));
+    run(&mut app,Action::Discuss { context:"report:edition-2 · character 12: Six links failed".into(), new:false });
+    tell::text(&mut app,"Which chapters?");
+    let preview = lead::plain(&app);
+    assert!(preview.contains("The owner looks at: report:edition-2 · character 12: Six links failed"));
+    assert!(sent.try_iter().all(|m| !matches!(m,ClientMsg::Launch { .. } | ClientMsg::Bus { .. })));
+    run(&mut app,Action::Discuss { context:"step:PA-42".into(),new:true });
+    let child = lead::id(&app).unwrap().to_owned();
+    assert_ne!(child,root);
+    assert!(sent.try_iter().any(|m|matches!(m, ClientMsg::Launch { id, kind:crate::protocol::LaunchKind::Agent(a), .. } if id == child && a.prompt.as_deref().is_some_and(|p|p.contains("step:PA-42")))));
+    run(&mut app,Action::Thread(root.clone()));
+    assert_eq!(lead::plain(&app),preview);
+    assert!(!sent.try_iter().any(|m|matches!(m,ClientMsg::Launch { .. })));
+}
+
+#[test]
 fn lead_threads_reopen_without_starting_and_fork_native_history() {
     let (mut app, sent, root) = lead_window();
     run(&mut app, Action::LeadPanel(true));

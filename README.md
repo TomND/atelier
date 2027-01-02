@@ -537,6 +537,9 @@ behaviour, shortcuts, and agent-specific details.
 | Factory: filter the queue or the finished results | **Filter** | `F` |
 | GUI: zoom the whole window, including HTML, or reset to 100%. Saved per window. With terminal focus Ctrl stays with the program; Command still zooms on macOS. | Canvas wheel zoom and plain `+` / `-` remain separate | `Ctrl+=` or `Ctrl++` · `Ctrl+-` · `Ctrl+0` (Command on macOS) |
 | Factory: switch the GUI between the HTML dashboard and text | The working view includes stage details, decision buttons, request progress, unread threads and goal evidence. Arrows and paging in the app use the text grid. | `H` |
+| Factory: follow one item | In the HTML dashboard, open **Details** on a request, step or need. **Activity** shows recent outcomes in UTC, with a source filter and a single expandable row per loop and day for checks with no findings. **Show new** brings in updates while you read. | Click |
+| Factory: catch up while reading | Check **Now**, **Latest input**, **Output** and **Health** above the item, report or Activity. Open a record by its name or choose the speech bubble beside it to discuss it in the selected thread. | Click |
+| Factory: talk about an item | **Talk about this** prepares context in the selected Factory thread. **+ New thread** starts another with the same context. Highlight report text or choose **Select section** to include the edition, offset and quote. Ask for a change, reply, resolution or reopening there. In Activity, follow the actor link to see the thread that acted. | `Ctrl+L` focuses the composer; `C` opens the terminal |
 | Help | toolbar `?` | `?` |
 
 While a terminal has focus, every key goes to Copilot (including Ctrl+G,
@@ -1855,6 +1858,7 @@ The skill `canvas-factory` teaches agents all this.
 atelier factory check [DIR] [--format json]             every mistake in .canvas/factory.yaml and in the files it names
 atelier factory preview [DIR] [--screen S] [--working] [--size 120x40] [--format text|html]   offline preview, without live data or active links
 atelier factory status [--format json]                  every connected factory and what is wrong
+atelier factory feedback [JSON]                         named session: read threads, or post one update
 atelier factory metrics                                 numbers for a monitoring program (text)
 atelier factory request TEXT                            a new request; you accept it in Tasks › Intake
 atelier factory pause | stop                            pause: runs finish; stop: runs end too

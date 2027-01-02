@@ -24,7 +24,7 @@ function factoryOverview(root, data) {
     const last = a => a.last ? cap(a.last) : `No update since ${time(a.at_ms)}`;
     const next = a => cap(a.next || (!a.outputs?.length ? 'No output yet' : ''));
     const askLead = a => link('Ask about this', a.ask);
-    const detail = (a,label='Request') => a ? button(label,'request',a.id) : '';
+    const detail = (a,label='Request') => a ? link(label,a.detail) || button(label,'request',a.id) : '';
     const byId = new Map(d.requests.map(a=>[a.id,a]));
     const runById = new Map(d.runs.map(r=>[r.id,r]));
     const outputById = new Map(d.outputs.map(o=>[JSON.stringify([o.kind,o.target]),o]));

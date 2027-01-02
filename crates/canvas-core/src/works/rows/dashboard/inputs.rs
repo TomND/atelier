@@ -17,7 +17,7 @@ pub(super) struct Stamp {
 }
 
 pub(super) fn stamp(app: &super::App) -> Option<Stamp> {
-    if app.works.screen != Screen::Overview || app.works.working || app.works.chat_open || app.demo { return None; }
+    if app.works.screen != Screen::Overview || app.works.working || app.works.chat_open || app.demo || !app.works.reading.is_empty() { return None; }
     let page = data::current(app)?;
     if page.source == PageSource::Group { return None; }
     Some(Stamp { arrived:app.works.arrived?, factory:page.id.clone(), book:crate::tasks::book(app).map(|b| b.rev),
@@ -66,6 +66,7 @@ pub(super) fn write(w: &mut Writer, p: &FactoryPage) {
         if !a.runs.is_empty() { row["runs"] = json!(a.runs); }
         if !a.outputs.is_empty() { row["outputs"] = json!(a.outputs); }
         if l.items.contains_key(&a.id) { row["board"] = slot(w,Action::GoTasks(a.id.clone())).into(); }
+        if l.items.contains_key(&a.id) || p.requests.iter().any(|r| r.id == a.id) { row["detail"] = slot(w,Action::Reading(format!("request:{}",a.id))).into(); }
         if web(&a.link) { row["source"] = slot(w,Action::OpenProof(a.link.clone())).into(); }
         else if a.channel == "Lead chat" { row["source"] = slot(w,Action::LeadPanel(true)).into(); }
         requests.push(row);
@@ -81,7 +82,7 @@ pub(super) fn write(w: &mut Writer, p: &FactoryPage) {
     let outputs:Vec<_> = l.outputs.iter().map(|o| {
         let mut row = json!(o);
         unknown |= o.requests.is_empty();
-        let open = if o.kind == "report" && reports.iter().any(|r| r.id == o.target) { Some(Action::OpenReport(o.target.clone())) }
+        let open = if o.kind == "report" && reports.iter().any(|r| r.id == o.target) { Some(Action::Reading(format!("report:{}",o.target))) }
             else if web(&o.target) { Some(Action::OpenProof(o.target.clone())) }
             else if let Some(proof) = p.ready.iter().chain(&p.quiet).flat_map(|r| &r.proof).find(|v| !v.open.is_empty() && v.text == format!("{}: {}",o.kind,o.target)) { Some(Action::OpenProof(proof.open.clone())) }
             else if let Some(note) = p.rounds.iter().flat_map(|r| &r.notes).find(|n| !o.review.is_empty() && n.todo == o.review) { Some(overview::show(Screen::Round,&note.id)) }

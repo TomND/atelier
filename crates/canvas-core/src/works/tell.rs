@@ -359,7 +359,7 @@ pub fn text(app: &mut App, text: &str) {
         let key = topic(app);
         if app.works.delivery.contains_key(&key) { return; }
         if super::lead::id(app).is_some() && app.works.tell.input.text.is_empty() {
-            app.works.pinned_context.remove(&key);
+            if app.works.reading.is_empty() { app.works.pinned_context.remove(&key); }
             super::lead::pin(app);
         }
         app.works.receipts.remove(&key);
@@ -402,6 +402,9 @@ fn limit(app: &mut App, before: TextInput) {
 
 /// Enter: sends the text once. It stays until the service took it.
 pub fn submit(app: &mut App) {
+    if !app.works.reading.is_empty() && super::lead::id(app).is_none() && !app.works.chat_open {
+        return super::run(app, Action::LeadPanel(true));
+    }
     let text = app.works.tell.input.text.trim().to_owned();
     if text.is_empty() { return app.notify("Type a message first.", false); }
     if !data::busy(app, SUBJECT).is_empty() { return app.notify("The last request is still sending. Draft kept; retry shortly.", false); }

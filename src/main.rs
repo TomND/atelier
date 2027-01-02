@@ -344,6 +344,7 @@ FACTORIES (a group's work done by agents, from its .canvas/factory.yaml)
   atelier factory inspect GROUP · factory connect GROUP FINGERPRINT · factory approve FINGERPRINT
   atelier factory take-over FILE · factory pin|unpin TILE · factory loop-up|loop-down|loop-keep ID
   atelier factory decide JSON    a Factory page operation (--factory NAME selects the factory)
+  atelier factory feedback [JSON] read threads or add a comment, reply or resolution from a named session
   atelier factory claim ID [ID ...]   reserve resources until release and stop their users
   atelier factory release ID     return a resource
   atelier factory first|last|unhold TODO · hold|aside TODO WHY · loop pause|resume|run ID
