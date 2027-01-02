@@ -7,6 +7,9 @@ app is today. The design and the phase history are in
 [IOS-PLAN.md](IOS-PLAN.md); how to build, run and use the app is in
 [../ios/README.md](../ios/README.md).
 
+See the [iPhone connection review](IOS-CONNECTION-REVIEW.md) for tunnel
+setup, reconnect races and the cases missing from the simulator tests.
+
 ## 1. Where it is
 
 The iPhone app is merged into `main`. It started on the `ios-client` branch
