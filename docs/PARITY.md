@@ -259,6 +259,8 @@ and narrow empty states. Golden runs capture `factory-feedback-html.look.png`
 with a quoted conversation and a second, collapsed thread for visual review.
 **Show passage** uses the same formatted text in both clients. The report test
 selects the second of two identical passages and reopens it at a narrower width.
+On Loops, ←/→ and the dashboard's older/newer buttons select the same result
+by timestamp. Focused tests cover a new run arriving and returning from Feedback.
 
 Factory lead: native providers use the canvas terminal tile in both full and
 side layouts. Row 66b covers the legacy page. Both clients share Ctrl+L, multiline editing, recall, the

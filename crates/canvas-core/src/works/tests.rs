@@ -1270,6 +1270,69 @@ fn feedback_keeps_the_loop_and_attachment_when_a_send_is_refused() {
 }
 
 #[test]
+fn feedback_restores_a_scoped_loop_even_when_the_store_uses_its_file_id() {
+    use canvas_model::works::feedback::{State, Thread};
+    let mut page = demo::paint_app();
+    page.feedback_enabled = true;
+    let scoped = format!("factory:{}/nightly", page.id);
+    page.loops[0].id = scoped.clone();
+    let result = &mut page.loops[0].history[0];
+    result.line = "The original finding".into();
+    let at = result.at_ms;
+    let mut item = feedback::item(canvas_model::works::feedback::Kind::Loop, &format!("{scoped}:{at}"), "Nightly", "The original finding");
+    item.loop_id = "nightly".into();
+    page.feedback.push(Thread { id: "f1".into(), item, state: State::Seen, ..Default::default() });
+    let (mut app, sent) = shown(vec![page]);
+    go(&mut app, Screen::Feedback, "f1");
+    let action = app.works.drawn.buttons.iter().find(|(a, _)| matches!(a, Action::LoopResult { .. })).unwrap().0.clone();
+    run(&mut app, action);
+    assert_eq!(app.works.selected[&Screen::Loops], scoped);
+    assert!(preview_html(&app).contains("The original finding"));
+    let mut updated = data::current(&app).unwrap().clone();
+    updated.loops[0].history.remove(0);
+    receive(&mut app, demo::of(vec![updated]));
+    assert!(preview_html(&app).contains("no longer in the history"));
+    key(&mut app, KeyCode::Char('i'));
+    assert!(app.modals.is_empty(), "a missing result must not redirect feedback to the latest run");
+    assert!(ops(&sent).is_empty());
+}
+
+#[test]
+fn feedback_on_an_older_loop_result_stays_with_it_after_a_new_run() {
+    use canvas_model::works::{LoopResult, LoopWord};
+    let mut page = demo::paint_app();
+    page.feedback_enabled = true;
+    let check = &mut page.loops[0];
+    let result = |at_ms, text: &str| LoopResult { at_ms, line: text.into(), word: LoopWord::Found, ..Default::default() };
+    check.history = vec![result(20, "Two broken links"), result(30, "One broken link")];
+    check.last_ms = 30;
+    check.last = "One broken link".into();
+    let (mut app, sent) = shown(vec![page.clone()]);
+    go(&mut app, Screen::Loops, "nightly");
+    key(&mut app, KeyCode::Left);
+    assert!(preview_html(&app).contains("Two broken links"));
+    page.loops[0].history.push(result(40, "All links fixed"));
+    page.loops[0].last_ms = 40;
+    page.loops[0].last = "All links fixed".into();
+    receive(&mut app, demo::of(vec![page.clone()]));
+    assert!(preview_html(&app).contains("Two broken links"));
+    key(&mut app, KeyCode::Char('i'));
+    type_(&mut app, "Include the URLs");
+    key(&mut app, KeyCode::Enter);
+    let posts = ops(&sent);
+    assert_eq!(posts.len(), 1);
+    let item = &posts[0].0["post"]["item"];
+    assert_eq!(item["id"], "nightly:20");
+    assert_eq!(item["loop_id"], "nightly");
+    assert!(item["context"].as_str().unwrap().contains("Two broken links"));
+    key(&mut app, KeyCode::Right);
+    assert!(preview_html(&app).contains("One broken link"));
+    key(&mut app, KeyCode::Right);
+    assert!(preview_html(&app).contains("All links fixed"));
+    assert!(ops(&sent).is_empty());
+}
+
+#[test]
 fn feedback_returns_to_the_original_loop_without_running_it() {
     use canvas_model::works::feedback::{State, Thread};
     let mut page = demo::paint_app();
