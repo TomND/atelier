@@ -68,6 +68,8 @@ data! {
         /// The last choice also grants a standing approval for exactly this
         /// action. Only the Keeper can offer it.
         pub always: Option<super::keeper::standing::StandingAction>,
+        /// Keeper-only reason for a one-use start answered in the same write.
+        pub start_rule: String,
     }
 
     pub struct AskAnswer {

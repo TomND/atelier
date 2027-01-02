@@ -3134,6 +3134,43 @@ fn at_the_forge(s: &mut Sim, id: &str, is: PullIs) {
 }
 
 #[test]
+fn owner_playtest_and_work_branch_use_one_recorded_start_without_a_prompt() {
+    for action in [None, Some(push("origin", "playtest"))] {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        s.item("A").title = "Playtest now: push the playtest branch to origin".into();
+        s.item("A").owner_request = Some("R".into());
+        s.state.items.entry("A".into()).or_default().hint = LaneHint { publishes: true, action, ..Default::default() };
+        s.wait(MIN);
+        assert!(s.asks().is_empty(), "{:?}", s.asks());
+        assert_eq!(s.active().len(), 1);
+        let run = s.active()[0].clone();
+        assert!(!s.state.runs[&run].spends.is_empty());
+        assert_eq!(s.facts.asks.rule_log.len(), 1);
+        s.restart();
+        s.wait(MIN);
+        assert_eq!(s.state.runs.len(), 1);
+    }
+}
+
+#[test]
+fn factory_rules_do_not_answer_design_questions_or_allow_another_action() {
+    for (action, right, starts) in [(push("origin", "main"), "push-branches", false), (push("origin", "test"), "push-branches", true),
+        (StandingAction::Publish { place: "devlog".into() }, "post-devlog", true), (StandingAction::Publish { place: "email".into() }, "post-devlog", false),
+        (merge(), "merge-prs", true)] {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        s.facts.file.more.rights.push(right.into());
+        s.facts.passed.push(("A".into(), "tests".into()));
+        s.state.items.entry("A".into()).or_default().hint.action = Some(action);
+        let design = NewAsk { kind: AskKind::Decide, title: "Decide: light or dark?".into(), choices: vec!["Light".into(), "Dark".into()], ..Default::default() };
+        s.facts.asks.add(design, &Actor::agent("s", "Designer"), &s.clock).unwrap();
+        s.wait(MIN);
+        assert_eq!(s.active().len(), usize::from(starts), "{right}: {:?}", s.asks());
+        assert_eq!(s.asks().len(), if starts { 1 } else { 2 });
+        assert!(s.asks().contains(&"Decide: light or dark?".to_owned()));
+    }
+}
+
+#[test]
 fn linked_imports_finish_from_the_forge_before_any_local_start() {
     let mut s = sim().no_planner().stage("build", 1).step("A");
     s.unit("AIM", Level::Goal);

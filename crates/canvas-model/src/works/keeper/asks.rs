@@ -34,6 +34,8 @@ data! {
         pub chat: Vec<crate::works::ChatTurn>,
         pub chat_session: String,
         pub chat_program: String,
+        pub rule_day: String,
+        pub rule_log: Vec<String>,
     }
 
     /// What the rules of the absence look at.
@@ -212,6 +214,7 @@ impl Asks {
         let by = by.label();
         if !keeper {
             new.always = None;
+            new.start_rule.clear();
         }
         if !keeper && (by == KEEPER || new.key.starts_with(KEEPER_KEYS)) {
             return Err(format!("the name `{KEEPER}` and the keys that begin with `{KEEPER_KEYS}` are the Keeper's own"));
@@ -244,7 +247,16 @@ impl Asks {
         let id = format!("q{next}");
         if self.get(&id).is_some() { return Err("question id already in use: check asks.json".into()); }
         self.next = next;
-        self.list.push(Ask { id: id.clone(), rev: fresh_rev(), new, by, at_ms: clock.wall_ms, times: 1, answer: None, withdrawn: false, back: Vec::new() });
+        let mut answer = None;
+        if keeper && !new.start_rule.is_empty() && new.key.starts_with(&format!("ask:start:{}:", new.todo)) && new.kind == crate::works::AskKind::Approve
+            && let Some(choice) = new.choices.iter().position(|c| c == "Start it")
+        {
+            let day = super::when::local_day(clock);
+            if self.rule_day != day { self.rule_day = day; self.rule_log.clear(); }
+            self.rule_log.push(format!("{} · {} · {}", new.todo, crate::works::need_text(&new.title), new.start_rule));
+            answer = Some(AskAnswer { choice: Some(choice as u8), by: format!("rule: {}", new.start_rule), at_ms: clock.wall_ms, ..Default::default() });
+        }
+        self.list.push(Ask { id: id.clone(), rev: fresh_rev(), new, by, at_ms: clock.wall_ms, times: 1, answer, withdrawn: false, back: Vec::new() });
         self.prune();
         Ok(id)
     }

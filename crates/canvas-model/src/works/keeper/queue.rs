@@ -71,6 +71,10 @@ data! {
         pub needs: Vec<(String, NeedState)>,
         /// It is a person's own, or a step of a person's request.
         pub owner: bool,
+        /// Accepted request in this factory, identified by the service, not a hint.
+        pub owner_request: Option<String>,
+        /// The creator was a worker of this factory.
+        pub discovery: bool,
         /// The person wrote it in a chat (or it is a step of such a request).
         /// It has their order and place, and is no yes to anything. Not for a
         /// message that the approved file accepts at once: that is the

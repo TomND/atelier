@@ -121,6 +121,9 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, (boards, goals): (&BTreeSet<St
         lane: todo.lane,
         needs,
         owner,
+        owner_request: chain.iter().find(|t| t.level == Level::Request && t.status.open() && t.archived_ms.is_none() && boards.contains(&t.board)
+            && !t.reworded && (own(t) || wrote(t, chats.owners))).map(|t| t.id.clone()),
+        discovery: todo.created_by.session.as_deref().is_some_and(|id| id.starts_with("worker-")),
         by_message: owner && !in_window && !by_rule,
         wanted,
         outside: chain.iter().any(|todo| outside(todo)),
@@ -494,6 +497,8 @@ mod tests {
         todo(&mut book, &from_ticket).origin = Some(Origin::default());
         let all = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
         assert_eq!((of(&all, &step).class, of(&all, &step).owner, of(&all, &step).goal.clone()), (ItemClass::Request, true, Some(goal.clone())));
+        assert_eq!(of(&all, &step).owner_request.as_deref(), Some(request.as_str()));
+        assert_eq!(of(&all, &of_goal).owner_request, None);
         assert!(of(&all, &step).by_agent && !of(&all, &step).wanted && !of(&all, &request).by_agent, "it has the order of its request, and is no wish of the owner");
         assert_eq!((of(&all, &of_goal).class, of(&all, &of_goal).owner, of(&all, &of_goal).goal_rank), (ItemClass::Goal, false, 0));
         assert_eq!((of(&all, &found).class, of(&all, &found).goal_rank), (ItemClass::Finding, u32::MAX));

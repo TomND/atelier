@@ -777,7 +777,9 @@ impl Core<'_> {
             Some(_) => vec![LOOK_FIRST.into(), "Run it again".into(), IS_DONE.into(), "Cancel it".into()],
             None => vec!["Not now".into(), "Start it".into(), "Cancel it".into()],
         }, no_answer: "It does not start.".into(), todo: item.id.clone(), ..NewAsk::default() };
-        if ran.is_none() && item.lane != Some(Lane::Ask) && item.lane != Some(Lane::Unknown) {
+        if ran.is_none() && let Some(rule) = super::policy::rule(self.f, item, rec) {
+            new.start_rule = rule;
+        } else if ran.is_none() && item.lane != Some(Lane::Ask) && item.lane != Some(Lane::Unknown) {
             self.offer_always(&item.id, &rec.hint, &mut new);
         }
         self.ask_item(AskWhy::Start, &item.id, new);
