@@ -194,7 +194,7 @@ pub fn ledger<'a>(p: &FactoryPage, todos: impl Iterator<Item=&'a Todo>, migratio
         rank += 1;
         a.rank = rank;
         let Some(t) = all.get(id.as_str()) else { continue };
-        a.why = if t.live { "Do it now" } else if t.round.is_some() { "Open round" } else if a.origin == Source::Owner { "Your request" } else if discovery(t) { "Factory discovery" } else { "Queue order" }.into();
+        a.why = p.plan_reasons.get(id).cloned().unwrap_or_else(|| "Queue order".into());
         if let Some(why) = waits.get(id).filter(|s| !s.is_empty() && s.as_str() != super::keeper::queue::Waits::Ready.words()) {
             a.why = format!("{} · {why}", a.why);
             a.state = "Waiting".into();
@@ -206,7 +206,8 @@ pub fn ledger<'a>(p: &FactoryPage, todos: impl Iterator<Item=&'a Todo>, migratio
         for id in &hold.ids {
             if let Some(a) = entries.get_mut(root(id)) && a.rank == 0 && all.get(a.id.as_str()).is_some_and(|t| t.status.open()) {
                 a.state = if hold.aside { "Aside" } else { "Stopped" }.into();
-                a.next = format!("{} · {}", hold.by, hold.why);
+                let by = if hold.by.is_empty() && !hold.aside { "You" } else { &hold.by };
+                a.next = [by, &hold.why].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
                 if !hold.aside { a.stopped.push(id.clone()); }
             }
         }
@@ -293,5 +294,20 @@ mod tests {
         let l = ledger(&p,items.iter(),0,&[]);
         assert_eq!(l.items["lead-session"].origin,Source::Owner);
         assert_eq!(l.items["other"].origin,Source::Factory);
+    }
+
+    #[test]
+    fn the_plan_uses_the_scheduler_reason_and_stops_keep_the_last_checkpoint() {
+        let mut p = FactoryPage { queue:vec!["r".into()], ..Default::default() };
+        p.plan_reasons.insert("r".into(),"Moved to the front".into());
+        let mut r = request("r",100);
+        r.log.push(crate::todos::LogEntry { kind:LogKind::Note, ms:110, text:"Three pages checked".into(), ..Default::default() });
+        let project = |p:&FactoryPage| ledger(p,std::iter::once(&r),0,&[]).requests.remove(0);
+        assert_eq!(project(&p).why,"Moved to the front");
+        p.held.push(super::super::HeldView { ids:std::mem::take(&mut p.queue), why:"Port needed".into(), ..Default::default() });
+        let stopped = project(&p);
+        assert_eq!(stopped.state,"Stopped");
+        assert_eq!(stopped.last,"Three pages checked");
+        assert_eq!(stopped.next,"You · Port needed");
     }
 }

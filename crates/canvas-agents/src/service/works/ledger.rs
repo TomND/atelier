@@ -16,6 +16,7 @@ pub(super) fn read(shared: &Shared, host: &Host, verb: &str, data: &Value, canva
     let mut page = works_page::project(input, now);
     // The command is not subject to the dashboard's transport limits.
     page.queue.clone_from(&input.queue);
+    page.plan_reasons.clone_from(&input.plan_reasons);
     page.held.clone_from(&input.held);
     page.runs.clone_from(&input.runs);
     page.waits.clone_from(&input.waits);

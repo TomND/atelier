@@ -108,7 +108,7 @@ pub(super) fn write(w: &mut Writer, p: &FactoryPage) {
     let now = w.app.works.page.as_ref().map_or(0,|page| page.sent_ms);
     let mut model = json!({"name":p.name,"key":p.id,"now":now,"state":p.state.word(),"requests":requests,"runs":runs,"runsTotal":p.runs_total.max(runs.len() as u32),
         "unknownLive":stale.is_some() || p.state==RunState::Unknown || p.runs.iter().any(|r| r.live_state()==RunState::Unknown),"outputs":outputs,
-        "needs":needs,"decisions":decisions,"unknownNeeds":p.needs_unknown || stale.is_some() || p.needs_total as usize > p.needs.len(),"hasUnknown":unknown,"stale":warnings.join(" · "),
+        "needs":needs,"decisions":p.decisions_total.unwrap_or(decisions as u32),"unknownNeeds":p.needs_unknown || stale.is_some() || p.decisions_total.is_none() && p.needs_total as usize > p.needs.len(),"hasUnknown":unknown,"stale":warnings.join(" · "),
         "readOnly":stale.is_some() || p.source == PageSource::Watched || crate::works::looks_only(w.app),"wrongTotal":p.wrong_total,"outputsTotal":outputs.len(),
         "wrong":p.wrong.iter().map(|item| &item.text).collect::<Vec<_>>(),"working":slot(w,Action::View {working:true}),"lead":slot(w,Action::AskLead),
         "health":slot(w,overview::show(Screen::Health,"")),"round":slot(w,overview::show(Screen::Round,""))});

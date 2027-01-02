@@ -88,6 +88,7 @@ pub struct PageInput {
     /// The group's todos.
     pub todos: Vec<Todo>,
     pub verified_inputs: Vec<String>,
+    pub plan_reasons: BTreeMap<String, String>,
     /// Waiting messages.
     pub messages: Vec<NeedView>,
     /// Something that can need the person could not be read.
@@ -175,6 +176,8 @@ impl PageInput {
             gaps.push(format!("Only the last {KEPT_RUNS} runs are known, so today had more than the stages say."));
         }
         let lists = lists(&asks, view);
+        let queue = engine.map(Seen::queue).unwrap_or_default();
+        let plan_reasons = engine.map(|s| s.plan_reasons(&queue)).unwrap_or_default();
         let (state, summary) = engine.map_or_else(|| (view.state, view.summary.clone()), |seen| seen.word(view));
         let loops = match (engine, watched) {
             (Some(seen), _) => seen.loops(view, around.now),
@@ -256,7 +259,8 @@ impl PageInput {
             messages: Vec::new(),
             needs_unknown: view.asks.is_err() || around.book.is_none(),
             lists,
-            queue: engine.map(Seen::queue).unwrap_or_default(),
+            queue,
+            plan_reasons,
             held: engine.map(Seen::held).unwrap_or_default(),
             unseen: engine.map(Seen::unseen).unwrap_or_default(),
         }
@@ -738,6 +742,27 @@ impl Seen<'_> {
         order(items, &self.state.items, self.state.live.is_some()).into_iter().map(|n| &items[n].id).filter(|id| shows(id)).cloned().collect()
     }
 
+    fn plan_reasons(&self, queue: &[String]) -> BTreeMap<String,String> {
+        use canvas_model::works::keeper::queue::{ItemClass,helpers};
+        let items = &self.facts.items;
+        let by_id:BTreeMap<_,_> = items.iter().map(|item| (&item.id,item)).collect();
+        let helps = helpers(items,&self.state.items);
+        queue.iter().filter_map(|id| {
+            let item = by_id.get(id)?;
+            let place = self.state.items.get(id).and_then(|rec|rec.place).unwrap_or(0);
+            let why = if item.not_right { "Correction requested" }
+                else if place < 0 { "Moved to the front" } else if place > 0 { "Moved back" }
+                else if helps.get(id).is_some_and(|c| *c < item.class) { "Needed by a higher priority request" }
+                else { match item.class {
+                    ItemClass::Live if self.state.live.is_some() => "You are waiting",
+                    ItemClass::Care => "Factory repair", ItemClass::RoundNote => "Open round",
+                    ItemClass::Live | ItemClass::Request => "Request order", ItemClass::Goal => "Goal order",
+                    ItemClass::Finding => "Discovery · spare capacity",
+                }};
+            Some((id.clone(),why.to_owned()))
+        }).collect()
+    }
+
     /// What is on hold or put aside, one entry for each reason, most first.
     fn held(&self) -> Vec<HeldView> {
         let mut groups: BTreeMap<(bool, String, String, u64), Vec<String>> = BTreeMap::new();
@@ -1096,7 +1121,9 @@ mod tests {
             held,
             unseen,
             verified_inputs,
+            plan_reasons,
         } = input;
+        assert!(plan_reasons.keys().all(|id| queue.contains(id)));
         assert!(verified_inputs.iter().all(|id| todos.iter().any(|t| &t.id == id)));
         let HealthView { links, repairs, budgets, guards, kept_places, machine } = health;
         [

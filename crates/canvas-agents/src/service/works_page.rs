@@ -803,6 +803,8 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         .max()
         .unwrap_or(0);
 
+    let decisions_total = needs.iter().filter(|n| canvas_model::works::origin::decision(n))
+        .fold(0u32, |sum,n| sum.saturating_add(n.lines.len().max(1) as u32).saturating_add(n.more));
     let (needs, needs_total) = cut(&needs, MAX_LONG);
     let (ready, ready_total) = cut(&ready, MAX_LONG);
     let (quiet, quiet_total) = cut(&quiet, MAX_LONG);
@@ -847,6 +849,8 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         requests,
         requests_total,
         verified_inputs: input.verified_inputs.clone(),
+        plan_reasons: input.queue.iter().take(MAX_QUEUE).filter_map(|id| input.plan_reasons.get(id).map(|why|(id.clone(),why.clone()))).collect(),
+        decisions_total: Some(decisions_total),
         goals,
         goals_limit: input.goals_limit,
         stages: cut(&input.stages, MAX_STAGES).0,
