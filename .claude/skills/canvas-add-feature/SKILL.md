@@ -60,8 +60,9 @@ again before you commit.
 - [ ] A self-test step (`src/selftest.rs`, against the `Ui` trait so it runs
   in the TUI and the GUI) and/or a GUI parity row (`src/parity*.rs`) for the
   behaviour end to end; a "nothing started" check where viewing is involved.
-- [ ] Golden screenshots re-blessed only after looking at them, when the look
-  of a captured state changed (skill `canvas-ui-testing`).
+- [ ] After each UI change, record the Windows set on the reference desktop
+  (`python tools/windows_pictures.py`, skill `canvas-ui-testing`). Include
+  reviewed changes in the UI PR or note the result, including pending capture.
 - [ ] The whole verification (skill `canvas-verify`).
 
 ## Docs (in the same commit)

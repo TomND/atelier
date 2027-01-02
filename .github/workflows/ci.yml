@@ -63,6 +63,8 @@ jobs:
           path: target/ghostty
       - name: names (the repository's old address)
         run: python tools/check-names.py
+      - name: Windows picture update (simulated captures)
+        run: python tools/test_windows_pictures.py
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       # The release build and its ZIP come first, so a Windows build is
@@ -87,6 +89,13 @@ jobs:
         with:
           name: windows-x64
           path: dist/*.zip
+      - name: Windows reference pictures for UI changes
+        shell: pwsh
+        run: |
+          @'
+          **After each UI change:** on the reference desktop (RTX 3070, 125% DPI), unpack this run's `windows-x64` ZIP after CI passes.
+          From the matching checkout run `python tools/windows_pictures.py PATH\TO\atelier.exe`. Review and include intended PNGs in the UI PR, or note no changes. Hosted Windows images are for inspection only.
+          '@ >> $env:GITHUB_STEP_SUMMARY
       # Includes canvas-core's ViewModel snapshot tests (tests/view_snapshots.rs):
       # fixed inputs, so they are the same on every machine.
       - name: unit and integration tests

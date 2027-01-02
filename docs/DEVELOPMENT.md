@@ -863,9 +863,19 @@ canvas with every status, the canvas visuals) and compares each with
   the new set and a sheet for each new or changed one. The Linux and macOS
   files can be committed after somebody looked at them. Those of Windows are
   only to look at: its set comes from the reference machine.
-- `--update` rewrites every golden and says which are new or changed. Open each changed PNG (and its old
-  version) and look at it before committing; re-bless only changes you
-  intended, and say which in the commit message.
+- **After each UI change**, record Windows pictures as part of the same PR.
+  On the reference desktop, with no other GUI suite running, run
+  `python tools/windows_pictures.py` from the checkout after the release build.
+  Alternatively unpack the matching green CI run's `windows-x64` ZIP and run
+  `python tools/windows_pictures.py PATH\TO\atelier.exe` with both executables
+  together. If working elsewhere, link that run in the PR and mark the
+  reference capture pending until someone does it there.
+- The script runs `--update` in a fresh copy under `target/windows-pictures-*`,
+  saves the `*.look.png` reviews in `sheets/`, then compares a second capture
+  with `pictures/`. Require both passes. Review each new or changed PNG against
+  the original, copy only intended shots from `pictures/` to `tests/golden/gui/`
+  and run `atelier selftest --client gui --golden` against the final set.
+  Name the changes in the commit or note a matching set in the PR.
 - The goldens belong to the reference machine (RTX 3070, 125 % DPI, its
   fonts): another GPU, DPI or font version changes sizes or anti-aliasing.
 
