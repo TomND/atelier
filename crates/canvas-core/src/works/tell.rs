@@ -68,12 +68,18 @@ pub(super) fn default_kind(app: &mut App) {
     destination(app, if available(app) { TellKind::Chat } else { TellKind::Live });
 }
 
-fn park(app: &mut App) {
+pub(super) fn topic(app: &App) -> String {
+    if app.works.tell.kind == TellKind::Chat && let Some(id) = super::lead::id(app) { return id.into(); }
+    app.works.factory.clone()
+}
+
+pub(super) fn park(app: &mut App) {
+    let key = topic(app);
     let tell = &mut app.works.tell;
     tell.history = 0;
     tell.saved.clear();
     if !tell.input.text.is_empty() {
-        app.works.drafts.insert((app.works.factory.clone(), kind_name(tell.kind)), std::mem::take(&mut tell.input));
+        app.works.drafts.insert((key, kind_name(tell.kind)), std::mem::take(&mut tell.input));
     }
 }
 
@@ -85,8 +91,8 @@ pub(super) fn switch_factory(app: &mut App, factory: String) {
     restore(app);
 }
 
-fn restore(app: &mut App) {
-    let key = (app.works.factory.clone(), kind_name(app.works.tell.kind));
+pub(super) fn restore(app: &mut App) {
+    let key = (topic(app), kind_name(app.works.tell.kind));
     app.works.tell.input = app.works.drafts.remove(&key).unwrap_or_default();
 }
 
@@ -165,10 +171,12 @@ pub(super) fn height(app: &App, area: Rect) -> u16 {
     if area.height < 8 { return 0; }
     if app.works.tell.kind != TellKind::Chat { return 2; }
     let lines = wrapped(&app.works.tell.input, area.width).0.len();
-    (1 + lines.min(8) as u16).min(area.height - 6)
+    let extra = if super::lead::id(app).is_some() { 3 } else { 1 };
+    (extra + lines.min(8) as u16).min(area.height - 6)
 }
 
 fn quick(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
+    if super::lead::id(app).is_some() { return composer(app, buf, area); }
     let page = data::current(app)?;
     let chat = &page.chat;
     let busy = !data::busy(app, SUBJECT).is_empty();
@@ -208,6 +216,60 @@ fn quick(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
         if !busy { hit(Rect::new(end - 7, area.y + 1, 6, 1), Action::TellSend); }
     }
     (app.works.tell.active && app.focus == Focus::Canvas && !busy && area.width > 3).then_some((area.x + 2 + col as u16, area.y + 1 + (row - start) as u16))
+}
+
+fn composer(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
+    if area.height < 2 || area.width < 8 { return None; }
+    let id = topic(app);
+    let busy = app.works.delivery.contains_key(&id);
+    let receipt = app.works.receipts.get(&id);
+    let error = receipt.is_some_and(|r| r.error);
+    let input = &app.works.tell.input;
+    let mut controls = Vec::new();
+    let mut button = |x: u16, y: u16, label: &str, action: Action| {
+        let rect = Rect::new(x, y, text_width(label) as u16, 1).intersection(area);
+        if rect.width > 0 { controls.push((rect, label.to_owned(), action)); }
+    };
+    let x = area.x + 1;
+    let y = area.y;
+    let context = super::mentions::context(app, "");
+    let subject = context.split(" · ").nth(1).unwrap_or(&context);
+    let chip = if app.works.no_context.contains(&id) { "+ Add context".into() } else { format!("You look at: {subject} ×") };
+    let chip = truncate(&chip, area.width.saturating_sub(30).max(8) as usize);
+    button(x, y, &chip, Action::LeadContext);
+    button(x + text_width(&chip) as u16 + 2, y, "@ Reference", Action::LeadReference);
+    if area.width >= 40 { button(area.right() - 13, y, "Preview text", Action::LeadPreview); }
+    let (lines, row, col) = wrapped(input, area.width);
+    let visible = area.height.saturating_sub(3).max(1) as usize;
+    let start = (row + 1).saturating_sub(visible);
+    let width = area.width.saturating_sub(12).max(1);
+    let edit = Rect::new(x, y + 1, width, visible as u16);
+    fill(buf, x.into(), (y + 1).into(), width.into(), visible as i32, Style::default().bg(PANEL_HI), area);
+    app.layout.hits.push((edit, crate::dialogs::Hit::Works(Hit::Do(Action::TellStart(Some(TellKind::Chat))))));
+    if input.text.is_empty() { put(buf, (x + 1).into(), (y + 1).into(), "Talk to the lead · Ctrl+L", fg(MUTED).bg(PANEL_HI), edit); }
+    for (i, line) in lines.iter().skip(start).take(visible).enumerate() {
+        put(buf, (x + 1).into(), i32::from(y) + 1 + i as i32, line, fg(TEXT).bg(PANEL_HI), edit);
+    }
+    if area.width >= 14 { button(area.right() - 9, y + 1, if busy { "Typing…" } else if error { "Retry ↵" } else { "Send ↵" }, Action::TellSend); }
+    if area.height >= 3 {
+        let note = if !app.connected { "! Offline · Draft kept" } else if app.works.uploads.contains_key(&id) { "⋯ Attaching" }
+            else if input.text.chars().count() > LONGEST { "! Over 2000 characters · Shorten or attach a file" }
+            else if let Some(r) = receipt { &r.note } else if input.text.is_empty() { "Types into the terminal" } else { "Draft saved" };
+        put(buf, x.into(), (area.bottom() - 1).into(), &truncate(note, area.width.saturating_sub(2) as usize), bold(if error { crate::paint::ATTENTION } else { ACCENT }), area);
+    }
+    if area.height >= 4 {
+        let line = area.bottom() - 2;
+        if let Some((_, tag, title)) = super::mentions::suggestion(app) { put(buf, x.into(), line.into(), &format!("Tab: {tag} · {title}"), fg(TEXT), area); }
+        else {
+            button(x, line, "Copy draft", Action::LeadCopy);
+            if area.width >= 51 { put(buf, (area.right() - 38).into(), line.into(), "Enter sends · Shift+Enter adds a line", fg(GRAY), area); }
+        }
+    }
+    for (rect, label, action) in controls {
+        put(buf, rect.x.into(), rect.y.into(), &label, bold(ACCENT).bg(PANEL_HI), rect);
+        app.layout.hits.push((rect, crate::dialogs::Hit::Works(Hit::Do(action))));
+    }
+    (app.works.tell.active && app.focus == Focus::Canvas && !busy).then_some((x + 1 + col as u16, y + 1 + (row - start) as u16))
 }
 
 pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
@@ -273,6 +335,7 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
 /// Tab and Esc (and what the input does not know, such as F6).
 pub fn key(app: &mut App, key: &KeyEvent) -> bool {
     let lead = app.works.tell.kind == TellKind::Chat;
+    if lead && app.works.delivery.contains_key(&topic(app)) && key.code != KeyCode::Esc { return true; }
     match key.code {
         KeyCode::Char('v' | 'V') if key.modifiers.contains(Modifiers::CONTROL) && super::paste_attachment(app) => {}
         KeyCode::Esc => app.works.tell.active = false,
@@ -301,7 +364,7 @@ fn history(app: &mut App, older: bool) {
     let index = if older { tell.history + 1 } else { tell.history.saturating_sub(1) };
     if index == tell.history { return; }
     let value = if index == 0 { tell.saved.clone() } else {
-        let Some(value) = app.works.history.get(&app.works.factory).and_then(|items| items.iter().rev().nth(index - 1)).cloned()
+        let Some(value) = app.works.history.get(&topic(app)).and_then(|items| items.iter().rev().nth(index - 1)).cloned()
             .or_else(|| data::current(app)?.chat.turns.iter().rev().nth(index - 1).map(|t| t.text.clone())) else { return };
         value
     };
@@ -312,6 +375,7 @@ fn history(app: &mut App, older: bool) {
 }
 
 pub(crate) fn turn(app: &mut App, by: usize) {
+    if super::lead::id(app).is_some() { return; }
     if available(app) {
         if !app.works.tell.input.text.is_empty() { return app.notify("Finish the draft before changing its destination.", false); }
         let kinds = [TellKind::Chat, TellKind::Live, TellKind::Task, TellKind::Question, TellKind::Rule];
@@ -325,6 +389,11 @@ pub(crate) fn turn(app: &mut App, by: usize) {
 
 /// Preserve the owner's paragraphs only in the lead editor.
 pub fn text(app: &mut App, text: &str) {
+    if app.works.tell.kind == TellKind::Chat {
+        let key = topic(app);
+        if app.works.delivery.contains_key(&key) { return; }
+        app.works.receipts.remove(&key);
+    }
     if data::busy(app, SUBJECT).is_empty() {
         let before = app.works.tell.input.clone();
         if app.works.tell.kind == TellKind::Chat {
@@ -366,13 +435,13 @@ pub fn submit(app: &mut App) {
     if text.is_empty() { return app.notify("Type a message first.", false); }
     if !data::busy(app, SUBJECT).is_empty() { return app.notify("The last request is still sending. Draft kept; retry shortly.", false); }
     let Some(page) = data::current(app) else { return app.notify("Select a factory and retry. Draft kept.", true) };
-    let mut kind = app.works.tell.kind;
+    let mut kind = if page.chat.terminal { TellKind::Chat } else { app.works.tell.kind };
     let factory = page.id.clone();
     let mut text = text;
     if kind == TellKind::Chat {
-        if app.works.uploads.contains_key(&factory) { return app.notify("Wait for the attachment before sending.", false); }
+        if app.works.uploads.contains_key(&topic(app)) { return app.notify("Wait for the attachment before sending.", false); }
         if text.chars().count() > LONGEST { return app.notify("Over 2000 characters. Draft kept. Shorten and retry or paste in the terminal.", true); }
-        if page.chat.terminal && !text.starts_with("/request ") { return super::lead::start(app, Some(&text)); }
+        if page.chat.terminal { return super::lead::start(app, Some(&text)); }
         if text == "/search" || text.starts_with("/search ") {
             app.works.chat_search = text[7..].trim().to_lowercase();
             app.works.tell.input = Default::default();

@@ -1135,6 +1135,7 @@ impl App {
             _ => None,
         };
         if let Some(id) = typed {
+            crate::works::lead::intervened(self, &id);
             self.note_access(&id);
         }
         match self.conn.tx.try_send(message) {
@@ -2151,7 +2152,7 @@ impl App {
         // launch itself reports a missing folder. A remote service is not
         // asked from here: a round trip on the UI thread to a busy service
         // froze the window (its launch answers the same).
-        if !self.conn.remote && !self.service_is_remote() && self.backend.path_info(&cwd).is_ok_and(|info| !info.dir) {
+        if !self.conn.remote && !self.service_is_remote() && crate::works::lead::id(self) != Some(id) && self.backend.path_info(&cwd).is_ok_and(|info| !info.dir) {
             self.node_errors.insert(id.to_owned(), "folder missing".into());
             self.notify(format!("Cannot open: folder not found: {cwd}"), true);
             return;
@@ -2233,11 +2234,13 @@ impl App {
         match message {
             ServiceMsg::Frame(frame) => {
                 let id = frame.id.clone();
-                self.views.entry(id).or_default().apply(frame);
+                self.views.entry(id.clone()).or_default().apply(frame);
+                crate::works::lead::frame(self, &id);
             }
             ServiceMsg::Frame8(frame) => {
                 let id = frame.id.clone();
-                self.views.entry(id).or_default().apply8(frame);
+                self.views.entry(id.clone()).or_default().apply8(frame);
+                crate::works::lead::frame(self, &id);
             }
             ServiceMsg::Terminals(infos) => {
                 self.terms_rev += 1;
@@ -2373,6 +2376,7 @@ impl App {
                 // Only a launch's errors name a terminal.
                 Some(id) => self.on_launch_error(&id, &message),
                 None => {
+                    crate::works::lead::input_error(self, &message);
                     // A todo change of this window refused (the book as it is follows): it is undone now.
                     if message.starts_with("Todo change ") {
                         crate::tasks::refused(self);

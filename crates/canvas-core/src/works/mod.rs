@@ -52,6 +52,7 @@ mod rules;
 mod send;
 mod side;
 mod tell;
+mod threads;
 mod tiles;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -134,7 +135,10 @@ pub struct State {
     pub working: bool,
     custom_view: String,
     chat_open: bool,
-    delivery: Option<lead::Delivery>,
+    thread: HashMap<String, String>,
+    delivery: HashMap<String, lead::Delivery>,
+    receipts: HashMap<String, lead::Receipt>,
+    no_context: std::collections::HashSet<String>,
     history: HashMap<String, Vec<String>>,
     chat_side: bool,
     chat_search: String,
@@ -241,6 +245,15 @@ pub enum Action {
     Chat(bool),
     LeadPanel(bool),
     LeadStart,
+    LeadStop,
+    LeadContext,
+    LeadPreview,
+    LeadCopy,
+    LeadReference,
+    Threads,
+    ThreadActivity,
+    Thread(String),
+    NewThread(bool),
     LeadInput(String),
     /// Views a place that a line leads to.
     Link(PageTarget),
@@ -502,6 +515,22 @@ pub fn run(app: &mut App, action: Action) {
             app.works.button = None;
         }
         Action::LeadStart => lead::start(app, None),
+        Action::LeadStop => lead::stop(app),
+        Action::LeadContext => {
+            let key = tell::topic(app);
+            if !app.works.no_context.remove(&key) { app.works.no_context.insert(key); }
+            run(app, Action::TellStart(Some(TellKind::Chat)));
+        }
+        Action::LeadPreview => info(app, "Preview text", lead::plain(app).split('\n').map(str::to_owned).collect()),
+        Action::LeadCopy => app.copy_to_clipboard(&lead::plain(app)),
+        Action::LeadReference => {
+            run(app, Action::TellStart(Some(TellKind::Chat)));
+            tell::text(app, if app.works.tell.input.text.is_empty() { "@" } else { " @" });
+        }
+        Action::Threads => threads::menu(app),
+        Action::ThreadActivity => threads::activity(app),
+        Action::Thread(id) => threads::select(app, id),
+        Action::NewThread(fork) => threads::new(app, fork),
         Action::LeadPanel(open) => {
             app.works.chat_side = open;
             tell::chat_mode(app, open);
@@ -545,9 +574,10 @@ pub fn run(app: &mut App, action: Action) {
             }
             app.set_focus(Focus::Canvas);
             app.works.tell.active = true;
-            if let Some(kind) = kind { tell::destination(app, kind); }
+            if lead::id(app).is_some() { tell::destination(app, TellKind::Chat); }
+            else if let Some(kind) = kind { tell::destination(app, kind); }
         }
-        Action::TellKind(Some(kind)) => tell::destination(app, kind),
+        Action::TellKind(Some(kind)) => tell::destination(app, if lead::id(app).is_some() { TellKind::Chat } else { kind }),
         Action::TellKind(None) => tell::turn(app, 1),
         Action::TellSend => tell::submit(app),
         Action::Answer { need, rev, choice, sure } => needs::give(app, &need, rev, choice, sure),
@@ -889,7 +919,7 @@ const CALM: u16 = 100;
 
 /// The main area: the page, and "tell the factory" in its last two rows.
 pub fn draw_main(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
-    let tell = tell::height(app, area);
+    let tell = if lead::panel(app).is_some() { 0 } else { tell::height(app, area) };
     let page = Rect { height: area.height - tell, ..area };
     let calm = app.works.screen == Screen::Queue || app.works.screen == Screen::Overview && !app.works.working;
     let width = if calm { page.width.min(CALM) } else { page.width };
@@ -939,7 +969,9 @@ fn main_rows(app: &App, width: u16) -> rows::Rows {
         Screen::Health => (health::head(app, page, width), health::rows(app, page, width)),
     };
     let off = data::off(app, page);
-    if !app.works.chat_open && !page.chat.agent.is_empty() {
+    if page.chat.terminal {
+        head.buttons(vec![rows::Button::new("Ask about this →", Action::LeadPanel(true)), rows::Button::new("Threads", Action::Threads), rows::Button::new("+ New thread", Action::NewThread(false))]);
+    } else if !app.works.chat_open && !page.chat.agent.is_empty() {
         head.buttons(vec![rows::Button::new("Talk to the lead", Action::Chat(true)), rows::Button::new("Factory chat · side panel", Action::LeadPanel(true))]);
     } else if let Some(id) = lead::panel(app) {
         head.buttons(lead::buttons(app, id));
@@ -1172,7 +1204,7 @@ pub(crate) fn scroll(app: &mut App, x: u16, y: u16, rows: i32) {
 /// A file upload belongs to the selected lead, never to a board draft.
 pub(crate) fn lead_target(app: &App) -> Option<String> {
     if app.space != Space::Works || !app.modals.is_empty() || app.works.tell.kind != TellKind::Chat { return None; }
-    data::current(app).map(|f| f.id.clone())
+    data::current(app).map(|_| tell::topic(app))
 }
 
 pub fn paste_attachment(app: &mut App) -> bool {

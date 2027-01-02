@@ -1020,6 +1020,154 @@ fn asks_show_once_in_the_inbox() {
 // ---------- the working view and tiles ----------
 
 #[test]
+fn lead_terminal_m3_sections_and_draft_recovery() {
+    let (mut app, sent, id) = lead_window();
+    for screen in Screen::ALL {
+        app.works.screen = screen;
+        let html = preview_html(&app);
+        for name in ["Ask about this", "Threads", "+ New thread"] { assert!(html.contains(name), "{screen:?}: {name}"); }
+    }
+    run(&mut app, Action::LeadPanel(true));
+    let side = screen(&mut app, 190, 48);
+    for name in ["Factory lead", "Private", "Full screen", "Stop turn", "You look at:", "@ Reference", "Preview text", "Send ↵", "Shift+Enter"] { assert!(side.contains(name), "{name}: {side}"); }
+    run(&mut app, Action::Chat(true));
+    tell::text(&mut app, "Where did we stop?");
+    app.resync_terms = true;
+    tell::submit(&mut app);
+    let error = screen(&mut app, 140, 38);
+    for name in ["Side panel", "Not sent", "Retry ↵", "Copy draft", "Where did we stop?"] { assert!(error.contains(name), "{name}: {error}"); }
+    assert_eq!(lead::panel(&app), Some(id.as_str()));
+    assert!(!sent.try_iter().any(|m| matches!(m, ClientMsg::Launch { .. })));
+}
+
+#[test]
+fn lead_threads_reopen_without_starting_and_fork_native_history() {
+    let (mut app, sent, root) = lead_window();
+    run(&mut app, Action::LeadPanel(true));
+    tell::text(&mut app, "Keep this draft here");
+    run(&mut app, Action::NewThread(false));
+    let child = lead::id(&app).unwrap().to_owned();
+    assert_ne!(root, child);
+    assert!(app.works.tell.input.text.is_empty());
+    assert_eq!(app.doc.node(&child).unwrap().cwd, app.doc.node(&root).unwrap().cwd);
+    assert!(sent.try_iter().any(|m| matches!(m, ClientMsg::Launch { id, kind: crate::protocol::LaunchKind::Agent(a), .. } if id == child && !a.resume && a.env.iter().any(|(name, _)| name == "ATELIER_FACTORY_THREAD"))));
+    run(&mut app, Action::Thread(root.clone()));
+    assert_eq!(app.works.tell.input.text, "Keep this draft here");
+    assert!(!sent.try_iter().any(|m| matches!(m, ClientMsg::Launch { .. })));
+    run(&mut app, Action::NewThread(true));
+    assert!(sent.try_iter().any(|m| matches!(m, ClientMsg::Launch { kind: crate::protocol::LaunchKind::Agent(a), .. } if a.fork_from.as_ref() == Some(&root))));
+    assert_eq!(app.launching.len(), 2);
+    let saved = serde_json::to_string(&app.doc).unwrap();
+    app.doc = serde_json::from_str(&saved).unwrap();
+    run(&mut app, Action::Thread(child.clone()));
+    assert_eq!(lead::panel(&app), Some(child.as_str()));
+}
+
+#[test]
+fn lead_terminal_owner_order_is_never_a_backlog_operation() {
+    let (mut app, sent, id) = lead_window();
+    run(&mut app, Action::TellStart(Some(TellKind::Task)));
+    key(&mut app, KeyCode::Tab);
+    tell::text(&mut app, "Pause all simulator work until I say");
+    let preview = lead::plain(&app);
+    assert!(preview.contains("owner looks at"));
+    run(&mut app, Action::LeadContext);
+    assert_eq!(lead::plain(&app), "Pause all simulator work until I say");
+    key(&mut app, KeyCode::Enter);
+    let messages: Vec<_> = sent.try_iter().collect();
+    assert!(messages.iter().any(|m| matches!(m, ClientMsg::Launch { id: target, kind: crate::protocol::LaunchKind::Agent(a), .. } if *target == id && a.prompt.as_deref() == Some("Pause all simulator work until I say"))));
+    assert!(!messages.iter().any(|m| matches!(m, ClientMsg::Bus { json } if json.contains("simulator"))));
+}
+
+#[test]
+fn lead_terminal_busy_session_and_emergency_never_submit_a_question() {
+    use crate::protocol::{Input, TermInfo};
+    let (mut app, sent, id) = lead_window();
+    app.terms.insert(id.clone(), TermInfo { id: id.clone(), alive: true, started_ms: 9, progress_seen: true, progress: 3, ..Default::default() });
+    tell::text(&mut app, "Next line");
+    tell::submit(&mut app);
+    echo_lead(&mut app, &id, "Still working");
+    assert!(!sent.try_iter().any(|m| matches!(m, ClientMsg::Input { input: Input::Paste(_), .. })));
+    app.terms.get_mut(&id).unwrap().progress = 0;
+    echo_lead(&mut app, &id, "Ready");
+    assert!(sent.try_iter().any(|m| matches!(m, ClientMsg::Input { input: Input::Paste(_), .. })));
+    app.works.page.as_mut().unwrap().factories[0].emergency = true;
+    lead::tick(&mut app, std::time::Instant::now() + Duration::from_secs(1));
+    assert_eq!(app.works.tell.input.text, "Next line");
+    assert!(!sent.try_iter().any(|m| matches!(m, ClientMsg::Input { input: Input::Key { .. }, .. })));
+}
+
+#[test]
+fn lead_terminal_timing_and_focus_during_paste() {
+    use crate::protocol::{Input, Key, TermInfo};
+    let (mut app, sent, id) = lead_window();
+    app.terms.insert(id.clone(), TermInfo { id: id.clone(), alive: true, started_ms: 9, ..Default::default() });
+    tell::text(&mut app, "Check the proof");
+    let start = std::time::Instant::now();
+    tell::submit(&mut app);
+    assert!(sent.try_iter().any(|m| matches!(m, ClientMsg::Input { input: Input::Paste(_), .. })));
+    let paste = start.elapsed();
+    echo_lead(&mut app, &id, "Check the proof");
+    let view = screen(&mut app, 180, 48);
+    eprintln!("Send -> paste {paste:?}; -> stand-in frame and cell paint {:?}", start.elapsed());
+    assert!(view.contains("Check the proof"));
+    app.send(ClientMsg::Input { id: id.clone(), input: Input::Focus(false) });
+    lead::close(&mut app);
+    lead::tick(&mut app, start + Duration::from_secs(1));
+    assert_eq!(sent.try_iter().filter(|m| matches!(m, ClientMsg::Input { input: Input::Key { key: Key::Enter, .. }, .. })).count(), 1);
+}
+
+fn lead_window() -> (App, Sent, String) {
+    let mut page = demo::paint_app();
+    page.chat.agent = "writer".into();
+    page.chat.program = "claude".into();
+    let id = uuid::Uuid::new_v4().to_string();
+    page.chat.session = id.clone();
+    page.chat.terminal = true;
+    let (app, sent) = shown(vec![page]);
+    (app, sent, id)
+}
+
+fn echo_lead(app: &mut App, id: &str, text: &str) {
+    use crate::protocol::{Frame8, Run8, MODE_BRACKETED_PASTE};
+    app.on_service(ServiceMsg::Frame8(Frame8 { id: id.into(), cols: 50, rows: 8, full: true,
+        changed: vec![(0, vec![Run8 { text: text.into(), ..Default::default() }])], cursor: Some((2, 1)), cursor_shape: 0,
+        cursor_blink: false, display_offset: 0, history: 0, modes: MODE_BRACKETED_PASTE, links: Vec::new() }));
+}
+
+#[test]
+fn lead_terminal_racing_launch_and_failed_paste_keep_the_words() {
+    use crate::protocol::{Input, Key, TermInfo};
+    let (mut app, sent, id) = lead_window();
+    tell::text(&mut app, "My first line");
+    tell::submit(&mut app);
+    app.on_service(ServiceMsg::Terminals(vec![TermInfo { id: id.clone(), alive: true, started_ms: 8, ..Default::default() }]));
+    app.on_launch_error(&id, "already running; first prompt was not sent");
+    assert_eq!(app.works.tell.input.text, "My first line");
+    tell::submit(&mut app);
+    app.on_service(ServiceMsg::Error { id: None, message: format!("terminal {id} has exited") });
+    lead::tick(&mut app, std::time::Instant::now() + Duration::from_secs(2));
+    assert!(!sent.try_iter().any(|m| matches!(m, ClientMsg::Input { input: Input::Key { key: Key::Enter, .. }, .. })));
+    assert_eq!(app.works.tell.input.text, "My first line");
+}
+
+#[test]
+fn lead_terminal_while_starting_waits_for_prompt_once() {
+    use crate::protocol::{Input, TermInfo};
+    let (mut app, sent, id) = lead_window();
+    run(&mut app, Action::LeadPanel(true));
+    run(&mut app, Action::LeadStart);
+    tell::text(&mut app, "Second line");
+    tell::submit(&mut app);
+    tell::submit(&mut app);
+    app.on_service(ServiceMsg::Terminals(vec![TermInfo { id: id.clone(), alive: true, started_ms: 9, ..Default::default() }]));
+    assert!(!sent.try_iter().any(|m| matches!(m, ClientMsg::Input { input: Input::Paste(_), .. })));
+    echo_lead(&mut app, &id, "Ready");
+    echo_lead(&mut app, &id, "Ready");
+    assert_eq!(sent.try_iter().filter(|m| matches!(m, ClientMsg::Input { input: Input::Paste(_), .. })).count(), 1);
+}
+
+#[test]
 fn lead_terminal_full_view_retains_the_selected_item_and_wraps_its_controls() {
     let mut page = demo::paint_app();
     page.chat.agent = "writer".into();

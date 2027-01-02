@@ -249,7 +249,8 @@ fixed-size chips) have these checks, on a separate canvas of the sandbox
 ## Last run
 
 Factory lead: native providers use the canvas terminal tile in both full and
-side layouts. Row 66b covers the legacy page. Both clients share Ctrl+L, multiline editing, recall, the
+side layouts. Row 66b checks thread entry points and the legacy page; desktop
+rerun pending integration. Both clients share Ctrl+L, multiline editing, recall, the
 reply fold and the composer height. Windows Explorer paste uses CF_HDROP.
 The TUI shows text and shared controls. The GUI also renders
 links to work, runs and needs. Windows verification pending.

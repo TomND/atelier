@@ -8,15 +8,42 @@ use ratatui::layout::Rect;
 
 #[derive(Clone, Debug)]
 pub(super) struct Delivery {
-    pub id: String,
     factory: String,
     draft: String,
+    waiting: Option<String>,
+    since: Instant,
     paste: Option<(Instant, u64)>,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct Receipt {
+    pub note: String,
+    pub error: bool,
+    recover: Option<String>,
+}
+
+pub(super) fn plain(app: &App) -> String {
+    let words = &app.works.tell.input.text;
+    if app.works.no_context.contains(&tell::topic(app)) { return words.clone(); }
+    format!("{words}\n\nThe owner looks at: {}", mentions::context(app, words))
+}
+
+fn receipt(app: &mut App, id: &str, note: String, error: bool, recover: Option<String>) {
+    app.works.receipts.insert(id.into(), Receipt { note, error, recover });
+    app.needs_draw = true;
+}
+
+pub(super) fn stop(app: &mut App) {
+    let Some(id) = panel(app).map(str::to_owned) else { return };
+    if app.owned_alive(&id) && app.queue(ClientMsg::Input { id: id.clone(), input: Input::Key { key: Key::Esc, mods: 0 } }) {
+        receipt(app, &id, "■ Interrupt sent · Factory unchanged".into(), false, None);
+    }
+}
+
 pub(crate) fn id(app: &App) -> Option<&str> {
-    let chat = &data::current(app)?.chat;
-    chat.terminal.then_some(chat.session.as_str())
+    let page = data::current(app)?;
+    if !page.chat.terminal { return None; }
+    Some(app.works.thread.get(&page.id).map_or(page.chat.session.as_str(), String::as_str))
 }
 
 pub(crate) fn panel(app: &App) -> Option<&str> {
@@ -28,7 +55,12 @@ pub(crate) fn full(app: &App) -> bool { panel(app).is_some() && !app.works.chat_
 
 fn header(app: &App, width: u16) -> super::rows::Rows {
     let mut head = super::rows::Rows::new(width);
-    head.title("Factory lead", buttons(app, panel(app).unwrap_or_default()));
+    let id = panel(app).unwrap_or_default();
+    let status = if !app.connected { "! Offline" } else if app.owned_alive(id) { "● Connected" } else if app.launching.contains_key(id) { "⋯ Starting" } else { "○ Not connected" };
+    head.title(&format!(">_ Factory lead · {status}"), buttons(app, id));
+    let updated = data::current(app).map_or(0, |p| p.chat.context_ms);
+    let age = if updated == 0 { "Context age unknown".into() } else { format!("Context updated {} ago", crate::paths::format_age(updated, data::now(app))) };
+    head.title(&format!("{} · Private · {age}", id.chars().take(8).collect::<String>()), vec![super::rows::Button::new("■ Stop turn", Action::LeadStop)]);
     head
 }
 
@@ -42,9 +74,13 @@ pub(crate) fn draw_full(app: &mut App, buf: &mut ratatui::buffer::Buffer, canvas
     let head = header(app, canvas.width);
     let screen = app.works.screen;
     let selected = app.works.selected.remove(&screen);
+    let previous = std::mem::take(&mut app.works.drawn);
+    let reveal = app.works.reveal;
     let scroll = app.works.scroll.remove(&screen);
     let top = terminal_area(app, canvas).y - canvas.y;
     super::rows::draw(app, buf, Rect { height: top, ..canvas }, &head);
+    if !full(app) { app.works.drawn = previous; }
+    app.works.reveal = reveal;
     if let Some(id) = selected { app.works.selected.insert(screen, id); }
     if let Some(row) = scroll { app.works.scroll.insert(screen, row); }
     let height = tell::height(app, canvas);
@@ -55,7 +91,9 @@ pub(crate) fn draw_full(app: &mut App, buf: &mut ratatui::buffer::Buffer, canvas
 pub(super) fn buttons(app: &App, id: &str) -> Vec<super::rows::Button> {
     use super::rows::Button;
     let mut buttons = vec![Button::new(if app.owned_alive(id) { "Focus" } else { "Start / Resume" }, Action::LeadStart)];
-    buttons.push(if full(app) { Button::new("Side panel", Action::LeadPanel(true)) } else { Button::new("Full screen", Action::Chat(true)) });
+    buttons.push(Button::new("Threads", Action::Threads));
+    buttons.push(Button::new("+ New thread", Action::NewThread(false)));
+    buttons.push(if full(app) { Button::new("Side panel", Action::LeadPanel(true)) } else { Button::new("Full screen ↗", Action::Chat(true)) });
     buttons.push(Button::new("Show box", Action::ViewNode(id.into())));
     buttons.push(Button::new("Close", Action::LeadPanel(false)));
     buttons
@@ -81,35 +119,38 @@ pub(super) fn start(app: &mut App, words: Option<&str>) {
     let Some(page) = data::current(app) else { return app.notify("No factory selected. Select one and retry.", true) };
     let factory = page.id.clone();
     let Some(id) = id(app).filter(|s| !s.is_empty()).map(str::to_owned) else { return app.notify("No lead session. Check the configured chat agent and retry.", true) };
-    if !app.connected || app.resync_terms || app.restarting.is_some() || app.reconnecting {
-        return app.notify("Wait for the service to reconnect, then retry. Draft kept.", true);
-    }
-    if page.emergency || super::looks_only(app) { return app.notify("Lead unavailable during emergency stop or in a read-only window. Draft kept.", true); }
-    if let Some(d) = &app.works.delivery {
+    if !app.connected || app.resync_terms || app.restarting.is_some() || app.reconnecting { return refuse(app, &id, "Wait for the service to reconnect"); }
+    if page.emergency || super::looks_only(app) { return refuse(app, &id, "Emergency stop or read-only window"); }
+    if let Some(d) = app.works.delivery.get(&id) {
         return app.notify(if d.paste.is_none() { "Lead is starting with your message. Draft kept until it opens." } else { "Sending: the text is in the terminal. Waiting to press Enter." }, false);
     }
-    if app.launching.contains_key(&id) { return app.notify("Lead is starting. Retry when its prompt appears. Draft kept.", false); }
-    let Some(node) = app.doc.node(&id) else { return app.notify("No lead box yet. Refresh the factory and retry. Draft kept.", true) };
-    if node.source.as_deref() != Some("factory-lead") || node.command.is_some() { return app.notify("This session is not the factory lead. Check the canvas and retry.", true); }
-    let text = words.map(|w| format!("{w}\n\nThe owner looks at: {}", mentions::context(app, w)));
-    if !app.works.chat_open { super::run(app, Action::LeadPanel(true)); }
-    let mut delivery = Delivery { id: id.clone(), factory, draft: app.works.tell.input.text.clone(), paste: None };
+    let Some(node) = app.doc.node(&id) else { return refuse(app, &id, "No lead box yet. Refresh Factory") };
+    if !super::threads::belongs(node, page) { return app.notify("This session is not the factory lead. Check the canvas and retry.", true); }
+    let text = words.map(|_| plain(app));
+    let starting = app.launching.contains_key(&id) || app.preparing.contains(&id) || app.bus.restore.as_ref().is_some_and(|r| r.is_resuming(&id));
+    let busy = app.owned_alive(&id) && matches!(app.node_status(node), crate::status::Status::Working | crate::status::Status::Waiting);
+    if panel(app).is_none() { super::run(app, Action::LeadPanel(true)); }
+    let mut delivery = Delivery { factory, draft: app.works.tell.input.text.clone(), paste: None, waiting: None, since: Instant::now() };
+    if starting || busy && text.is_some() {
+        if text.is_some() {
+            delivery.waiting = text;
+            app.works.delivery.insert(id.clone(), delivery);
+            receipt(app, &id, if starting { "⋯ Waiting for the session to start" } else { "⋯ Waiting for the current turn to end" }.into(), false, None);
+        }
+        return;
+    }
     if app.owned_alive(&id) {
         let Some(text) = text else {
             app.show_terminal(&id);
             app.works.tell.active = false;
             return app.set_focus(Focus::Terminal);
         };
-        let started = app.terms[&id].started_ms;
-        if !app.queue(ClientMsg::Input { id: id.clone(), input: Input::Paste(text) }) {
-            return app.notify("The terminal input queue is unavailable. Retry. Draft kept.", true);
-        }
-        delivery.paste = Some((app.last_input_at[&id], started));
-        app.works.delivery = Some(delivery);
+        paste(app, &id, delivery, text);
     } else {
         if let Some(text) = text {
             app.pending_prompts.insert(id.clone(), text);
-            app.works.delivery = Some(delivery);
+            app.works.delivery.insert(id.clone(), delivery);
+            receipt(app, &id, "⋯ Waiting for the session to start".into(), false, None);
         }
         app.start_node(&id);
         if !app.launching.contains_key(&id) {
@@ -119,46 +160,101 @@ pub(super) fn start(app: &mut App, words: Option<&str>) {
     }
 }
 
+fn paste(app: &mut App, id: &str, mut delivery: Delivery, text: String) {
+    let started = app.terms[id].started_ms;
+    if !app.queue(ClientMsg::Input { id: id.into(), input: Input::Paste(text) }) { return refuse(app, id, "Terminal input unavailable"); }
+    delivery.paste = Some((Instant::now(), started));
+    app.works.delivery.insert(id.into(), delivery);
+    receipt(app, id, "⋯ Sending · Typing into terminal…".into(), false, None);
+}
+
+fn refuse(app: &mut App, id: &str, why: &str) {
+    let note = format!("! Not sent · {why}. Draft kept; retry.");
+    receipt(app, id, note.clone(), true, None);
+    app.notify(note, true);
+}
+
+pub(crate) fn intervened(app: &mut App, id: &str) {
+    if app.works.delivery.contains_key(id) { failed(app, id, "Terminal input changed; Enter not sent"); }
+}
+
+pub(crate) fn input_error(app: &mut App, why: &str) {
+    let id = app.works.receipts.keys().find(|id| !id.is_empty() && why.contains(id.as_str())).cloned();
+    if let Some(id) = id { failed(app, &id, why); }
+}
+
 pub(crate) fn failed(app: &mut App, id: &str, why: &str) {
-    if app.works.delivery.as_ref().is_some_and(|d| d.id == id) {
-        app.works.delivery = None;
-        app.pending_prompts.remove(id);
-        if panel(app) == Some(id) { app.set_focus(Focus::Canvas); app.works.tell.active = true; }
-        app.notify(format!("Lead: {why}. Draft kept. Check the terminal, then retry."), true);
+    let active = app.works.delivery.remove(id);
+    let late = app.works.receipts.get_mut(id).and_then(|r| r.recover.take());
+    if active.is_none() && late.is_none() { return; }
+    app.pending_prompts.remove(id);
+    if let Some(once) = app.launch_once.get_mut(id) { once.prompt = None; }
+    if let Some(draft) = late {
+        let input = if tell::topic(app) == id { &mut app.works.tell.input } else { app.works.drafts.entry((id.into(), tell::kind_name(TellKind::Chat))).or_default() };
+        if input.text.is_empty() { input.set(&draft); }
     }
+    if panel(app) == Some(id) { app.set_focus(Focus::Canvas); app.works.tell.active = true; }
+    let note = format!("! {why}. Draft kept. Check terminal before retry.");
+    receipt(app, id, note.clone(), true, None);
+    app.notify(note, true);
 }
 
 pub(crate) fn started(app: &mut App, id: &str) {
-    if app.works.delivery.as_ref().is_some_and(|d| d.id == id && d.paste.is_none()) { finish(app); }
+    if app.works.delivery.get(id).is_some_and(|d| d.paste.is_none() && d.waiting.is_none()) {
+        let d = app.works.delivery.remove(id).unwrap();
+        finish(app, id, d, "Session started · Check first prompt");
+    }
 }
 
-fn finish(app: &mut App) {
-    let Some(d) = app.works.delivery.take() else { return };
-    let history = app.works.history.entry(d.factory.clone()).or_default();
+fn finish(app: &mut App, id: &str, d: Delivery, note: &str) {
+    let history = app.works.history.entry(id.into()).or_default();
     history.push(d.draft.clone());
     if history.len() > 20 { history.remove(0); }
-    if app.works.factory == d.factory && app.works.tell.kind == TellKind::Chat && app.works.tell.input.text == d.draft {
+    if tell::topic(app) == id && app.works.tell.kind == TellKind::Chat && app.works.tell.input.text == d.draft {
         app.works.tell.input = Default::default();
     } else {
-        let key = (d.factory, tell::kind_name(TellKind::Chat));
+        let key = (id.into(), tell::kind_name(TellKind::Chat));
         if app.works.drafts.get(&key).is_some_and(|s| s.text == d.draft) { app.works.drafts.remove(&key); }
     }
-    app.needs_draw = true;
+    receipt(app, id, note.into(), false, Some(d.draft));
+}
+
+pub(crate) fn frame(app: &mut App, id: &str) {
+    if app.works.delivery.get(id).is_some_and(|d| d.waiting.is_some()) { advance(app, id, Instant::now()); }
+    if let Some(r) = app.works.receipts.get_mut(id) && let Some(words) = &r.recover && let Some(view) = app.views.get(id) {
+        let probe = words.split_whitespace().collect::<String>();
+        let visible: String = view.lines.iter().flatten().flat_map(|run| run.text.split_whitespace()).collect();
+        if !probe.is_empty() && visible.contains(&probe) {
+            r.note = "✓ In terminal · Check the reply here".into();
+            r.recover = None;
+        }
+    }
 }
 
 pub(super) fn tick(app: &mut App, now: Instant) {
-    let Some(d) = app.works.delivery.as_ref() else { return };
-    let id = d.id.clone();
-    if !app.connected || app.resync_terms || app.restarting.is_some() { return failed(app, &id, "service reconnecting; delivery uncertain"); }
+    for id in app.works.delivery.keys().cloned().collect::<Vec<_>>() { advance(app, &id, now); }
+}
+
+fn advance(app: &mut App, id: &str, now: Instant) {
+    let Some(d) = app.works.delivery.get(id) else { return };
+    if !app.connected || app.resync_terms || app.restarting.is_some() || app.reconnecting { return failed(app, id, "Service reconnecting; delivery uncertain"); }
+    if app.works.factory(&d.factory).is_none_or(|p| p.emergency || !p.chat.terminal) || super::looks_only(app) { return failed(app, id, "Factory unavailable"); }
+    if d.waiting.is_some() {
+        if now.saturating_duration_since(d.since) > Duration::from_secs(120) { return failed(app, id, "Session not ready"); }
+        if !app.owned_alive(id) || !app.views.get(id).is_some_and(|v| v.modes & crate::protocol::MODE_BRACKETED_PASTE != 0 || v.cursor.is_some()) { return; }
+        if app.doc.node(id).is_none_or(|n| matches!(app.node_status(n), crate::status::Status::Working | crate::status::Status::Waiting | crate::status::Status::Resuming | crate::status::Status::Preparing)) { return; }
+        let mut delivery = app.works.delivery.remove(id).unwrap();
+        let text = delivery.waiting.take().unwrap();
+        return paste(app, id, delivery, text);
+    }
     let Some((when, started)) = d.paste else {
-        if !app.launching.contains_key(&id) { failed(app, &id, "start was not confirmed"); }
+        if !app.launching.contains_key(id) { failed(app, id, "start was not confirmed"); }
         return;
     };
-    if !app.terms.get(&id).is_some_and(|t| t.alive && t.started_ms == started) { return failed(app, &id, "terminal exited before Enter"); }
-    if app.last_input_at.get(&id) != Some(&when) || app.works.factory != d.factory || data::current(app).is_none_or(|p| p.emergency) {
-        return failed(app, &id, "input or factory changed; Enter not sent");
-    }
+    if !app.terms.get(id).is_some_and(|t| t.alive && t.started_ms == started) { return failed(app, id, "terminal exited before Enter"); }
+    if app.doc.node(id).is_none_or(|n| app.node_status(n) == crate::status::Status::Waiting) { return failed(app, id, "Check the terminal question; Enter not sent"); }
     if now.saturating_duration_since(when) < Duration::from_millis(SUBMIT_AFTER_PASTE_MS) { return; }
-    if app.queue(ClientMsg::Input { id: id.clone(), input: Input::Key { key: Key::Enter, mods: 0 } }) { finish(app); }
-    else { failed(app, &id, "Enter not sent; text may already be in the prompt"); }
+    let d = app.works.delivery.remove(id).unwrap();
+    if app.queue(ClientMsg::Input { id: id.into(), input: Input::Key { key: Key::Enter, mods: 0 } }) { finish(app, id, d, "Enter sent · Check terminal"); }
+    else { app.works.delivery.insert(id.into(), d); failed(app, id, "Enter not sent; text may already be in the prompt"); }
 }

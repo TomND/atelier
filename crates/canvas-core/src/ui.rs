@@ -65,10 +65,13 @@ pub fn render(app: &mut App, buf: &mut Buffer, screen: Rect, overlay: Option<&mu
         Space::Canvas => !app.visible_terminals().is_empty() || app.selection.last().is_some() || app.selected_group.is_some() || app.right_detail.is_some(),
     };
     let lead_full = crate::works::lead::full(app);
-    let term_w = if want_terms && !lead_full { (rest_w as u32 * app.doc.ui.terminal_percent as u32 / 100) as u16 } else { 0 }.min(rest_w.saturating_sub(20));
+    let lead_side = !lead_full && crate::works::lead::panel(app).is_some();
+    let percent = if lead_side { if rest_w > 135 { 47 } else { 52 } } else { app.doc.ui.terminal_percent as u32 };
+    let term_w = if want_terms && !lead_full { (rest_w as u32 * percent / 100) as u16 } else { 0 }.min(rest_w.saturating_sub(20));
     let canvas_w = rest_w - term_w - if term_w > 0 { 1 } else { 0 };
     let canvas = Rect::new(rest_x, body.y, canvas_w, body.height);
-    let terms = if lead_full { crate::works::lead::terminal_area(app, canvas) } else { Rect::new(rest_x + canvas_w + if term_w > 0 { 1 } else { 0 }, body.y, term_w, body.height) };
+    let pane = if lead_full { canvas } else { Rect::new(rest_x + canvas_w + if term_w > 0 { 1 } else { 0 }, body.y, term_w, body.height) };
+    let terms = if lead_full || lead_side { crate::works::lead::terminal_area(app, pane) } else { pane };
     app.layout.toolbar = toolbar;
     app.layout.status = status;
     app.layout.sidebar = sidebar;
@@ -140,6 +143,12 @@ pub fn render(app: &mut App, buf: &mut Buffer, screen: Rect, overlay: Option<&mu
                 space_cursor = cursor;
             }
         }
+    }
+    if lead_side {
+        app.layout.space_areas.push(Rect::new(pane.x, pane.y, pane.width, terms.y - pane.y));
+        app.layout.space_areas.push(Rect::new(pane.x, terms.bottom(), pane.width, pane.bottom() - terms.bottom()));
+        let cursor = crate::works::lead::draw_full(app, buf, pane);
+        if app.focus == Focus::Canvas { space_cursor = cursor; }
     }
     phase(app, "canvas");
     if app.focus == Focus::Canvas {
