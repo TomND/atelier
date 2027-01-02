@@ -1494,6 +1494,12 @@ only read.
 
 ### Follow a Factory request
 
+In the GUI, **Overview** shows the newest three owner requests, **Priorities**,
+**Now**, and **Outputs**. Open **Your asks** to search the ledger. The source
+filter preserves plan numbers. **Ask about this** prepares a reference in the
+lead composer. Review it and add your instruction before sending. **C** opens
+the same conversation; **V** opens the stage view and **H** the text view.
+
 `atelier factory asks` lists your requests by original time, including finished
 ones. `asks ID` includes the recorded words, checkpoint, next step and proof.
 Use `factory priorities`, `factory now`, `factory outputs` or `factory overview`

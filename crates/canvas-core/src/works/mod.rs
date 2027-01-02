@@ -236,6 +236,7 @@ pub enum Action {
     Chat(bool),
     LeadPanel(bool),
     LeadInput(String),
+    LeadContext(String),
     /// Views a place that a line leads to.
     Link(PageTarget),
     /// The box of a run on the canvas, else what is known of it.
@@ -500,6 +501,10 @@ pub fn run(app: &mut App, action: Action) {
             tell::chat_mode(app, open);
             app.works.tell.active = open;
             app.works.button = None;
+        }
+        Action::LeadContext(prefix) => {
+            run(app, Action::LeadPanel(true));
+            run(app, Action::LeadInput(prefix));
         }
         Action::LeadInput(prefix) => {
             if app.works.tell.input.text.is_empty() {

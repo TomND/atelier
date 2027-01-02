@@ -1,6 +1,6 @@
 // Fixed host function. Only Rust-rendered, escaped fragments enter the template.
 // No page script, dynamic code generation or generic command proxy.
-function applyFactoryPatch(change) {
+function applyFactoryPatch(change, overview) {
     const started = performance.now();
     const root = document.querySelector('body > main');
     if (!root || root.dataset.frame !== change.base) return 'resync';
@@ -10,6 +10,7 @@ function applyFactoryPatch(change) {
     block.innerHTML = change.insert.join('');
     if (block.content.childElementCount !== change.insert.length) return 'resync';
     const active = document.activeElement;
+    if (root.overviewState) root.overviewState.focus = active.matches('.factory-overview input');
     const open = new Set(Array.from(root.querySelectorAll('details[open] summary'), s => s.querySelector('b')?.textContent));
     root.setAttribute('aria-busy', 'true');
     root.insertBefore(block.content, rows[change.at] || null);
@@ -24,8 +25,13 @@ function applyFactoryPatch(change) {
         if (open.has(detail.querySelector('summary b')?.textContent)) detail.open = true;
     }
     root.dataset.frame = change.next;
+    const model = root.querySelector('template[data-overview]');
+    if (model && !model.dataset.mounted) {
+        overview(root, JSON.parse(model.content.textContent));
+        model.dataset.mounted = 'true';
+    }
     // Never transfer keyboard focus to the action now occupying a removed row.
-    if (active && !active.isConnected) { root.tabIndex = -1; root.focus({preventScroll:true}); }
+    if (active && !active.isConnected && document.activeElement === document.body) { root.tabIndex = -1; root.focus({preventScroll:true}); }
     for (const section of root.querySelectorAll('section[data-window]')) {
         const box = section.querySelector('.viewport');
         if (box.dataset.mounted) continue;

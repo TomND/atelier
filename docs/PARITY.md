@@ -248,6 +248,11 @@ fixed-size chips) have these checks, on a separate canvas of the sandbox
 
 ## Last run
 
+Factory Overview: 66b also waits for the live Overview DOM before opening
+the lead. The HTML ledger, search and source switch are GUI-only. Both
+clients send composer text to the lead. Local checks: 19 Factory snapshot
+tests and the 2,450-input Edge DOM fixture; Windows parity pending integration.
+
 Factory lead: row 66b now checks a streamed Markdown table and Stop in the
 script-free GUI. The TUI shows text and shared controls. The GUI also renders
 links to work, runs and needs. Windows verification pending.

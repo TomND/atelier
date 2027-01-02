@@ -15,6 +15,7 @@ use crate::view::{HtmlOrigin, HtmlPane, HtmlSource};
 use crate::works::{Screen, data, health, loops, main_rows, overview, pages, tell};
 
 const URL: &str = "https://factory.canvas.invalid/";
+mod inputs;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Frame {
@@ -145,6 +146,11 @@ fn render(app: &App, token: Option<&str>) -> Frame {
             w.frame.body.push_str("</main>");
             return w.frame;
         }
+    }
+    if calm && token.is_some() && let Some(page) = page.filter(|p| p.source != canvas_model::works::PageSource::Group) {
+        inputs::write(&mut w, page);
+        w.frame.body.push_str("</main>");
+        return w.frame;
     }
     let rows = main_rows(app, if calm { 120 } else { 216 });
     let mut y = 0;

@@ -7,6 +7,10 @@ use crossbeam_channel::Receiver;
 use serde_json::{Value, json};
 use crate::os::webview::ReportWeb;
 
+fn patch(data: Value) -> String {
+    format!("({})({data}, {})", include_str!("dashboard.js"), include_str!("factory_overview.js"))
+}
+
 fn splice<'a, T: PartialEq>(old: &[T], new: &'a [T]) -> (usize, usize, &'a [T]) {
     let start = old.iter().zip(new).take_while(|(a,b)| a == b).count();
     let tail = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a,b)| a == b).count();
@@ -34,7 +38,7 @@ impl Document {
         if old.first() != new.first() { return None; }
         let (at, remove, insert) = splice(&old[1..], &new[1..]);
         let data = json!({"base":self.token,"next":next.token,"at":at,"remove":remove,"insert":insert});
-        Some(format!("({})({data})", include_str!("dashboard.js")))
+        Some(patch(data))
     }
 }
 
@@ -95,7 +99,7 @@ impl Surface {
                 if state["report"] == self.loaded && state["visible"] == true && state["view"] == "plain" && state["views"][0]["loading"] == false {
                     self.mount = None;
                     let (send, reply) = crossbeam_channel::bounded(1);
-                    let script = format!("({})({})", include_str!("dashboard.js"), json!({"base":shown.token,"next":shown.token,"at":0,"remove":0,"insert":[]}));
+                    let script = patch(json!({"base":shown.token,"next":shown.token,"at":0,"remove":0,"insert":[]}));
                     web.eval(&script, send);
                     self.pending = Some(Pending { next: shown.clone(), reply, since: Instant::now() });
                 } else if start.elapsed() > Duration::from_secs(10) {
@@ -117,7 +121,7 @@ impl Surface {
             }
         }
         self.loaded.clone_from(&pane.id);
-        self.mount = source.contains("<section data-window=").then(Instant::now);
+        self.mount = (source.contains("<section data-window=") || source.contains("<template data-overview>")).then(Instant::now);
         self.shown = Some(next);
         None
     }
