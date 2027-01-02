@@ -10,7 +10,7 @@ function factoryOverview(root, data) {
     const esc = text => String(text ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
     const cap = (text,n=135) => esc(text?.length > n ? text.slice(0,n)+'…' : text);
     const button = (label, cmd, i='', style='link') => `<button class="${style}" data-cmd="${cmd}" data-id="${esc(i)}">${label}</button>`;
-    const link = (label, slot, style='link') => Number.isSafeInteger(slot) ? `<a class="${style}" href="https://factory.canvas.invalid/${root.dataset.frame}/${slot}">${label}</a>` : '';
+    const link = (label, slot, style='link') => Number.isSafeInteger(slot) ? `<a class="${style}${slot===d.lead?' ask-lead':''}" href="https://factory.canvas.invalid/${root.dataset.frame}/${slot}">${label}</a>` : '';
     const date = ms => new Date(ms).toLocaleDateString('en-GB',{day:'numeric', month:'short', year:'numeric'});
     const time = ms => ms ? `<time>${date(ms) === date(d.now) ? '' : date(ms)+' '}${new Date(ms).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})}</time>` : '<time>Time unknown</time>';
     const sources = {all:'All',owner:'Asked by you',factory:'Found by the factory',imported:'Imported',unknown:'Unknown'};

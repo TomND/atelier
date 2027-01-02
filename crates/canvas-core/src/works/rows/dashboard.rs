@@ -427,7 +427,7 @@ mod tests {
         dashboard_pane(&mut app).unwrap();
         let d = app.works.dashboard.as_ref().unwrap();
         assert!(d.html.contains("<template data-overview>") && !d.html.contains("<script>"));
-        let i = d.frame.actions.iter().position(|a| matches!(a, Action::LeadContext(text) if text.contains("B-2450"))).unwrap();
+        let i = d.frame.actions.iter().position(|a| matches!(a, Action::PointAt(text) if text.contains("B-2450"))).unwrap();
         let url = format!("{URL}{}/{i}",d.token);
         dashboard_link(&mut app,&url);
         assert!(app.works.chat_side && app.works.tell.input.text.contains("B-2450"));

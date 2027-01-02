@@ -116,7 +116,13 @@ pub fn ledger<'a>(p: &FactoryPage, todos: impl Iterator<Item=&'a Todo>, migratio
             root = parent;
         }
         let a = entries.entry(root.id.clone()).or_insert_with(|| {
-            let i = input(root, verified.contains(&root.id), migration);
+            let mut i = input(root, verified.contains(&root.id), migration);
+            // The service supplies the lead session ID. A display name or
+            // an arbitrary session's assertion is never enough.
+            if i.channel == "Session" && !p.chat.session.is_empty() && i.link == p.chat.session {
+                i.channel = "Lead chat".into();
+                i.origin = Source::Owner;
+            }
             let words = if i.words.is_empty() { root.title.clone() } else { i.words };
             let state = match root.status {
                 Status::Done => "Done", Status::Canceled => "Canceled", Status::Proposed => "Proposed",
@@ -276,5 +282,16 @@ mod tests {
         assert_eq!(l.requests[0].words, "Original");
         assert_eq!(l.requests[0].rank, 2);
         assert_eq!(l.requests[0].state, "Not started");
+    }
+
+    #[test]
+    fn only_the_recorded_lead_session_can_supply_owner_words() {
+        let mut p = FactoryPage::default();
+        p.chat.session = "lead-session".into();
+        let from = |id:&str| Todo { instruction:Some(Instruction { channel:"Session".into(), origin:Source::Factory, link:id.into(), words:"New cover".into(), ..Default::default() }), ..request(id,42) };
+        let items = [from("lead-session"),from("other")];
+        let l = ledger(&p,items.iter(),0,&[]);
+        assert_eq!(l.items["lead-session"].origin,Source::Owner);
+        assert_eq!(l.items["other"].origin,Source::Factory);
     }
 }

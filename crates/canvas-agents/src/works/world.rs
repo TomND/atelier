@@ -706,9 +706,9 @@ impl World {
         self.tell_from(text, kind, by, via, now_ms, None)
     }
 
-    pub fn tell_from(&self, text: &str, kind: TellKind, by: &Actor, via: Via, now_ms: u64, lead_key: Option<&str>) -> Result<String, String> {
+    pub fn tell_from(&self, text: &str, kind: TellKind, by: &Actor, via: Via, now_ms: u64, session: Option<(&str,&str)>) -> Result<String, String> {
         let text = text.trim();
-        let lead = if let Some(key) = lead_key {
+        let lead = if let Some((_,key)) = session.filter(|(_,key)|key.starts_with("lead:")) {
             self.asks.get()?.chat.last().filter(|turn| key == format!("lead:{}:{}", self.reg.key, turn.id) && text == turn.text.strip_prefix("/act ").unwrap_or(&turn.text).trim()).cloned()
         } else { None };
         let live = match kind {
@@ -734,6 +734,10 @@ impl World {
                 if let Some(input) = &mut todo.instruction {
                     input.words = text.into();
                     input.channel = if via == Via::Window { "Factory page" } else { "Command" }.into();
+                    if let Some((id,_)) = session {
+                        input.link = id.into();
+                        input.channel = "Session".into();
+                    }
                     if let Some(turn) = &lead {
                         input.origin = canvas_model::works::origin::Source::Owner;
                         input.at_ms = turn.at_ms;

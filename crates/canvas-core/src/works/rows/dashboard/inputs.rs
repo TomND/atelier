@@ -31,7 +31,7 @@ fn slot(w: &mut Writer, action: Action) -> usize {
 }
 
 fn point(w: &mut Writer, kind: &str, id: &str) -> usize {
-    slot(w, Action::LeadContext(format!("Look at {kind} {}. ", clean(id))))
+    slot(w, Action::PointAt(format!("Look at {kind} {}. ", clean(id))))
 }
 
 fn web(target: &str) -> bool {
@@ -67,6 +67,7 @@ pub(super) fn write(w: &mut Writer, p: &FactoryPage) {
         if !a.outputs.is_empty() { row["outputs"] = json!(a.outputs); }
         if l.items.contains_key(&a.id) { row["board"] = slot(w,Action::GoTasks(a.id.clone())).into(); }
         if web(&a.link) { row["source"] = slot(w,Action::OpenProof(a.link.clone())).into(); }
+        else if a.channel == "Lead chat" { row["source"] = slot(w,Action::LeadPanel(true)).into(); }
         requests.push(row);
     }
     let mut unknown = false;
@@ -109,7 +110,7 @@ pub(super) fn write(w: &mut Writer, p: &FactoryPage) {
         "unknownLive":stale.is_some() || p.state==RunState::Unknown || p.runs.iter().any(|r| r.live_state()==RunState::Unknown),"outputs":outputs,
         "needs":needs,"decisions":decisions,"unknownNeeds":p.needs_unknown || stale.is_some() || p.needs_total as usize > p.needs.len(),"hasUnknown":unknown,"stale":warnings.join(" · "),
         "readOnly":stale.is_some() || p.source == PageSource::Watched || crate::works::looks_only(w.app),"wrongTotal":p.wrong_total,"outputsTotal":outputs.len(),
-        "wrong":p.wrong.iter().map(|item| &item.text).collect::<Vec<_>>(),"working":slot(w,Action::View {working:true}),"lead":slot(w,Action::LeadPanel(true)),
+        "wrong":p.wrong.iter().map(|item| &item.text).collect::<Vec<_>>(),"working":slot(w,Action::View {working:true}),"lead":slot(w,Action::AskLead),
         "health":slot(w,overview::show(Screen::Health,"")),"round":slot(w,overview::show(Screen::Round,""))});
     let start = w.frame.body.len();
     let mut text = escape(&model.to_string());
@@ -139,6 +140,6 @@ pub(super) fn write(w: &mut Writer, p: &FactoryPage) {
         }
         text = escape(&model.to_string());
     }
-    let _ = write!(w.frame.body,"<style>{}</style><div class='factory-overview'><h1>Working overview</h1><p>{}</p><p>WENT WRONG · {}</p></div><template data-overview>{text}</template>",include_str!("../../../../../canvas-gui/src/factory_overview.css"), escape(&p.summary),p.wrong_total);
+    let _ = write!(w.frame.body,"<style>{}</style><div class='factory-overview' data-ask-lead><h1>Working overview</h1><p>{}</p><p>WENT WRONG · {}</p></div><template data-overview>{text}</template>",include_str!("../../../../../canvas-gui/src/factory_overview.css"), escape(&p.summary),p.wrong_total);
     w.end_part(start);
 }
