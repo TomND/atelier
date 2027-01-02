@@ -1026,6 +1026,35 @@ fn asks_show_once_in_the_inbox() {
 // ---------- the working view and tiles ----------
 
 #[test]
+fn split_keeps_steering_on_the_selected_run_even_beyond_the_first_lane() {
+    let (mut app, sent, _) = lead_window();
+    let page = &mut app.works.page.as_mut().unwrap().factories[0];
+    let factory = page.id.clone();
+    for i in 4..=50 {
+        let mut run = page.runs[0].clone();
+        run.id = format!("run-{i}");
+        run.todo = format!("step-{i}");
+        run.title = format!("Read chapter {i}");
+        page.runs.push(run);
+    }
+    page.runs_total = 50;
+    app.visual.motion = Some(crate::view::Motion::Reduced);
+    (app.doc.groups[0].w,app.doc.groups[0].h) = (178,80);
+    app.doc.groups.truncate(1);
+    run(&mut app, Action::Split(factory));
+    screen(&mut app,218,64);
+    run(&mut app, Action::Reading("step:step-50".into()));
+    let rows = app.live_rows(&app.cards(app.visual_now()),app.layout.canvas);
+    let selected = rows.iter().find(|r| r.text.contains("Read chapter 50")).unwrap();
+    assert!(selected.text.contains('▸'));
+    app.run(selected.action.clone());
+    assert!(app.works.reading.is_empty());
+    assert_eq!(app.works.selected[&Screen::Health],"run:run-50");
+    assert!(mentions::context(&app,"").contains("run-50"));
+    assert!(!sent.try_iter().any(|m| matches!(m, ClientMsg::Launch { .. })));
+}
+
+#[test]
 fn factory_split_shares_selection_live_runs_and_one_terminal() {
     for gpu in [false, true] {
         let (mut app, sent, id) = lead_window();

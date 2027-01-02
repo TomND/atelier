@@ -60,7 +60,7 @@ struct Composition {
 #[serde(deny_unknown_fields)]
 struct Named { id: String, title: String, sections: Vec<String> }
 
-pub const SURFACES: &[&str] = &["overview", "working", "round", "goals", "queue", "loops", "needs", "rules", "outbox", "health", "activity", "request", "step", "run", "report"];
+pub const SURFACES: &[&str] = &["overview", "working", "round", "goals", "queue", "loops", "needs", "rules", "outbox", "health", "activity", "request", "step", "run", "report", "feedback", "need"];
 
 impl Layout {
     pub fn limit(&self, key: &str) -> usize { self.limits.get(key).copied().unwrap_or(3).clamp(1, 8) as usize }

@@ -41,7 +41,7 @@ function factoryOverview(root, data) {
     function agent(r) {
         const a = byId.get(r.request);
         const initials = (r.agent||'?').split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase();
-        return `<div class="row agent"><span class="avatar">${esc(initials)}</span><div><div class="flex"><b>${esc(r.agent||'Agent unknown')}</b><span class="meta">· ${esc(r.stage)}</span><span class="meta push">Since ${time(r.since_ms)}</span></div><p>${cap(r.title)} · ${esc(r.state)}</p><p>${r.line ? time(r.line_ms)+' &nbsp;'+cap(r.line) : 'Last signal '+time(r.seen_ms)}</p><div class="flex">${origin(a)} ${link('Live output',r.live)} ${detail(a)}<span class="push">${askLead(r)}</span></div></div>`;
+        return `<div class="row agent"><span class="avatar">${esc(initials)}</span><div><div class="flex"><b>${esc(r.agent||'Agent unknown')}</b><span class="meta">· ${esc(r.stage)}</span><span class="meta push">Since ${time(r.since_ms)}</span></div><p>${link(cap(r.title),r.detail)||cap(r.title)} · ${esc(r.state)}</p><p>${r.line ? time(r.line_ms)+' &nbsp;'+cap(r.line) : 'Last signal '+time(r.seen_ms)}</p><div class="flex">${origin(a)} ${link('Live output',r.live)} ${detail(a)}<span class="push">${askLead(r)}</span></div></div>`;
     }
     function result(o) {
         const a = byId.get(o.requests.find(id=>match(byId.get(id))) || o.requests[0]);

@@ -7,6 +7,7 @@ use std::collections::HashMap;
 type Book<'a> = HashMap<&'a str, &'a Todo>;
 
 pub(super) fn key_for(page:&FactoryPage, id:&str) -> Option<String> {
+    if let Some(run) = id.strip_prefix("run:") && page.runs.iter().chain(&page.failed).any(|r|r.id==run) { return Some(id.into()); }
     if page.need(id).is_some() { return Some(format!("need:{id}")); }
     if let Some(line) = id.strip_prefix("line:") { return Some(format!("need:{line}")); }
     if let Some(result) = id.strip_prefix("ready:") { return Some(format!("request:{result}")); }
@@ -154,7 +155,7 @@ impl Writer<'_> {
             "lead":self.discuss(key.into()),"warning":data::off(self.app,p),
             "since":self.app.works.previous_visit,
             "key":key,"home":self.destination(Action::Reading(String::new())),"activity":self.destination(Action::Reading("activity".into())),
-            "health":self.destination(overview::show(Screen::Health,"")),"emergency":p.emergency,"needs":p.needs_total,"failures":p.wrong_total,
+            "health":self.destination(overview::show(Screen::Health,"")),"emergency":p.emergency,"needs":p.decisions_total.unwrap_or(p.needs_total),"failures":p.wrong_total,
             "threads":[],"steps":[],"runs":[],"history":[],"proof":[],"links":{},"planTotal":p.queue_total});
         self.glance(p,&mut d);
         let mut asks: Vec<_> = p.requests.iter().collect();
@@ -315,6 +316,25 @@ impl Writer<'_> {
 
     fn subject(&mut self, p: &FactoryPage, key: &str, book: &Book<'_>, d: &mut Value) {
         let (kind, id) = key.split_once(':').unwrap_or_default();
+        if kind == "run" {
+            let Some(r) = p.runs.iter().chain(&p.failed).find(|r|r.id == id) else { d["title"] = json!("Run unavailable"); return };
+            d["kind"] = json!("Run");
+            d["title"] = json!(r.title);
+            d["by"] = json!(r.agent);
+            d["at"] = json!(r.since_ms);
+            d["stage"] = json!(r.stage);
+            d["source"] = json!(source(book,book.get(r.todo.as_str()).copied()));
+            d["status"] = json!(format!("{} {}",r.live_state().glyph(),r.live_state().word()));
+            d["summary"] = json!(crate::works::health::facts(r,data::now(self.app)).join("\n"));
+            d["proof"] = json!([]);
+            d["runs"] = json!([{"title":r.title,"by":r.agent,"at":r.since_ms,"error":r.error,"stage":r.stage,"status":r.live_state().word(),"link":self.destination(Action::ViewRun(r.id.clone()))}]);
+            if !r.todo.is_empty() {
+                d["parent"] = json!(format!("Step {}",r.todo));
+                d["parentLink"] = json!(self.destination(Action::Reading(format!("step:{}",r.todo))));
+            }
+            d["lead"] = json!(self.discuss(format!("{key} · step:{} · {} · {}",r.todo,clean(&r.stage),clean(&r.title))));
+            return;
+        }
         let need = p.needs.iter().flat_map(|n|std::iter::once(n).chain(&n.lines)).find(|n|kind == "need" && n.id == id);
         let todo = need.map_or(id,|n|n.todo.as_str());
         let t = book.get(todo).copied();
@@ -373,6 +393,7 @@ impl Writer<'_> {
             d["why"] = json!(n.reason);
             d["next"] = json!(n.choices.join(" · "));
         }
+        if let Some(why) = p.build_waits.get(todo) { d["status"] = json!("? Waiting for build proof"); d["next"] = json!(why); }
         if d["title"].is_null() || kind == "need" && need.is_none() { d["title"] = json!("Item unavailable"); return; }
         for e in need.map(|n|&n.proof).or_else(||ready.map(|r|&r.proof)).into_iter().flatten() {
             proof.push(json!({"text":e.text,"link":(!e.open.is_empty()).then(||self.destination(Action::OpenProof(e.open.clone())))}));
@@ -389,7 +410,8 @@ impl Writer<'_> {
         history.sort_by_key(|h|h["at"].as_u64());
         d["history"] = Value::Array(history);
         d["proof"] = Value::Array(proof);
-        d["lead"] = json!(self.discuss(format!("{key} · {} · {}",clean(d["title"].as_str().unwrap_or_default()), clean(d["status"].as_str().unwrap_or_default()))));
+        let revision = need.map(|n|format!(" revision {}",n.rev)).unwrap_or_default();
+        d["lead"] = json!(self.discuss(format!("{key}{revision} · {} · {}",clean(d["title"].as_str().unwrap_or_default()), clean(d["status"].as_str().unwrap_or_default()))));
     }
 }
 

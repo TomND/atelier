@@ -39,7 +39,10 @@ impl Writer<'_> {
             for (key, label, empty) in [("nowWork","Now","Live state unknown"),("latestInput","Latest input","No input yet"),("latestOutput","Latest output","No output yet"),("healthLine","Health","Health unknown")] {
                 let row = &d[key];
                 let title = escape(&clean(row["title"].as_str().unwrap_or(empty)));
-                let _ = write!(self.frame.body,"<div><small>{label}</small><span title='{}'>{title}</span>",title.replace('\'',"&#39;"));
+                let _ = write!(self.frame.body,"<div><small>{label}</small>");
+                if current && let Some(index) = row["link"].as_u64() {
+                    let _ = write!(self.frame.body,"<a class='subject' href='{}{}/{index}' title='{}'>{title}</a>",super::URL,self.token.unwrap_or_default(),title.replace('\'',"&#39;"));
+                } else { let _ = write!(self.frame.body,"<span title='{}'>{title}</span>",title.replace('\'',"&#39;")); }
                 if current && let Some(index) = row["lead"].as_u64() {
                     let _ = write!(self.frame.body,"<a href='{}{}/{index}' aria-label='Talk about {label}' title='Talk about {label}'>&gt;_</a>",super::URL,self.token.unwrap_or_default());
                 }

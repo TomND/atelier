@@ -206,7 +206,7 @@ pub struct State {
     pub(crate) sel_at: HashMap<Screen, usize>,
     pub(crate) drawn: rows::Drawn,
     dashboard: Option<rows::dashboard::Dashboard>,
-    reading: String,
+    pub(crate) reading: String,
     reading_report: Option<Result<std::sync::Arc<crate::reports_model::Content>, String>>,
     visits: HashMap<String, u64>,
     previous_visit: Option<u64>,

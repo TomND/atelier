@@ -52,7 +52,7 @@ pub(super) fn locate(app: &mut App, factory: String, id: String) {
     let Some(run) = app.works.factory(&factory).and_then(|p| p.runs.iter().chain(&p.failed).find(|r| r.id == id)) else { return };
     let node = run.node.clone();
     let item = format!("run:{id}");
-    if app.works.screen != Screen::Health || app.works.selected.get(&Screen::Health) != Some(&item) || app.works.factory != factory {
+    if !app.works.reading.is_empty() || app.works.screen != Screen::Health || app.works.selected.get(&Screen::Health) != Some(&item) || app.works.factory != factory {
         super::run(app, Action::Show { factory, screen: Screen::Health, item });
     }
     if app.doc.node(&node).is_some() { app.select_node(&node, false); }

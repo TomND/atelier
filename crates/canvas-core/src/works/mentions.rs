@@ -15,7 +15,7 @@ fn lookup(app: &App, query: &str, exact: bool) -> Option<(String, String)> {
         (format!("@{what}:{id}"), clean_line(&format!("{title} · {detail}"), 360))
     };
     for n in page.needs.iter().flat_map(|n| std::iter::once(n).chain(&n.lines)) {
-        if matches("need", &n.id, &n.title) { return Some(found("need", &n.id, &n.title, &n.reason)); }
+        if matches("need", &n.id, &n.title) { return Some(found("need", &n.id, &n.title, &format!("revision {} · {}",n.rev,n.reason))); }
     }
     for r in page.runs.iter().chain(&page.failed) {
         if matches("run", &r.id, &r.title) { return Some(found("run", &r.id, &r.title, &r.stage)); }
@@ -70,9 +70,19 @@ pub(super) fn context(app: &App, text: &str) -> String {
     }
     let screen = app.works.screen;
     let mut parts = vec![screen.name(page)];
-    if let Some(selected) = app.works.selected.get(&screen) {
+    if screen == Screen::Overview && let Some(view) = page.layout.views.iter().find(|v|v.id == app.works.custom_view) {
+        parts.push(format!("View {} · {}",clean_line(&view.id,64),clean_line(&view.title,60)));
+    }
+    let default = || match screen {
+        Screen::Needs => Some(super::needs::selected(app,page)),
+        Screen::Goals => super::goals::selected(app,page).map(|g|g.id.clone()),
+        Screen::Loops => super::loops::selected(app,page).map(|l|l.id.clone()),
+        _ => None,
+    };
+    if let Some(selected) = app.works.selected.get(&screen).cloned().or_else(default).as_ref().filter(|s|!s.is_empty()) {
         let reference = match screen {
             Screen::Outbox => format!("report:{selected}"),
+            Screen::Needs if selected.starts_with("ready:") => selected.replacen("ready:","todo:",1),
             Screen::Needs => format!("need:{}", selected.strip_prefix("line:").unwrap_or(selected)),
             Screen::Queue => format!("step:{}", selected.strip_prefix("step:").unwrap_or(selected)),
             Screen::Goals => format!("goal:{selected}"),
@@ -82,6 +92,11 @@ pub(super) fn context(app: &App, text: &str) -> String {
         parts.push(clean_line(&reference.replacen(':', " ", 1), 180));
         let query = reference.strip_prefix("step:").or_else(|| reference.strip_prefix("request:")).unwrap_or(&reference);
         if let Some((_, title)) = lookup(app, query, true) { parts.push(title); }
+        if screen == Screen::Goals && let Some(g) = page.goals.iter().find(|g| &g.id==selected) { parts.push(clean_line(&g.title,180)); }
+        if screen == Screen::Loops && let Some(l) = page.loops.iter().find(|l| &l.id==selected) { parts.push(clean_line(&format!("{} · {} · {}",l.name,l.state.word(),l.last),360)); }
+        if screen == Screen::Round && let Some(n) = page.rounds.iter().flat_map(|r|&r.notes).find(|n| &n.id==selected) {
+            parts.push(clean_line(&format!("request:{} revision {} · {} · {}",n.todo,n.rev,n.words,n.try_it),360));
+        }
     }
     references(app, text, &mut parts);
     parts.join(" · ")

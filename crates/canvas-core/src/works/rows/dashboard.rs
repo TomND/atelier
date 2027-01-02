@@ -143,7 +143,9 @@ fn render(app: &App, token: Option<&str>) -> Frame {
         w.frame.body.push_str("<div id='reading'></div>");
     } else if token.is_some() && page.is_some() && data::condition(app) == data::Condition::Shown {
         let activity = w.link(&Action::Reading("activity".into()));
-        let _ = write!(w.frame.body, "<a class='btn'{activity}>Activity →</a>");
+        let split = w.link(&Action::Split(w.frame.factory.clone()));
+        let label = if app.works.split { "Close split" } else { "Beside canvas" };
+        let _ = write!(w.frame.body, "<nav class='factory-links'><a{activity}>Activity →</a><a{split}>{label}</a></nav>");
     }
     if let Some(p) = page.filter(|p| p.layout.version == 1 && !p.layout.accent.is_empty()) {
         let css = format!(":root {{ --accent: {}; }}", p.layout.accent);

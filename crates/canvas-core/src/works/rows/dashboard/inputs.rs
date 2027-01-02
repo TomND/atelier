@@ -14,13 +14,14 @@ pub(super) struct Stamp {
     book: Option<u64>,
     reports: Option<u64>,
     stale: Option<&'static str>,
+    split: bool,
 }
 
 pub(super) fn stamp(app: &super::App) -> Option<Stamp> {
     if app.works.screen != Screen::Overview || app.works.working || app.works.chat_open || app.demo || !app.works.reading.is_empty() { return None; }
     let page = data::current(app)?;
     if page.source == PageSource::Group { return None; }
-    Some(Stamp { arrived:app.works.arrived?, factory:page.id.clone(), book:crate::tasks::book(app).map(|b| b.rev),
+    Some(Stamp { arrived:app.works.arrived?, factory:page.id.clone(), split:app.works.split, book:crate::tasks::book(app).map(|b| b.rev),
         reports:app.reports.inbox.as_ref().map(|s| s.version), stale:data::off(app,page) })
 }
 
@@ -77,7 +78,7 @@ pub(super) fn write(w: &mut Writer, p: &FactoryPage) {
         unknown |= a.is_none();
         json!({"id":r.id,"agent":r.agent,"stage":r.stage,"title":r.title,"since_ms":r.since_ms,"seen_ms":r.seen_ms,"state":r.live_state().word(),
             "request":a.map(|a| &a.id),"line":a.filter(|a| a.last_ms >= r.since_ms).map(|a| &a.last),"line_ms":a.map(|a| a.last_ms),
-            "live":slot(w,Action::ViewRun(r.id.clone())),"ask":point(w,"run",&r.id)})
+            "live":slot(w,Action::ViewRun(r.id.clone())),"detail":slot(w,Action::Reading(format!("run:{}",r.id))),"ask":point(w,"run",&r.id)})
     }).collect();
     let outputs:Vec<_> = l.outputs.iter().map(|o| {
         let mut row = json!(o);

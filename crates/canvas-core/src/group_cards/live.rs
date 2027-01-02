@@ -37,7 +37,10 @@ pub(super) fn band(app: &App, facts: &Facts, kind: CardKind, cols: u16, budget: 
     let line = |s: String, color, action| CardRow { parts: vec![(paint::truncate(&s, width), bold(color))], action };
     rows.extend(facts.marks_row(cols));
     let state_line = crate::works::factory_state(page, true);
-    let health = crate::works::health_sentence(page, facts.now);
+    let health = if page.emergency { "■ Emergency stop".to_owned() }
+        else if let Some(wrong) = page.wrong.iter().max_by_key(|w|w.at_ms) { format!("! {}",clean(&wrong.text)) }
+        else if page.wrong_total > 0 { format!("! {} failures",page.wrong_total) }
+        else { crate::works::health_sentence(page, facts.now) };
     let open = |screen| Some(Action::Works(crate::works::Action::Show { factory: page.id.clone(), screen, item: String::new() }));
     use crate::works::Screen;
     let total = facts.runs();
@@ -54,7 +57,7 @@ pub(super) fn band(app: &App, facts: &Facts, kind: CardKind, cols: u16, budget: 
         rows.push(line(format!("Live · {total} → Updated {age}"), ACCENT, roster));
         let roles = if roles.is_empty() { String::new() } else { format!(" · {roles}") };
         rows.push(line(format!("Lead · {state}{roles}"), TEXT, facts.open(PageTarget::None)));
-        rows.push(line(format!("{state_line} · {health}"), TEXT, open(Screen::Health)));
+        rows.push(line(format!("{} {} · {health}",page.state.glyph(),page.state.word()), TEXT, open(Screen::Health)));
         if let Some(wait) = page.waits.first() { rows.push(line(format!("Ⅱ Waiting · {} · {}", clean(&wait.title), clean(&wait.why)), ATTENTION, facts.open(PageTarget::Health))); }
         rows.push(line(format!("{} goals · {}", page.goals.len(), page.goals.iter().take(4).map(|g| clean(&g.title)).collect::<Vec<_>>().join(" · ")), TEXT, open(Screen::Goals)));
     } else {
@@ -62,7 +65,7 @@ pub(super) fn band(app: &App, facts: &Facts, kind: CardKind, cols: u16, budget: 
             let title = lead.map_or_else(|| "Factory lead".into(), |b| clean(&b.name));
             rows.push(line(format!(">_ {title} · {state} · Private    Open lead ↗"), ACCENT, lead.map(|b| Action::Open(b.id.clone())).or_else(|| facts.open(PageTarget::None))));
         }
-        rows.push(line(format!("Live · {total} workers · {} failures · Updated {age}", page.failed_total.max(page.failed.len() as u32)), TEXT, roster));
+        rows.push(line(format!("Live · {total} workers · {} failed runs · Updated {age}", page.failed_total.max(page.failed.len() as u32)), TEXT, roster));
         rows.push(line(format!("Health · {health}"), TEXT, open(Screen::Health)));
     }
     if !page.loops.is_empty() {
@@ -71,7 +74,15 @@ pub(super) fn band(app: &App, facts: &Facts, kind: CardKind, cols: u16, budget: 
     }
     if kind == CardKind::Frame {
         rows.push(line(state_line, TEXT, open(Screen::Overview)));
-        rows.push(line(format!("◆ Needs you · {}   Ready · {}   Queue · {}", page.needs_total, page.ready_total, page.queue_total), ATTENTION, open(Screen::Needs)));
+        let ready = page.ready_total.max(page.ready.len() as u32) as usize + page.rounds.iter().flat_map(|r| &r.notes).filter(|n|n.state == canvas_model::works::NoteState::Ready).count();
+        let decisions = page.decisions_total.map_or_else(||page.needs_total.to_string(),|n|n.to_string());
+        rows.push(line(format!("◆ Decisions · {decisions}   Ready · {ready}   Queue · {}", page.queue_total), ATTENTION, open(Screen::Needs)));
+        if let Some(input) = page.requests.iter().max_by_key(|r|r.at_ms) {
+            rows.push(line(format!("Latest input · {}",clean(&input.title)), TEXT, open(Screen::Overview)));
+        }
+        if let Some(result) = page.ready.first() {
+            rows.push(line(format!("Latest output · {}",clean(&result.title)), TEXT, open(Screen::Needs)));
+        }
         rows.extend(facts.stages_line().and_then(|l| l.row(cols)));
         let chosen = app.works.selected.get(&Screen::Goals).filter(|_| app.works.screen == Screen::Goals && app.works.factory == page.id);
         rows.extend(page.goals.iter().filter(|g| !g.rests || chosen == Some(&g.id)).take(budget as usize).map(|g| {
@@ -121,15 +132,22 @@ fn label(run: &RunView, now: u64, cols: usize) -> String {
 }
 
 impl App {
-    fn linked_run(&self, factory: &FactoryPage, run: &RunView, mut text: String) -> (String, Action) {
-        if self.layout.factory_page.is_none() { return (text, target(&factory.id, run)); }
+    fn selected_worker(&self, factory: &FactoryPage, run: &RunView) -> bool {
+        if self.layout.factory_page.is_none() || self.works.factory != factory.id { return false; }
+        if !self.works.reading.is_empty() {
+            return self.works.reading.strip_prefix("step:") == Some(run.todo.as_str()) || self.works.reading.strip_prefix("run:") == Some(run.id.as_str());
+        }
         let screen = self.works.screen;
-        let selected = self.works.selected.get(&screen).is_some_and(|s| match screen {
+        self.works.selected.get(&screen).is_some_and(|s| match screen {
             crate::works::Screen::Goals => *s == run.goal,
             crate::works::Screen::Queue => s.strip_prefix("step:") == Some(&run.todo),
             _ => s.strip_prefix("run:") == Some(&run.id),
-        });
-        if selected && self.works.factory == factory.id && let Some(first) = text.chars().next() {
+        })
+    }
+
+    fn linked_run(&self, factory: &FactoryPage, run: &RunView, mut text: String) -> (String, Action) {
+        if self.layout.factory_page.is_none() { return (text, target(&factory.id, run)); }
+        if self.selected_worker(factory,run) && let Some(first) = text.chars().next() {
             if text.starts_with("Goal · ") { text.replace_range(.."Goal · ".len(), "▸ Goal "); }
             else if text.starts_with(">_") { text.replace_range(..first.len_utf8(), "▸"); }
             else { text = format!("▸ {}", paint::truncate(&text, text_width(&text).saturating_sub(2))); }
@@ -195,6 +213,11 @@ impl App {
                             }
                         }
                     } else { order.extend((0..factory.runs.len().min(available)).map(|i| (i, None))); }
+                    if self.layout.factory_page.is_some() && let Some(i) = factory.runs.iter().position(|run|self.selected_worker(factory,run)) {
+                        let goal = (level == Level::Middle).then(|| factory.goals.iter().find(|g|g.id == factory.runs[i].goal).map_or_else(||"Other work".into(),|g|clean(&g.title)));
+                        order.retain(|(index,_)| *index != i);
+                        order.insert(0,(i,goal));
+                    }
                     let cap = if total > available { available - 1 } else { available };
                     let shown = order.len().min(cap);
                     for ((index, goal), &(cx, cy)) in order.into_iter().zip(&slots).take(shown) {
