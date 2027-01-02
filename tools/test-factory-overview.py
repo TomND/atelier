@@ -35,9 +35,9 @@ with sync_playwright() as pw:
     assert page.locator('.rank').first.inner_text() == '6'
     assert 'outside this filter' in page.locator('body').inner_text()
     page.locator('.tab').nth(1).click()
-    page.locator('input').fill('Check 12 ')
+    page.locator('input[type=search]').fill('Check 12 ')
     mount()
-    assert page.locator('input').input_value() == 'Check 12 '
+    assert page.locator('input[type=search]').input_value() == 'Check 12 '
     assert page.locator('.ledger.row').count() == 1
     page.get_by_text('Clear filter').first.click()
     assert 0 < page.locator('.ledger.row').count() <= 30
@@ -56,4 +56,22 @@ with sync_playwright() as pw:
     assert page.locator('.ask:visible').count() == 1 and not page.locator('draft').count()
     assert page.locator('.agent').count() == 2 and not page.locator('.agent .agent').count()
     assert 'Publish?' in page.inner_text('body') and 'WENT WRONG' in page.inner_text('body')
+    page = browser.new_page(java_script_enabled=False, viewport={'width': 1280, 'height': 820})
+    page.set_content('<style>'+css+'</style><main data-frame="test"></main>')
+    mount()
+    def poll():
+        page.evaluate('document.querySelector(".factory-overview").refreshWindow()')
+    page.get_by_text('Found by the factory', exact=False).first.click()
+    poll()
+    assert page.locator('.rank').first.inner_text() == '6'
+    page.locator('.tab').nth(1).click()
+    poll()
+    page.locator('input[type=search]').fill('Check 12 ')
+    poll()
+    assert page.locator('.ledger.row').count() == 1
+    page.locator('.tab').first.click()
+    poll()
+    page.get_by_text('Clear filter').first.click()
+    poll()
+    assert page.locator('.agent').count() == 2
     browser.close()

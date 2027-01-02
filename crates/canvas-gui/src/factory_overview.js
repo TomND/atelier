@@ -114,8 +114,9 @@ function factoryOverview(root, data) {
             middle.append(cards.get(order[1]), cards.get(order[2]));
             grid.replaceChildren(cards.get(order[0]), middle, cards.get(order[3]));
         }
-        if (ledger) { box.querySelector('input').value=s.query; rows(); }
+        if (ledger) { box.querySelector('input[type=search]').value=s.query; rows(); }
         if (s.modal) show(...s.modal);
+        prepare(box);
     }
     function show(cmd,id) {
         const a = byId.get(id), o = outputById.get(id);
@@ -134,19 +135,38 @@ function factoryOverview(root, data) {
         dlg.onclose=()=>{if(dlg.isConnected)s.modal=null;};
         if(!dlg.open) dlg.showModal();
     }
-    box.addEventListener('click', e => {
-        const target=e.target.closest('[data-cmd]');
-        if(!target) return;
+    // Native activation also works in script-disabled WebView2. The host polls
+    // the checkbox state, like the report reader. Only local view changes use it.
+    function prepare(scope) {
+        for (const button of scope.querySelectorAll('button[data-cmd]')) {
+            const label = document.createElement('label');
+            label.className = button.className;
+            Object.assign(label.dataset,button.dataset);
+            const input = document.createElement('input');
+            input.type='checkbox'; input.setAttribute('role','button');
+            input.setAttribute('aria-label',button.textContent);
+            if (button.hasAttribute('aria-pressed')) input.setAttribute('aria-pressed',button.getAttribute('aria-pressed'));
+            label.append(input,...button.childNodes); button.replaceWith(label);
+        }
+    }
+    box.refreshWindow = () => {
+        const search = box.querySelector('input[type=search]');
+        if (search && search.value !== s.query) { s.query=search.value; s.page=0; rows(); prepare(box.querySelector('.rows')); }
+        const input = box.querySelector('input[type=checkbox]:checked');
+        if (!input) return;
+        input.checked=false;
+        const target=input.parentElement;
         const {cmd,id}=target.dataset;
-        if(cmd==='close') { box.querySelector('dialog').close(); return; }
-        if(cmd==='request'||cmd==='output') { show(cmd,id); return; }
+        if(cmd==='close') { s.modal=null; box.querySelector('dialog').close(); return; }
+        if(cmd==='request'||cmd==='output') { show(cmd,id); prepare(box.querySelector('dialog')); return; }
         if(cmd==='filter') s.source=id;
         if(cmd==='view') s.view=id;
         if(cmd!=='page') s.query='';
         s.page=cmd==='page'?Number(id):0;
         draw(); window.scrollTo(0,0);
-    });
-    box.addEventListener('input',e=>{s.query=e.target.value; s.page=0; rows();});
+    };
+    box.onchange=box.refreshWindow;
+    box.oninput=box.refreshWindow;
     draw();
-    if(s.focus) { const input=box.querySelector('input'); input?.focus({preventScroll:true}); s.focus=false; }
+    if(s.focus) box.querySelector('input[type=search]')?.focus({preventScroll:true});
 }

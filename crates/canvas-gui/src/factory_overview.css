@@ -5,9 +5,11 @@ main.with-lead:has(.factory-overview){padding-right:40%}
  --bg:#0d1117;--p:#161b22;--hi:#21262d;--line:#30363d;--tx:#c9d1d9;--mut:#9daab9;--acc:#79b8ff;--att:#ffc358;--w:#f0f6fc;--mono:'Cascadia Mono',Consolas,monospace;
  color-scheme:dark;background:var(--bg);color:var(--tx);font:15px/1.45 'Segoe UI',system-ui,sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;
  & *{box-sizing:border-box;min-width:0}
- & :is(button,a,input){font:500 14px/1.45 'Segoe UI',system-ui,sans-serif;color:inherit;background:var(--hi);border:1px solid #3d4651;border-radius:5px;padding:5px 11px;min-height:32px;text-decoration:none}
- & :is(button,a){cursor:pointer;display:inline-block}
- & :is(button,a):hover{color:white;border-color:var(--acc);background:#243448;text-decoration:none}
+ & :is(button,label,a,input){font:500 14px/1.45 'Segoe UI',system-ui,sans-serif;color:inherit;background:var(--hi);border:1px solid #3d4651;border-radius:5px;padding:5px 11px;min-height:32px;text-decoration:none}
+ & :is(button,label,a){cursor:pointer;display:inline-block}
+ & :is(button,label,a):hover{color:white;border-color:var(--acc);background:#243448;text-decoration:none}
+ & label input[type=checkbox]{position:absolute;width:1px;height:1px;min-height:0;opacity:0;pointer-events:none;padding:0}
+ & label:has(:focus-visible){outline:2px solid var(--acc);outline-offset:2px}
  & :focus-visible{outline:2px solid var(--acc);outline-offset:2px}
  & :is(.link,.tab,.filter){background:none;border-color:transparent;color:var(--acc)}
  & .link{padding:3px 1px;text-align:left}

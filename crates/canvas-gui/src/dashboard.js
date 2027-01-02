@@ -12,7 +12,7 @@ function applyFactoryPatch(change, overview) {
     const added = Array.from(block.content.children);
     for (const part of added) root.decorateFactoryPart?.(part);
     const active = document.activeElement;
-    if (root.overviewState) root.overviewState.focus = active?.matches('.factory-overview input');
+    if (root.overviewState) root.overviewState.focus = active?.matches('.factory-overview input[type=search]');
     const open = new Set(Array.from(root.querySelectorAll('details[open] summary'), s => s.querySelector('b')?.textContent));
     root.setAttribute('aria-busy', 'true');
     root.insertBefore(block.content, rows[change.at] || null);
