@@ -287,8 +287,13 @@ pub fn paint(p: &mut Painter, grid: &Grid, model: &CanvasModel, clock_ms: u64, c
         let y = row.rect.y as f32 * grid.cell_h;
         let w = row.rect.width as f32 * grid.cell_w;
         let color = if row.attention { paint::ATTENTION } else { paint::TEXT };
-        p.under(scene::CANVAS_TOP, Quad::rounded(x, y, w, grid.cell_h, 3.0 * cx.dpi, theme::color(paint::PANEL, 1.0), [0.0; 4], 0.0, clip));
-        p.text(scene::CANVAS_TOP, Spec::mono(&row.text, grid.font_px).bold(true), x, y, rgb(color), clip);
+        let card = row.rect.height > 1;
+        let height = grid.cell_h * f32::from(row.rect.height);
+        p.under(scene::CANVAS_TOP, Quad::rounded(x, y, w, height, 4.0 * cx.dpi, theme::color(paint::PANEL, 1.0), theme::color(paint::FAINT, 1.0), if card { cx.dpi } else { 0.0 }, clip));
+        for (i, line) in row.text.lines().enumerate() {
+            let ink = if i == 1 { paint::ACCENT } else { color };
+            p.text(scene::CANVAS_TOP, Spec::mono(line, grid.font_px).bold(i == 0), x, y + i as f32 * grid.cell_h, rgb(ink), clip);
+        }
     }
     if let Some((x0, y0, x1, y1)) = model.rubber {
         let (x0, y0, x1, y1) = (x0 * grid.cell_w, y0 * grid.cell_h, x1 * grid.cell_w, y1 * grid.cell_h);

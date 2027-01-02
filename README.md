@@ -1465,7 +1465,10 @@ In the GUI, expand a stage to inspect its runs and requests. Large Queue lists
 have a scrollable browser below the summary; select an entry to reach its
 controls. Open a thread in Outbox to read the report in the offline HTML pane.
 
-**Live runs on the canvas.** At every zoom, factory groups use free rows for
+**Live runs on the canvas.** Far shows a count, roles and a wait. Middle
+groups live agents by goal beside a private lead link and lists loops separately.
+Near keeps saved thread boxes in place and fits worker cards in open space.
+At every zoom, factory groups use free rows for
 workers, reviews and loops. Each row shows the state (`▶ Running`, `⋯ Held` or `? Unknown`),
 elapsed time, stage, step or run id, agent and title, shortened to fit. Click a
 row to view the latest output, or the existing session when it has a box. Use
@@ -1474,8 +1477,8 @@ menu for the full list. Viewing starts nothing. Rows follow status updates and n
 become saved boxes. Watched factories can supply a `transcript` path relative
 to the group folder on each run. The read-only viewer opens the last 128 KiB;
 choose **Refresh** to fetch the latest output. Selecting a live worker with a
-transcript in the Factory space opens the same viewer. Factory chat appears
-as activity; read its replies in the owner's Overview chat.
+transcript in the Factory space opens the same viewer. Read private replies in
+the selected Factory terminal.
 The Keeper also publishes active runs and stage counts in
 `<home>/works/<factory key>/status.json`. The file updates on changes and at
 least once a minute while ticking. `more` counts omitted entries when the
