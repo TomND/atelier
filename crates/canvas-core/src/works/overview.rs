@@ -66,6 +66,7 @@ pub fn calm(app: &App, page: &FactoryPage, width: u16) -> Rows {
         rows.gap();
     }
     super::examples::rows(app, page, &mut rows);
+    super::queue::owner_waits(page, &mut rows, None);
     for round in &calm.rounds {
         rows.heading(&round.title.to_uppercase(), None, Some((&format!("open all {}", round.total), show(Screen::Round, ""))));
         for note in &round.ready {
@@ -91,7 +92,12 @@ pub fn calm(app: &App, page: &FactoryPage, width: u16) -> Rows {
         space(&mut rows);
     }
     if !calm.ready.is_empty() {
-        rows.heading("READY FOR YOU", Some(calm.ready.len() as u32 + calm.ready_more), Some(("open", show(Screen::Needs, ""))));
+        let count = calm.ready.len() as u32 + calm.ready_more;
+        if count > 1 && !page.work_sources.is_empty() {
+            rows.heading(&format!("READY FOR YOU: {count} changes to look at"), None, Some(("open", show(Screen::Needs, &format!("ready:{}", calm.ready[0].id)))));
+        } else {
+            rows.heading("READY FOR YOU", Some(count), Some(("open", show(Screen::Needs, ""))));
+        }
         for ready in &calm.ready {
             rows.item(Item { id: format!("ready:{}", ready.id), glyph: "▷", tone: Tone::Good, text: ready.title.clone(), open: Some(show(Screen::Needs, &format!("ready:{}", ready.id))), ..Item::default() });
         }
@@ -108,10 +114,11 @@ pub fn calm(app: &App, page: &FactoryPage, width: u16) -> Rows {
         }
     } else {
         rows.heading_in(Tone::Needs, "NEEDS YOU", Some(needs), None);
-        for need in &calm.needs {
+        let shown = if needs > 5 && !page.work_sources.is_empty() { 1 } else { calm.needs.len() };
+        for need in calm.needs.iter().take(shown) {
             rows.item(super::needs::line(app, need, width));
         }
-        more(&mut rows, calm.needs_more, Screen::Needs);
+        more(&mut rows, needs - shown as u32, Screen::Needs);
     }
     let answers: Vec<_> = page.requests.iter().filter(|r| r.question && r.answer.is_some()).collect();
     if !answers.is_empty() {

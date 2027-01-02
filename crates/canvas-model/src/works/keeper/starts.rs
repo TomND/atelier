@@ -238,6 +238,20 @@ impl Core<'_> {
         let pause = self.only_paused();
         let file = self.file();
         let mut due: Vec<(bool, u64, String, LoopDue)> = self.s.due.iter().map(|(id, d)| (!self.care_loop(id), d.since_ms, id.clone(), d.clone())).collect();
+        // Loops are considered before the work queue. Do not let a recurring
+        // check take the editor just released for an owner's runnable step.
+        let mut reserved = BTreeSet::new();
+        if !halted && due.iter().any(|(_, _, id, _)| file.more.loops.get(id).is_some_and(|l| !l.uses.is_empty()))
+            && self.f.items.iter().any(|i| i.level == Level::Step && i.owner_request.is_some())
+        {
+            for (id, wait) in self.queue(false) {
+                if matches!(wait, Waits::Ready | Waits::Resource(..)) && self.item(&id).is_some_and(|i| i.owner_request.is_some())
+                    && let Some(stage) = self.s.items.get(&id).and_then(|rec| file.more.stages.get(&rec.stage))
+                {
+                    reserved.extend(stage.uses.iter().cloned());
+                }
+            }
+        }
         due.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
         for (_, _, id, one) in due {
             let Some(spec) = file.loop_spec(&id) else { continue };
@@ -272,7 +286,7 @@ impl Core<'_> {
                 _ => false,
             });
             // A step waits for the same thing, and a loop had it last.
-            let first = |thing: &String| !care && self.s.line.contains(thing) && self.s.loop_had.contains(thing);
+            let first = |thing: &String| !care && (reserved.contains(thing) || self.s.line.contains(thing) && self.s.loop_had.contains(thing));
             if blocked || more.uses.iter().any(first) {
                 continue;
             }
@@ -311,6 +325,9 @@ impl Core<'_> {
                 // All its steps are done, or an answer left it without a plan.
                 let over = item.open_steps == 0 && !coming.contains(&item.id);
                 (new || over).then(|| PlanWhy::Request(item.id.clone()))
+            } else if item.discovery && rec.planning && rec.planned.is_none() {
+                let batch = PlanWhy::Again(item.goal.clone().unwrap_or_else(|| item.id.clone()));
+                (!running.contains(&batch)).then_some(batch)
             } else if rec.planning {
                 // Also when the reason got lost.
                 let known = |w: &PlanWhy| w.item() == Some(&item.id) && !matches!(w, PlanWhy::Result(_));
@@ -524,7 +541,7 @@ impl Core<'_> {
             let Some(rec) = self.s.items.get(id).cloned() else { continue };
             let class = class_of(item);
             // A place that is kept for goals is not kept from what live work needs.
-            let first = matches!(class, ItemClass::Goal | ItemClass::Live) || live && helps.get(id) == Some(&ItemClass::Live);
+            let first = item.owner_request.is_some() || matches!(class, ItemClass::Goal | ItemClass::Live) || live && helps.get(id) == Some(&ItemClass::Live);
             let uses = file.more.stages.get(&rec.stage).map(|s| s.uses.clone()).unwrap_or_default();
             if *wait == Waits::Ready {
                 let one = used.entry(rec.stage.clone()).or_default();
@@ -706,7 +723,7 @@ impl Core<'_> {
             } else {
                 // Also when the last answer did not decide it (put aside and
                 // released again): it never waits without a question.
-                let new = NewAsk { kind: AskKind::Decide, title: format!("{} waits for {id}", super::cut(&item.title, 80)), reason: format!("{}.", Waits::BadNeed { id: id.clone(), state: *state }.words()), choices: vec!["Put aside".into(), "Start it anyway".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.id.clone(), about: format!("need:{id}"), ..NewAsk::default() };
+                let new = NewAsk { kind: AskKind::Decide, title: format!("{} waits for {id}", super::cut(&item.title, 80)), reason: format!("Only you can waive the dependency: {}. Choose Start it anyway to proceed without {id}, or Put aside to wait for a fix.", Waits::BadNeed { id: id.clone(), state: *state }.words()), choices: vec!["Put aside".into(), "Start it anyway".into(), "Cancel it".into()], no_answer: "The step stays blocked.".into(), undo: true, todo: item.id.clone(), about: format!("need:{id}"), ..NewAsk::default() };
                 self.ask_item(AskWhy::Need, &item.id, new);
                 return Waits::NeedsAnswer;
             }
@@ -777,7 +794,9 @@ impl Core<'_> {
             Some(_) => vec![LOOK_FIRST.into(), "Run it again".into(), IS_DONE.into(), "Cancel it".into()],
             None => vec!["Not now".into(), "Start it".into(), "Cancel it".into()],
         }, no_answer: "It does not start.".into(), todo: item.id.clone(), ..NewAsk::default() };
-        if ran.is_none() && item.lane != Some(Lane::Ask) && item.lane != Some(Lane::Unknown) {
+        if ran.is_none() && let Some(rule) = super::policy::rule(self.f, item, rec) {
+            new.start_rule = rule;
+        } else if ran.is_none() && item.lane != Some(Lane::Ask) && item.lane != Some(Lane::Unknown) {
             self.offer_always(&item.id, &rec.hint, &mut new);
         }
         self.ask_item(AskWhy::Start, &item.id, new);
@@ -870,10 +889,11 @@ impl Core<'_> {
         for item in facts.items.iter().filter(|item| item.level == Level::Step && !item.in_review && !works.contains(&item.id)) {
             let Some(rec) = self.s.items.get(&item.id).cloned() else { continue };
             // (After a run of its own it is that run's end.)
-            if rec.finished.is_some() || rec.ran.is_some() || rec.used.is_some() || self.yes_used(&item.id) || !is_act(&yes_for(&rec.hint, &item.text_hash)) {
+            let own_merge = !item.pulls.is_empty() && matches!(item.forge, PullIs::Merged(_)) && !item.links.is_empty();
+            if rec.finished.is_some() || rec.ran.is_some() || rec.used.is_some() || self.yes_used(&item.id) || !own_merge && !is_act(&yes_for(&rec.hint, &item.text_hash)) {
                 continue;
             }
-            let what = rec.thing.names();
+            let what = if own_merge { item.pulls.join(", ") } else { rec.thing.names() };
             let (told, title, reason, choices) = match &item.forge {
                 PullIs::Open => {
                     if !rec.hand_told.is_empty() && let Some(rec) = self.s.items.get_mut(&item.id) {
@@ -890,7 +910,13 @@ impl Core<'_> {
                 PullIs::Merged(_) if item.needs.iter().any(|(id, is)| *is != NeedState::Done && !rec.waived.contains(id) && !passes.contains(&(item.id.clone(), id.clone()))) => continue,
                 PullIs::Merged(to) => {
                     let to = if to.is_empty() { &rec.thing.target } else { to };
-                    if matches!(&rec.hint.action, Some(StandingAction::MergeAfter { target, .. }) if target == to) {
+                    // Older engines tracked the branch but did not declare a merge action.
+                    let matched = match &rec.hint.action {
+                        Some(StandingAction::MergeAfter { target, .. }) => target == to,
+                        None | Some(StandingAction::Unknown) => rec.thing.target.is_empty() || rec.thing.target == *to,
+                        _ => false,
+                    };
+                    if matched {
                         self.merged_by_hand(item, &rec, format!("Merged by hand: {what} is in {to}."));
                         continue;
                     }

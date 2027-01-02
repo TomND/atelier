@@ -259,6 +259,7 @@ pub fn paint_app() -> FactoryPage {
             guards: vec![GuardView { name: "disk".into(), ok: true, text: "120 GB free, needs 25".into() }, GuardView { name: "memory".into(), ok: false, text: "3 GB free, needs 4".into() }],
             kept_places: String::new(),
             machine: Default::default(),
+            ..Default::default()
         },
         last_activity_ms: ago(2 * MIN),
         ..Default::default()

@@ -54,6 +54,7 @@ fn count(app: &App, page: &FactoryPage, screen: Screen) -> String {
         Screen::Needs => mark("◆", (page.needs_total as usize).max(page.needs.len())),
         Screen::Loops => mark("✗", page.loops.iter().filter(|l| matches!(l.state, LoopState::Missed | LoopState::Failed)).count()),
         // In words: with a number behind it the sign looks like one more digit.
+        Screen::Queue if !page.queue_counts.is_empty() || page.backlog_total > 0 => format!("{} queued", page.queue_total),
         Screen::Queue if page.held_total > 0 => format!("{} on hold", page.held_total),
         _ => String::new(),
     }

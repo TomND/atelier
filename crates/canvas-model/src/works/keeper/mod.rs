@@ -25,6 +25,7 @@ pub mod loops;
 pub mod mix;
 pub mod owners;
 pub mod planner;
+mod policy;
 pub mod queue;
 pub mod record;
 pub mod repair;

@@ -81,6 +81,17 @@ pub(crate) fn source(factory: &str, run: &str) -> String {
     format!("chat-{factory}-{run}")
 }
 
+/// Run numbers are local to a factory. Resolve both parts against the live snapshot.
+pub(crate) fn worker<'a>(views: &'a [View], canvas: &str, key: &str, id: &str) -> Option<(&'a super::Registration, &'a str)> {
+    let view = views.iter().find(|v| v.reg.canvas == canvas && v.reg.key == key)?;
+    let (state, facts) = (view.keeper.as_ref()?, view.facts.as_ref()?);
+    let run = state.runs.get(id)?;
+    if state.emergency || !facts.approved || !run.active() || run.kill.is_some() { return None; }
+    let item = run.item.as_ref()?;
+    let work = facts.items.iter().find(|i| i.id == *item)?;
+    Some((&view.reg, work.goal.as_deref().unwrap_or(item)))
+}
+
 /// Resolve only a currently active, explicitly delegated turn on this canvas.
 pub(crate) fn delegated<'a>(views: &'a [View], canvas: &str, source_id: &str) -> Option<(&'a super::Registration, &'a str)> {
     if !source_id.starts_with("chat-") { return None; }

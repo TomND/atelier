@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use canvas_common::protocol::{Activity, CAP_WORKS, SessionSummary};
 use canvas_model::bus::{BusState, Local, PassiveSpec, PassiveState, RouteGroup, Routing};
-use canvas_model::reports::{clean_line, show_exact, show_hidden};
+use canvas_model::reports::{clean_line, show_exact};
 use canvas_model::todos::{Level, LogKind, Proof, RelKind, Status, Todo, TodoBook};
 use canvas_model::works::keeper::asks::{AskList, LIST_LINES};
 use canvas_model::works::keeper::{KEEPER, KEEPER_KEYS};
@@ -263,7 +263,7 @@ fn inputs(shared: &Shared, routing: &Routing, now: u64) -> Vec<PageInput> {
 /// its request: on one page. The source keeps the question, so a copy of it
 /// among the Keeper's asks (its answer would reach nobody) does not show.
 /// `None`: the sources cannot be read.
-fn source_needs(inputs: &mut [PageInput], sources: Option<&[Questions]>) {
+pub(super) fn source_needs(inputs: &mut [PageInput], sources: Option<&[Questions]>) {
     let Some(sources) = sources else {
         for input in inputs {
             input.needs_unknown = true;
@@ -594,6 +594,14 @@ fn cut<T: Clone>(all: &[T], max: usize) -> (Vec<T>, u32) {
 
 /// A factory's page without its files (tiles and rules: [`Files::fill`]).
 pub fn project(input: &PageInput, now: u64) -> FactoryPage {
+    project_limit(input, now, MAX_LONG)
+}
+
+pub(super) fn project_all_needs(input: &PageInput, now: u64) -> FactoryPage {
+    project_limit(input, now, usize::MAX)
+}
+
+fn project_limit(input: &PageInput, now: u64, max_needs: usize) -> FactoryPage {
     let by_id: HashMap<&str, &Todo> = input.todos.iter().map(|t| (t.id.as_str(), t)).collect();
     let up = |todo: &Todo, level: Level| -> Option<String> {
         let mut at = todo;
@@ -609,6 +617,28 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
     let places: Vec<(&Todo, String, String)> =
         input.todos.iter().filter(|t| t.archived_ms.is_none()).map(|t| (t, up(t, Level::Request).unwrap_or_default(), up(t, Level::Goal).unwrap_or_default())).collect();
 
+    let origin = |todo: &Todo| {
+        if input.owner_messages.contains(&todo.id) || todo.requested_by.as_ref().is_some_and(|by| by.by_rule) { "owner" }
+        else if todo.origin.is_some() || todo.by_command || todo.body.contains("<!-- old task:") { "imported" }
+        else if todo.persons_own() { "owner" }
+        else { "factory" }
+    };
+    let mut work_sources = BTreeMap::new();
+    let mut backlog: HashSet<&str> = input.held.iter().filter(|h| h.aside).flat_map(|h| h.ids.iter().map(String::as_str)).collect();
+    let held_ids: HashSet<&str> = input.held.iter().flat_map(|h| h.ids.iter().map(String::as_str)).collect();
+    for (todo, request, goal) in &places {
+        if todo.level == Level::Step && matches!(todo.status, Status::Backlog | Status::Todo) && (todo.status == Status::Backlog || !by_id.get(goal.as_str()).is_some_and(|g| g.status.open() && g.archived_ms.is_none())) {
+            backlog.insert(&todo.id);
+        }
+        let source = if todo.level == Level::Step && !request.is_empty() && !todo.by_command && todo.origin.is_none()
+            && todo.made.as_ref().is_none_or(|m| m.by == "planner" || m.by == "keeper") && !todo.created_by.session.as_deref().is_some_and(|id| id.starts_with("worker-")) {
+            by_id.get(request.as_str()).map_or_else(|| origin(todo), |r| origin(r))
+        } else { origin(todo) };
+        work_sources.insert(todo.id.clone(), source.to_owned());
+    }
+    let mut queue: Vec<_> = input.queue.iter().filter(|id| !held_ids.contains(id.as_str()) && !backlog.contains(id.as_str())
+        && by_id.get(id.as_str()).is_none_or(|t| t.level == Level::Step && matches!(t.status, Status::Todo | Status::InProgress) && t.blocked.is_none() && t.later_ms.is_none_or(|at| at <= now))).cloned().collect();
+    queue.sort_by_key(|id| work_sources.get(id).is_none_or(|s| s != "owner"));
     let mut rounds = input.rounds.clone();
     rounds.sort_by_key(|r| std::cmp::Reverse(r.started_ms));
     rounds.truncate(MAX_ROUNDS);
@@ -676,6 +706,9 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
             // The book's own rule: no button for a verdict that it refuses.
             Status::InReview if !todo.persons_verdict() || todo.lane == Some(Lane::Do) => {}
             Status::InReview if unseen(todo) && !in_round(&todo.id) => quiet.push(result(todo, goal)),
+            Status::InReview if todo.level == Level::Step && !goal.is_empty() && todo.lane == Some(Lane::Show) => {
+                if !in_round(&todo.id) { ready.push(result(todo, goal)); }
+            }
             Status::InReview => {
                 let (said, proof) = result_of(todo, &input.todos);
                 let mut need = todo_need(todo, NeedKind::Review, goal);
@@ -706,10 +739,21 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
     }));
     needs.extend(input.standing.iter().filter(|s| !s.granted).map(|s| (1, standing_need(s))));
     for (_, need) in &mut needs {
+        if let Some(todo) = by_id.get(need.todo.as_str()) {
+            if need.goal.is_empty() { need.goal = up(todo, Level::Goal).unwrap_or_default(); }
+            if let Some(note) = todo.log.iter().rev().find(|line| line.kind == LogKind::Note) {
+                let context = canvas_model::works::need_text(note.text.trim_start_matches("submitted: "));
+                if !need.reason.contains(&context) { need.context = clean_line(&context, 300); }
+            }
+            if need.proof.is_empty() { need.proof = proofs(todo.proof.iter()); }
+        }
+        let source = work_sources.get(&need.todo).or_else(|| work_sources.get(&need.goal)).cloned().unwrap_or_else(|| if need.id.starts_with("source:") { "imported".into() } else { "factory".into() });
+        work_sources.insert(need.id.clone(), source);
         see_through(need);
     }
     for one in ready.iter_mut().chain(&mut quiet) {
-        (one.title, one.try_it, one.said) = (show_hidden(&one.title), show_hidden(&one.try_it), show_hidden(&one.said));
+        let clean = canvas_model::works::need_text;
+        (one.title, one.try_it, one.said) = (clean(&one.title), clean(&one.try_it), clean(&one.said));
     }
     needs.sort_by(|(a, x), (b, y)| y.first.cmp(&x.first).then(a.cmp(b)).then(x.at_ms.cmp(&y.at_ms)).then_with(|| x.id.cmp(&y.id)));
     let needs: Vec<NeedView> = needs.into_iter().map(|(_, n)| n).collect();
@@ -723,6 +767,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         .asks
         .iter()
         .filter_map(|a| {
+            if !a.new.start_rule.is_empty() { return None; }
             let answer = recent(a).filter(|answer| !answer.taken)?;
             Some(AnsweredView { id: a.id.clone(), title: a.new.title.clone(), answer: words(a, &answer), at_ms: answer.at_ms, undo: a.new.undo })
         })
@@ -768,7 +813,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         .collect();
     requests.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
 
-    let goals = places
+    let goals: Vec<GoalView> = places
         .iter()
         .filter(|(t, ..)| t.level == Level::Goal && !t.status.closed() && t.status != Status::Proposed)
         .map(|(goal, ..)| {
@@ -821,7 +866,14 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
 
     let decisions_total = needs.iter().filter(|n| canvas_model::works::origin::decision(n))
         .fold(0u32, |sum,n| sum.saturating_add(n.lines.len().max(1) as u32).saturating_add(n.more));
-    let (needs, needs_total) = cut(&needs, MAX_LONG);
+    let counts = |ids: Vec<&str>| {
+        let mut counts = BTreeMap::new();
+        for source in ids.into_iter().filter_map(|id| work_sources.get(id)) { *counts.entry(source.clone()).or_insert(0u32) += 1; }
+        counts
+    };
+    let queue_counts = counts(queue.iter().map(String::as_str).collect());
+    let need_counts = counts(needs.iter().map(|n| n.id.as_str()).collect());
+    let (needs, needs_total) = cut(&needs, max_needs);
     let (ready, ready_total) = cut(&ready, MAX_LONG);
     let (quiet, quiet_total) = cut(&quiet, MAX_LONG);
     let (wrong, wrong_total) = cut(&wrong, MAX_WRONG);
@@ -830,6 +882,9 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
     let (runs, runs_total) = cut(&input.runs, MAX_LONG);
     let (failed, failed_total) = cut(&input.failed, MAX_SHORT);
     let (waits, waits_total) = cut(&input.waits, MAX_LONG);
+    let displayed: HashSet<_> = queue.iter().take(MAX_QUEUE).chain(waits.iter().filter(|w| work_sources.get(&w.id).is_some_and(|s| s == "owner")).map(|w| &w.id)).chain(goals.iter().map(|g| &g.id)).chain(needs.iter().map(|n| &n.id))
+        .chain(ready.iter().chain(&quiet).map(|r| &r.id)).collect();
+    work_sources.retain(|id, _| displayed.contains(id) || held_ids.contains(id.as_str()));
     let mut health = input.health.clone();
     health.repairs.truncate(MAX_SHORT);
     if input.source == PageSource::Engine && !health.links.iter().any(|l| l.name == "keeper") {
@@ -892,8 +947,12 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         emergency: input.emergency,
         standing: input.standing.clone(),
         resources: input.resources.clone(),
-        queue: cut(&input.queue, MAX_QUEUE).0,
-        queue_total: input.queue.len() as u32,
+        queue: cut(&queue, MAX_QUEUE).0,
+        queue_total: queue.len() as u32,
+        work_sources,
+        queue_counts,
+        need_counts,
+        backlog_total: backlog.len() as u32,
         held: held(&input.held),
         held_total: input.held.iter().map(|one| one.ids.len() as u32).sum(),
     }
@@ -1072,8 +1131,9 @@ fn openable(folder: &Path, target: &str) -> String {
 /// Marks what a person does not see in the texts that the person decides on.
 fn see_through(need: &mut NeedView) {
     for text in [&mut need.title, &mut need.reason, &mut need.no_answer].into_iter().chain(&mut need.choices).chain(&mut need.difference).chain(&mut need.talk) {
-        *text = show_hidden(text);
+        *text = canvas_model::works::need_text(text);
     }
+    need.title = need.title.lines().collect::<Vec<_>>().join(" ");
     need.lines.iter_mut().for_each(see_through);
 }
 
@@ -1563,6 +1623,72 @@ mod tests {
         let notes = &project(&input, 1_000).rounds[0].notes;
         assert_eq!(notes.iter().map(|n| n.state).collect::<Vec<_>>(), [NoteState::Ready, NoteState::Accepted, NoteState::Question, NoteState::default()]);
         assert_eq!((notes[0].rev, notes[0].try_it.as_str(), notes[2].need.as_str()), (4, "Open it.", "a1"));
+    }
+
+    #[test]
+    fn a_need_includes_the_latest_step_note_and_named_evidence() {
+        let mut input = input();
+        let mut step = todo("A", Level::Step, Status::Todo);
+        step.log.push(canvas_model::todos::LogEntry { ms: 1, by: Actor::bot("build"), kind: LogKind::Note, text: "Built the app. <!-- old task: {} -->".into() });
+        step.proof.push(Proof { kind: "file".into(), target: "results/check.md".into(), ..Default::default() });
+        input.todos.push(step);
+        input.asks.push(Ask { id: "q1".into(), new: NewAsk { todo: "A".into(), title: "Publish?".into(), ..Default::default() }, ..Default::default() });
+        let page = project(&input, 100);
+        assert_eq!(page.needs[0].context, "Built the app.");
+        assert_eq!(page.needs[0].proof[0].open, "results/check.md");
+    }
+
+    #[test]
+    fn visible_steps_of_a_goal_share_the_ready_list() {
+        let mut input = input();
+        input.todos.push(todo("G", Level::Goal, Status::Todo));
+        for id in ["A", "B"] {
+            input.todos.push(Todo { lane: Some(Lane::Show), parent: Some("G".into()), ..todo(id, Level::Step, Status::InReview) });
+        }
+        let page = project(&input, 100);
+        assert_eq!((page.ready_total, page.needs_total), (2, 0));
+        assert!(page.ready.iter().all(|r| r.goal == "G"));
+    }
+
+    #[test]
+    fn ownership_follows_the_request_even_when_an_agent_filed_the_step() {
+        let mut input = input();
+        input.todos = vec![Todo { created_by: Actor::human(), ..todo("R", Level::Request, Status::Todo) },
+            Todo { parent: Some("R".into()), created_by: Actor::agent("s1", "Builder"), ..todo("S", Level::Step, Status::Todo) }];
+        input.waits.push(canvas_model::works::WaitView { id: "S".into(), why: "Editor is busy".into(), ..Default::default() });
+        assert_eq!(project(&input, 100).work_sources["S"], "owner");
+    }
+
+    #[test]
+    fn a_large_queue_counts_each_origin_before_the_page_cut() {
+        let mut input = input();
+        input.todos.push(todo("G", Level::Goal, Status::Todo));
+        for i in 0..301 {
+            let id = format!("S-{i}");
+            input.queue.push(id.clone());
+            input.todos.push(Todo { parent: Some("G".into()), created_by: if i == 300 { Actor::human() } else { Actor::bot("worker") }, ..todo(&id, Level::Step, Status::Todo) });
+        }
+        let page = project(&input, 100);
+        assert_eq!((page.queue_total, page.queue.len(), page.queue[0].as_str()), (301, 200, "S-300"));
+        assert_eq!(page.queue_counts["factory"], 300);
+        assert_eq!(page.queue_counts["owner"], 1);
+        assert!(page.work_sources.len() <= 201);
+    }
+
+    #[test]
+    fn only_accepted_goal_work_queues_and_owner_work_leads() {
+        let step = |id, by| Todo { created_by: by, parent: Some("G".into()), ..todo(id, Level::Step, Status::Todo) };
+        let mut input = input();
+        input.todos = vec![todo("G", Level::Goal, Status::Todo), step("F", Actor::bot("worker")), step("O", Actor::human()),
+            todo("X", Level::Step, Status::Todo), Todo { by_command: true, ..step("I", Actor::human()) }, step("H", Actor::human())];
+        input.queue = ["F", "X", "I", "H", "O"].map(String::from).into();
+        input.held.push(HeldView { ids: vec!["H".into()], aside: true, ..Default::default() });
+        let page = project(&input, 100);
+        assert_eq!(page.queue, ["O", "F", "I"]);
+        assert_eq!((page.queue_total, page.backlog_total), (3, 2));
+        assert_eq!(page.work_sources["I"], "imported");
+        input.todos[0].status = Status::Proposed;
+        assert_eq!(project(&input, 100).queue_total, 0);
     }
 
     #[test]

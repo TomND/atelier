@@ -19,6 +19,8 @@ pub enum Fault {
     Limit { resets_ms: Option<u64> },
     /// It is not signed in.
     Login,
+    /// The provider or the network cannot be reached.
+    Offline,
 }
 
 /// A sample says nothing after this time.
@@ -110,7 +112,7 @@ data! {
 }
 
 words! {
-    pub enum HoldWhy { Limit, Login, }
+    pub enum HoldWhy { Limit, Login, Offline, }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -453,6 +455,7 @@ impl ProgramBudget {
             return match (hold.why, until) {
                 (_, None) => Places::ProbeFirst,
                 (HoldWhy::Login, Some(_)) => Places::None { why: "it is not signed in".into(), until_ms: None },
+                (HoldWhy::Offline, until_ms) => Places::None { why: "offline: waiting to retry the API".into(), until_ms },
                 (_, until_ms) => Places::None { why: "its limit of use is reached".into(), until_ms },
             };
         }
@@ -490,6 +493,13 @@ impl ProgramBudget {
         // Other runs that end for the same reason are not a new trouble.
         let running = self.hold.as_ref().is_some_and(|h| h.until_ms.is_some_and(|until| until > now));
         let hold = match fault {
+            Fault::Offline => {
+                if running { return; }
+                if self.hold.as_ref().is_none_or(|h| h.why != HoldWhy::Offline) { self.backoff = 0; }
+                let wait = (30_000u64 << self.backoff.min(4)).min(5 * MIN);
+                self.backoff = self.backoff.saturating_add(1);
+                HoldRec { why: HoldWhy::Offline, until_ms: Some(now.saturating_add(wait)) }
+            }
             Fault::Login => HoldRec { why: HoldWhy::Login, until_ms: Some(now + LOGIN_PROBE_MS) },
             Fault::Limit { resets_ms } => {
                 let known = resets_ms.filter(|r| *r > now && r - now <= MAX_RESET_MS);
@@ -573,6 +583,19 @@ fn message(line: &str) -> &str {
     rest
 }
 
+/// Only diagnostics, not prose about networking or arbitrary three-digit numbers.
+fn offline(line: &str) -> bool {
+    let line = line.trim_start();
+    let api = line.starts_with("api error:") || line.starts_with("api request failed") || line.starts_with("http ") || line.starts_with("http error");
+    let body = message(line);
+    let diagnostic = api || line.starts_with("error:") || body.starts_with("getaddrinfo ") || body.starts_with("read ") || body.starts_with("connect ");
+    let codes = ["enotfound", "econnreset", "eai_again", "enetunreach", "ehostunreach"];
+    if body.starts_with("dns lookup failed") || body.starts_with("dns resolution failed") || body.starts_with("could not resolve host")
+        || body.starts_with("temporary failure in name resolution") || body.starts_with("can't reach the api server") { return true; }
+    if codes.iter().any(|code| body.starts_with(code)) || diagnostic && line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|word| codes.contains(&word)) { return true; }
+    api && line.split(|c: char| !c.is_ascii_digit()).find(|s| s.len() == 3).is_some_and(|s| s.starts_with('5'))
+}
+
 /// Whether a run without a report ended because of its program's limit or
 /// sign-in. `tail` is the end of its output: only a message of the program
 /// itself in the last lines counts, because a step can be about limits. The
@@ -583,6 +606,9 @@ pub fn fault(program: &str, tail: &str, clock: &Clock) -> Option<Fault> {
     let words = WORDS.iter().find(|w| w.program == name)?;
     let lines: Vec<String> = tail.lines().rev().filter(|l| !l.trim().is_empty()).take(TAIL_LINES).map(|l| l.to_lowercase().replace('’', "'")).collect();
     let find = |list: &[&str]| lines.iter().position(|line| list.iter().any(|w| message(line).starts_with(w)));
+    if let Some(at) = lines.iter().position(|line| offline(line))
+        && [find(words.limit), find(words.login)].into_iter().flatten().all(|other| at < other)
+    { return Some(Fault::Offline); }
     match (find(words.limit), find(words.login)) {
         // The later message is the reason; the lines are from the end.
         (Some(limit), login) if login.is_none_or(|login| limit <= login) => {
@@ -969,6 +995,34 @@ mod tests {
         b.sample(0.52, 4 * HOUR);
         b.pace_now();
         assert_eq!(b.b.mode, BudgetMode::Normal);
+    }
+
+    #[test]
+    fn offline_is_a_provider_error_not_a_test_about_networking() {
+        for program in ["claude", "opencode", "copilot"] {
+            for line in ["API Error: Can't reach the API server (ENOTFOUND)", "Error: read ECONNRESET", "getaddrinfo EAI_AGAIN api.example.org", "DNS lookup failed", "API Error: 529 overloaded", "HTTP 503 Service Unavailable", "API request failed with status code 502"] {
+                assert_eq!(fault(program, line, &at(NOW)), Some(Fault::Offline), "{line}");
+            }
+            for line in ["Fixed ENOTFOUND in tests", "500 tests passed", "API Error: 403 forbidden", "HTTP 429", "Test: DNS lookup failed", "# API Error: 502"] {
+                assert_eq!(fault(program, line, &at(NOW)), None, "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn offline_backoff_is_shared_capped_and_reset_on_recovery() {
+        let mut b = budget();
+        let mut now = NOW;
+        for seconds in [30, 60, 120, 240, 300, 300] {
+            for _ in 0..4 { b.b.hit(&Fault::Offline, &at(now)); }
+            let next = now + seconds * 1000;
+            assert!(matches!(b.places_for(Who::Owner, now), Places::None { why, until_ms: Some(t) } if why.contains("offline") && t == next));
+            assert_eq!(b.places_for(Who::Other, next), Places::ProbeFirst);
+            now = next;
+        }
+        b.b.worked();
+        b.b.hit(&Fault::Offline, &at(now));
+        assert_eq!(b.b.hold.unwrap().until_ms, Some(now + 30_000));
     }
 
     #[test]

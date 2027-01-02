@@ -34,6 +34,8 @@ data! {
         pub chat: Vec<crate::works::ChatTurn>,
         pub chat_session: String,
         pub chat_program: String,
+        pub rule_day: String,
+        pub rule_log: Vec<String>,
     }
 
     /// What the rules of the absence look at.
@@ -212,6 +214,7 @@ impl Asks {
         let by = by.label();
         if !keeper {
             new.always = None;
+            new.start_rule.clear();
         }
         if !keeper && (by == KEEPER || new.key.starts_with(KEEPER_KEYS)) {
             return Err(format!("the name `{KEEPER}` and the keys that begin with `{KEEPER_KEYS}` are the Keeper's own"));
@@ -244,7 +247,16 @@ impl Asks {
         let id = format!("q{next}");
         if self.get(&id).is_some() { return Err("question id already in use: check asks.json".into()); }
         self.next = next;
-        self.list.push(Ask { id: id.clone(), rev: fresh_rev(), new, by, at_ms: clock.wall_ms, times: 1, answer: None, withdrawn: false, back: Vec::new() });
+        let mut answer = None;
+        if keeper && !new.start_rule.is_empty() && new.key.starts_with(&format!("ask:start:{}:", new.todo)) && new.kind == crate::works::AskKind::Approve
+            && let Some(choice) = new.choices.iter().position(|c| c == "Start it")
+        {
+            let day = super::when::local_day(clock);
+            if self.rule_day != day { self.rule_day = day; self.rule_log.clear(); }
+            self.rule_log.push(format!("{} · {} · {}", new.todo, crate::works::need_text(&new.title), new.start_rule));
+            answer = Some(AskAnswer { choice: Some(choice as u8), by: format!("rule: {}", new.start_rule), at_ms: clock.wall_ms, ..Default::default() });
+        }
+        self.list.push(Ask { id: id.clone(), rev: fresh_rev(), new, by, at_ms: clock.wall_ms, times: 1, answer, withdrawn: false, back: Vec::new() });
         self.prune();
         Ok(id)
     }
@@ -269,12 +281,15 @@ impl Asks {
         if ask.rev != rev {
             return Err("the ask changed after you saw it: look at it again".into());
         }
-        if choice.is_some_and(|c| usize::from(c) >= ask.new.choices.len().max(1)) {
+        let implicit = ask.new.kind == crate::works::AskKind::Do && ask.new.choices.is_empty();
+        let count = if implicit { 2 } else { ask.new.choices.len().max(1) };
+        if choice.is_some_and(|c| usize::from(c) >= count) {
             return Err("that is not one of the choices".into());
         }
         if choice.is_none() && note.trim().is_empty() {
             return Err("an answer needs a choice or a text".into());
         }
+        let note = if implicit && note.is_empty() { if choice == Some(1) { "Not now" } else { "Done" } } else { note };
         let answer = AskAnswer { choice, text: super::cut(note, 2_000), by: by.label(), at_ms: now_ms, taken: false };
         ask.answer = Some(answer.clone());
         let key = if ask.by == KEEPER { ask.new.key.clone() } else { String::new() };
@@ -660,6 +675,15 @@ mod tests {
         // The service fell over before it wrote the default.
         assert!(!asks.apply(&taken[0], NOW));
         assert!(is_open(&asks.list[0]));
+    }
+
+    #[test]
+    fn no_agent_can_attach_a_factory_rule_to_its_question() {
+        let mut asks = Asks::default();
+        let ask = NewAsk { start_rule: "owner request R".into(), ..new("design", "Decide: Which brush?") };
+        let id = asks.add(ask, &Actor::agent("worker", "Worker"), &at(NOW)).unwrap();
+        assert!(asks.get(&id).unwrap().new.start_rule.is_empty());
+        assert!(asks.rule_log.is_empty() && is_open(asks.get(&id).unwrap()));
     }
 
     #[test]

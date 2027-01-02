@@ -813,7 +813,7 @@ impl Host {
             return no(format!("this version does not know the ask operation {verb:?}"));
         }
         // A run of a factory is no session of the canvas: it names its factory.
-        let of = if data["factory"].as_str().is_some_and(|name| !name.trim().is_empty()) {
+        let of = if data["connected"] == true || data["factory"].as_str().is_some_and(|name| !name.trim().is_empty()) {
             let key = match self.named(data, canvas, group) {
                 Ok(key) => key,
                 Err(why) => return no(why),

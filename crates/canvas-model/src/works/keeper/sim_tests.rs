@@ -60,6 +60,66 @@ fn a_finding_never_stands_before_the_owner() {
 }
 
 #[test]
+fn owner_request_gets_the_next_two_editors_before_another_factory_check() {
+    let mut s = sim().no_planner().stage("edit", 1).resource("left").resource("right").step("running");
+    s.stage_more("edit").uses = vec!["left".into(), "right".into()];
+    let running = s.start();
+    let other = s.add("other", ItemClass::Request);
+    other.owner = false;
+    other.discovery = true;
+    other.kind = "audit".into();
+    s.facts.file.more.mix.insert("audit".into(), 1.0);
+    let play = s.add("play", ItemClass::Request);
+    play.owner_request = Some("R".into());
+    s.state.goal_turn.insert("edit".into());
+    s.add_loop("scan", Some(HOUR));
+    s.loop_more("scan").uses = vec!["left".into()];
+    s.tick();
+    assert_eq!(s.active().as_slice(), std::slice::from_ref(&running.id));
+    assert!(s.waits("play").contains("left"));
+    s.end(&running.id, Outcome::Good, Some(good()));
+    s.tick();
+    let next = s.start();
+    assert_eq!(next.item.as_deref(), Some("play"));
+    assert_eq!(s.state.resources["right"].run.as_ref(), Some(&next.id));
+    assert_eq!(s.state.resources["left"].run.as_ref(), Some(&next.id));
+}
+
+#[test]
+fn an_owner_request_is_not_skipped_for_a_reserved_goal_place() {
+    let mut s = sim().no_planner().stage("edit", 1).step("factory").request("owner");
+    s.item("owner").owner_request = Some("R".into());
+    s.state.goal_turn.insert("edit".into());
+    assert_eq!(s.start().item.as_deref(), Some("owner"));
+}
+
+#[test]
+fn four_simultaneous_api_errors_never_pause_or_spend_a_try() {
+    let mut s = sim().no_planner().stage("build", 4).steps(["A", "B", "C", "D"]);
+    s.tick();
+    assert_eq!(s.active().len(), 4);
+    for id in s.active() {
+        s.end(&id, Outcome::Crashed("API Error: Can't reach the API server (ENOTFOUND)".into()), None);
+    }
+    s.tick();
+    assert!(s.state.failures.is_empty() && s.state.items.values().all(|r| r.tries == 0));
+    assert!(matches!(s.state.engine, Engine::Running) && s.asks().is_empty());
+    assert!(s.waits("A").contains("offline"), "{}", s.waits("A"));
+    s.restart();
+    s.wait(31 * SECOND);
+    assert_eq!((s.active().len(), s.start().role), (1, Role::Probe));
+    s.play(Outcome::Fault(Fault::Offline));
+    s.wait(35 * SECOND);
+    assert!(s.active().is_empty());
+    s.wait(30 * SECOND);
+    assert_eq!(s.start().role, Role::Probe);
+    s.play(Outcome::Good);
+    s.tick();
+    assert_eq!(s.active().len(), 4);
+    assert!(s.state.failures.is_empty());
+}
+
+#[test]
 fn three_tries_a_new_plan_then_an_ask() {
     let mut s = sim().stage("build", 1).step("A");
     for _ in 0..3 {
@@ -72,6 +132,9 @@ fn three_tries_a_new_plan_then_an_ask() {
         s.play(failed());
     }
     assert_eq!(s.asks(), ["A failed 3 times, also after a new plan"]);
+    let ask = &s.facts.asks.list.last().unwrap().new;
+    assert!(ask.reason.contains("1. ") && ask.reason.contains("2. ") && ask.reason.contains("3. "), "{}", ask.reason);
+    assert_eq!(ask.choices, ["Put aside", "Try again", "Cancel it"]);
     assert_eq!(s.tick(), []);
     assert_eq!(s.waits("A"), "it waits for your answer");
     s.answer(Some(0), "");
@@ -1483,6 +1546,7 @@ fn a_bad_need_goes_to_the_planner_once_for_each_change() {
     s.plan(&[]);
     s.tick();
     assert_eq!(s.asks(), ["A waits for X"], "the second time it is the owner's");
+    assert!(s.facts.asks.list.last().unwrap().new.reason.contains("Start it anyway"));
     s.answer(Some(0), "");
     assert_eq!(s.start().item.as_deref(), Some("A"));
 }

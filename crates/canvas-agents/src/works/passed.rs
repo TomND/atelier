@@ -73,6 +73,9 @@ pub fn wanted(state: &KeeperState, book: &TodoBook) -> Vec<Wanted> {
         let (target, check) = match &rec.hint.action {
             Some(StandingAction::MergeAfter { target, check }) => (target.clone(), check.clone()),
             other if other.is_some() || rec.hint.publishes => Default::default(),
+            // An imported step may have only its own PR, with no named action.
+            // Never infer completion from the PR of a prerequisite in that case.
+            None if todo(id).is_some_and(|t| t.status.open() && t.body.contains("<!-- old task:") && !t.pull_requests().is_empty()) => Default::default(),
             _ => return None,
         };
         let step = todo(id).filter(|todo| todo.status.open())?;
@@ -413,6 +416,9 @@ mod tests {
         let mut state = KeeperState::default();
         state.items.insert(id.clone(), ItemRec::default());
         assert!(wanted(&state, &book).is_empty(), "it does nothing outside");
+        book.todos[0].body = "<!-- old task: {} -->".into();
+        assert_eq!(wanted(&state, &book)[0].prs[0].number, 5, "an imported step can already be merged");
+        book.todos[0].body.clear();
         state.items.get_mut(&id).unwrap().hint.publishes = true;
         let one = wanted(&state, &book);
         assert!(one.len() == 1 && one[0].check.is_empty() && one[0].prs[0].number == 5, "{one:?}");

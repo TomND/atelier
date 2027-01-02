@@ -47,6 +47,18 @@ fn page_of_two() -> FactoryPage {
 }
 
 #[test]
+fn source_filters_hide_other_questions_and_do_not_answer_them() {
+    let mut p = with_needs(vec![need("q1", NeedKind::Decide), need("q2", NeedKind::Approve)]);
+    p.work_sources = [("q1".into(), "factory".into()), ("q2".into(), "owner".into())].into();
+    let (mut app, sent) = shown(vec![p]);
+    go(&mut app, Screen::Needs, "q1");
+    run(&mut app, Action::WorkSource("owner".into()));
+    let text = screen(&mut app, 140, 40);
+    assert!(text.contains("Owner 1") && text.contains("Factory 1") && text.contains("Title of q2") && !text.contains("Title of q1"), "{text}");
+    assert!(ops(&sent).is_empty());
+}
+
+#[test]
 fn a_ready_result_opens_itself_and_is_judged_itself() {
     let (mut app, sent) = shown(vec![page_of_two()]);
     app.set_focus(Focus::Canvas);
@@ -279,6 +291,65 @@ fn a_person_sees_what_shows_the_result() {
         assert!([said, "Proof: file: results/a.md", "Proof: file: gone.md"].iter().all(|part| text.contains(part)), "{text}");
         assert_eq!(app.works.drawn.buttons.iter().filter(|(a, _)| matches!(a, Action::OpenProof(_))).count(), 1);
     }
+}
+
+#[test]
+fn a_paused_owner_step_has_one_selectable_queue_row_and_one_reason() {
+    let mut page = demo::nothing_to_do();
+    page.queue = vec!["O".into()];
+    page.queue_total = 1;
+    page.waits = vec![canvas_model::works::WaitView { id: "O".into(), title: "Prepare playtest".into(), why: "the factory is paused by you".into(), ..Default::default() }];
+    page.work_sources.insert("O".into(), "owner".into());
+    let (mut app, sent) = shown(vec![page]);
+    go(&mut app, Screen::Queue, "");
+    let body = text(&app, 130).join("\n");
+    assert_eq!(body.matches("Prepare playtest").count(), 1, "{body}");
+    assert_eq!(body.matches("the factory is paused by you").count(), 1, "{body}");
+    open_line(&mut app, "step:O");
+    assert!(screen(&mut app, 130, 40).contains("To the front"));
+    assert!(ops(&sent).is_empty());
+}
+
+#[test]
+fn an_owner_wait_is_visible_without_opening_health() {
+    let mut page = demo::nothing_to_do();
+    page.waits = vec![canvas_model::works::WaitView { id: "O".into(), title: "Prepare playtest".into(), why: "Editor A is used by the background check".into(), ..Default::default() }];
+    page.work_sources.insert("O".into(), "owner".into());
+    let (mut app, sent) = shown(vec![page]);
+    for at in [Screen::Overview, Screen::Queue] {
+        go(&mut app, at, "");
+        let body = text(&app, 130).join("\n");
+        assert!(body.contains("Prepare playtest") && body.contains("Editor A is used by the background check"), "{body}");
+    }
+    assert!(ops(&sent).is_empty());
+}
+
+#[test]
+fn health_names_the_rules_and_the_step_each_one_answered() {
+    let mut page = demo::paint_app();
+    page.health.rule_answers = Some(vec!["PA-5 · Prepare a playtest · owner request PA-4".into()]);
+    page.health.rights = vec!["open-prs".into()];
+    let (mut app, sent) = shown(vec![page]);
+    go(&mut app, Screen::Health, "");
+    let body = text(&app, 160).join("\n");
+    for s in ["Answered for you by rules today: 1", "Prepare a playtest", "open-prs", "Edit factory rules"] { assert!(body.contains(s), "{body}"); }
+    assert!(ops(&sent).is_empty());
+}
+
+#[test]
+fn a_busy_page_groups_questions_and_keeps_the_full_context_one_press_away() {
+    let mut p = with_needs((0..6).map(|i| need(&format!("q{i}"), NeedKind::Decide)).collect());
+    p.work_sources = p.needs.iter().map(|n| (n.id.clone(), "factory".into())).collect();
+    p.needs[0].reason = format!("Choose the release date. {}Last detail.", "detail ".repeat(100));
+    p.needs[0].no_answer = "The release waits.".into();
+    let (mut app, sent) = shown(vec![p]);
+    go(&mut app, Screen::Needs, "q0");
+    let summary = text(&app, 150).join("\n");
+    for word in ["Why you", "If you do nothing", "The release waits.", "More", "DECIDE 6"] { assert!(summary.contains(word), "{summary}"); }
+    assert!(!summary.contains("Last detail."));
+    run(&mut app, Action::NeedMore("q0".into(), 1));
+    assert!(text(&app, 150).join("\n").contains("Last detail."));
+    assert!(ops(&sent).is_empty());
 }
 
 #[test]

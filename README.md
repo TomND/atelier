@@ -535,6 +535,7 @@ behaviour, shortcuts, and agent-specific details.
 | Todo canvas: pan, zoom, every board | drag the background, wheel; Alt+wheel; corner **− + Fit** | Ctrl+arrows; `+` `-`; `F` |
 | Factory: next question · answer · Good / Not right · calm or working view · tell the factory | the buttons on the page | `N` · `1`-`4` · `G` / `B` · `V` · `/` |
 | Factory: filter the queue or the finished results | **Filter** | `F` |
+| Factory: filter Queue, Needs you and Goals by where the work came from | **All**, **Owner**, **Factory**, **Imported** count work before the page limit. Owner work appears first in the queue. Put-aside and backlog work have a separate count. | Tab, Enter |
 | GUI: zoom the whole window, including HTML, or reset to 100%. Saved per window. With terminal focus Ctrl stays with the program; Command still zooms on macOS. | Canvas wheel zoom and plain `+` / `-` remain separate | `Ctrl+=` or `Ctrl++` · `Ctrl+-` · `Ctrl+0` (Command on macOS) |
 | Factory: switch the GUI between the HTML dashboard and text | The working view includes stage details, decision buttons, request progress, unread threads and goal evidence. Arrows and paging in the app use the text grid. | `H` |
 | Factory: follow one item | In the HTML dashboard, open **Details** on a request, step or need. **Activity** shows recent outcomes in UTC, with a source filter and a single expandable row per loop and day for checks with no findings. **Show new** brings in updates while you read. | Click |
@@ -609,7 +610,7 @@ folder).
 - **Events**: sessions launched from the canvas get the `canvas-events`,
   `canvas-passive`, `canvas-reports`, `canvas-prs`, `canvas-review-followup`,
   `canvas-todos`, `canvas-notes` and `canvas-factory` skills (`--plugin-dir
-  ~/.atelier/plugin`, plugin 1.6.1) and the `atelier` CLI on `PATH` (the
+  ~/.atelier/plugin`, plugin 1.6.2) and the `atelier` CLI on `PATH` (the
   demo's shells get the command too). `git push`, PR creation/update/merge/comments
   (git, `gh`, `az repos`, ADO MCP tools) are also **detected from session
   history** automatically. You can send one by hand from a group's menu
@@ -1371,8 +1372,8 @@ command says so and nothing is made.
 To accept the messages of an account without a click, choose *accept at once* for it
 in the chat's window, or write
 `owners: { NAME: [{ id: "ID", accept: at-once }] }` and approve the file. Money,
-publishing, deletion, rights, rules and changed decisions still ask you. Large
-work asks too. A finished new feature asks you at its end, or stands in the
+external publishing, deletion, rights and rules still ask you unless covered by
+an explicit grant. A finished new feature asks you at its end, or stands in the
 feedback round if the file says so (`features: round`). The limit: a program on
 this computer with your rights can pretend to be this account.
 
@@ -1571,8 +1572,20 @@ stop` it does not.
   the project, and a shell command still reaches the folder), give a
   factory a folder of its own, and use an account or a computer with fewer rights
   when the work is not harmless.
-- **You are asked first** when a step is about money, publishing, deletion, rights or
-  rules, when it changes an earlier decision, is large, or is a new feature. Atelier
+- **One request covers its work.** An accepted owner request covers its build,
+  playtest preparation, work-branch push and opening a pull request. The planner
+  orders worker findings under the goal instead of asking about every fault.
+  Your steps get the next free place before background work in the same lane.
+  Overview and Queue show what holds up your work, including which run is using
+  a shared device. A running check finishes before the device changes hands.
+  A design decision stays a question. **Health → Answered for you by rules today**
+  lists the steps and reasons. **Edit factory rules** opens `.canvas/factory.yaml`.
+  The top-level `may: [push-branches, open-prs, merge-prs, run-editor, post-devlog]`
+  grants specific actions after file approval. `run-TOOL` names the exact work kind.
+  This is separate from chat account permissions. A checked merge still needs
+  its named check. Omit `merge-prs` to require a decision for a main-branch merge.
+- **You are asked first** about money, external publishing (releases, posts or
+  email), deletion, rights or rules outside the applicable grants. Atelier
   knows this from what the planner and the workers say, and from a look at the files
   after each run (deleted files, changed rules and, with git, more than 600 changed
   lines and files outside the folder). The look comes after the work, and it does not
@@ -1585,6 +1598,10 @@ stop` it does not.
 
 ### What it costs
 
+- **Offline** means the agent could not reach its API (DNS failure, connection
+  reset or an API 5xx response). The affected program retries with one probe
+  after 30 seconds, then 1, 2, 4 and at most 5 minutes. A successful probe
+  releases the waiting work. Outages do not use step attempts or pause the factory.
 - Each run is a run of your agent program and uses its subscription or its credit, as
   when you start it yourself. The checks and the loops cost something too, and so do the
   short runs of the planner: after a new request or a result, and from time to time
@@ -1652,7 +1669,16 @@ stop` it does not.
   GROUP is the group id or a unique name on the canvas. `factory status` lists the
   name from the factory file and the stable key. `take-over FILE` uses the factory
   name in the handover on this canvas unless a factory is already specified.
-  When names repeat, pass `--factory KEY`.
+   When names repeat, pass `--factory KEY`.
+   `atelier factory needs [--factory NAME] [--format json]` lists open questions,
+   their IDs, revisions and choices. In a named session, `atelier factory answer
+   NEED CHOICE [--factory NAME]` reads the current revision and answers once.
+   Choices start at 1. If the question changes during the command, read it again.
+   To answer only a revision you already reviewed, use `atelier ask answer ID REV CHOICE`.
+   On **Needs you**, **Why you** and **If you do nothing** explain the decision.
+   **More** opens the full context. Above five questions the list groups them by
+   kind and the calm brief names the first. Visible results from checked goal work
+   appear together under **Ready for you**. Resource waits belong in Waiting and Health.
   Sessions can `resume`, `end-emergency`, `export FILE`, `take-over FILE`, `pin TILE`,
   `unpin TILE`, or change a loop with `loop-up ID`, `loop-down ID` and `loop-keep ID`.
   `factory decide JSON` takes a Factory page operation. Decisions are attributed as

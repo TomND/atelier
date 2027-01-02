@@ -174,6 +174,8 @@ impl<'a> Core<'a> {
         self.things();
         self.runs();
         self.answers();
+        self.plan_findings();
+        self.retire_publish_questions();
         self.unsaid_places();
         self.lost_runs();
         self.things();
@@ -407,7 +409,7 @@ impl<'a> Core<'a> {
             }
             // An agent added it and said nothing of what it does; its words can
             // change later, too.
-            if item.by_agent && item.made_by.is_empty() && rec.hint == Default::default() && (super::fast::careful(&item.title) || super::fast::careful(&item.text)) {
+            if item.by_agent && !item.discovery && item.made_by.is_empty() && rec.hint == Default::default() && (super::fast::careful(&item.title) || super::fast::careful(&item.text)) {
                 rec.hint = unknown_hint();
             }
             // The book did what it was told, and the item is open: a person
@@ -440,6 +442,71 @@ impl<'a> Core<'a> {
                     rec.stage = first;
                     new_stage(rec);
                 }
+            }
+            // Imported descriptions can lack an action. Only the approved local
+            // stage of a still-open goal supplies that missing context. Never
+            // reinterpret a used yes, an interrupted action or an explicit ask.
+            if rec.hint.action == Some(StandingAction::Unknown) && rec.ran.is_none() && rec.used.is_none() && rec.yes.is_none()
+                && !matches!(item.lane, Some(crate::works::Lane::Ask | crate::works::Lane::Unknown))
+                && local_goal(facts, item, rec) && (item.discovery || !super::fast::careful(&item.title) && !super::fast::careful(&crate::works::need_text(&item.text)))
+                && rec.asked.as_ref().is_none_or(|key| facts.asks.keepers(key).is_some_and(super::asks::is_open))
+            {
+                rec.hint.action = None;
+                if stakes(&[&rec.hint], &rec.seen, None).is_empty() {
+                    rec.suggested = Some(crate::works::Lane::Do);
+                    if let Some(key) = rec.asked.clone().filter(|key| self.s.asked.get(key).is_some_and(|a| a.why == AskWhy::Start && a.new.stakes == [Stake::Unknown])) {
+                        self.take_question_back(key, "the approved stage does local work");
+                    }
+                }
+            }
+        }
+    }
+
+    /// One planning pass per batch. Old questions are withdrawn before the
+    /// queue re-evaluates the current step, never answered by matching titles.
+    fn plan_findings(&mut self) {
+        let facts = self.f;
+        for item in facts.items.iter().filter(|i| i.level == Level::Step && !i.in_review) {
+            let Some(rec) = self.s.items.get(&item.id) else { continue };
+            if rec.finished.is_some() || rec.aside.is_some() || rec.hold.is_some() || rec.ran.is_some() { continue; }
+            if let Some(key) = &rec.asked {
+                if !self.s.asked.get(key).is_some_and(|a| a.why == AskWhy::Start && a.new.start_rule.is_empty() && a.new.choices.iter().any(|c| c == "Start it"))
+                    || !facts.asks.keepers(key).is_some_and(super::asks::is_open) || super::policy::rule(facts, item, rec).is_none() { continue; }
+                self.take_question_back(key.clone(), "");
+            }
+            if let Some(rec) = self.s.items.get_mut(&item.id)
+                && rec.yes.is_some() && rec.yes_by.is_none()
+                && let Some((key, _)) = rec.yes_id.rsplit_once('@')
+                && let Some(ask) = facts.asks.keepers(key).filter(|a| !a.new.start_rule.is_empty() && a.answer.as_ref().is_some_and(|a| a.by.starts_with("rule: ")))
+            {
+                let yes = rec.yes.take();
+                if super::policy::rule(facts, item, rec).as_ref() == Some(&ask.new.start_rule) { rec.yes = yes; }
+            }
+            if !item.discovery || facts.file.planner_agent().is_none() { continue; }
+            let Some(rec) = self.s.items.get_mut(&item.id) else { continue };
+            if rec.planned.is_none() && rec.maker_run.is_none() && rec.yes.is_none() && rec.tries == 0 {
+                rec.planning = true;
+            }
+        }
+    }
+
+    /// Reconcile already-open verdicts after an upgrade. Never synthesize a yes
+    /// or put the completed maker back in the start queue.
+    fn retire_publish_questions(&mut self) {
+        let pending: Vec<_> = self.s.asked.iter().filter(|(_, a)| a.why == AskWhy::Finished && a.new.stakes == [Stake::Publish]).map(|(key, a)| (key.clone(), a.of.clone(), a.yes_for.clone())).collect();
+        for (key, id, original) in pending {
+            let Some(item) = self.item(&id) else { continue };
+            let Some(rec) = self.s.items.get(&id) else { continue };
+            if rec.finished.as_ref() != Some(&key) || !local_goal(self.f, item, rec) || !rec.changed.is_empty()
+                || original != yes_for(&rec.hint, &item.text_hash) || !self.f.asks.keepers(&key).is_some_and(super::asks::is_open)
+                || rec.proofs.is_empty() || stakes(&[&rec.hint], &rec.seen, None) != [Stake::Publish]
+            { continue; }
+            let visible = rec.hint.visible == Some(true) || item.class == ItemClass::RoundNote;
+            let said = rec.said.clone();
+            self.take_question_back(key, "the publication has already finished");
+            let (effect, lane) = if visible { (self.submit(&id, said), crate::works::Lane::Show) } else { (self.close(item, said, ""), crate::works::Lane::Do) };
+            if let Some(rec) = self.s.items.get_mut(&id) {
+                (rec.asked, rec.finished, rec.finished_lane) = (None, Some(effect), Some(lane));
             }
         }
     }
@@ -1402,6 +1469,16 @@ impl<'a> Core<'a> {
 /// The name of a taken default in the log of its standing approval.
 fn away_run(ask: &str) -> String {
     format!("away:{ask}")
+}
+
+pub(super) fn local_goal(facts: &Facts, item: &WorkItem, rec: &ItemRec) -> bool {
+    let Some(goal) = &item.goal else { return false };
+    let Some(stage) = facts.file.stage(&rec.stage) else { return false };
+    facts.approved && item.level == Level::Step
+        && facts.file.base.agents.contains_key(&stage.agent)
+        && rec.settings.agent.as_ref().is_none_or(|agent| facts.file.base.agents.contains_key(agent))
+        && rec.settings.folder.as_ref().is_none_or(|folder| facts.file.more.folders.contains(folder))
+        && facts.items.iter().any(|one| one.id == *goal && one.level == Level::Goal && !one.in_review)
 }
 
 /// Nobody can say what the work does: it is asked first.

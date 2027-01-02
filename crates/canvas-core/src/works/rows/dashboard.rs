@@ -304,6 +304,7 @@ impl Writer<'_> {
         let place = rows.places.iter().find(|p| p.top == y && range.contains(&p.x));
         let selected = self.app.works.selected.get(&self.frame.screen);
         let class = if y == 0 { "top" } else if heading { "label" }
+            else if self.frame.screen == Screen::Needs && spans.iter().any(|s| s.text.starts_with("Why you:") || s.text.starts_with("If you do nothing:")) { "row context" }
             else if place.is_some_and(|p| Some(&p.id) == selected) { "item chosen" }
             else if place.is_some() { "item" }
             else if y == 2 && self.frame.screen == Screen::Overview && !self.app.works.working && !self.app.works.chat_open { "headline" }

@@ -293,6 +293,16 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         left.append(last);
         rows.append(left);
     }
+    if let Some(answers) = &page.health.rule_answers {
+        rows.gap();
+        rows.heading(&format!("Answered for you by rules today: {}", answers.len()), None, None);
+        if !page.health.rights.is_empty() { rows.whole(&format!("Factory may: {}", page.health.rights.join(", ")), fg(GRAY)); }
+        if !page.folder.is_empty() {
+            let path = format!("{}/.canvas/factory.yaml", page.folder.trim_end_matches(['/', '\\']));
+            rows.buttons(vec![Button::new("Edit factory rules", Action::OpenNote(path))]);
+        }
+        for line in answers.iter().rev() { rows.quote(line, fg(TEXT)); }
+    }
     rows
 }
 

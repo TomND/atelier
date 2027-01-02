@@ -37,7 +37,8 @@ pub(crate) fn selected<'a>(app: &App, page: &'a FactoryPage) -> Option<&'a GoalV
         return None;
     }
     let id = super::chosen(app, page, Screen::Goals);
-    page.goals.iter().find(|g| Some(&g.id) == id.as_ref()).or_else(|| page.goals.first())
+    let mut shown = page.goals.iter().filter(|g| super::queue::source(app, page, &g.id));
+    shown.clone().find(|g| Some(&g.id) == id.as_ref()).or_else(|| shown.next())
 }
 
 pub fn head(_app: &App, _page: &FactoryPage, width: u16) -> Rows {
@@ -62,7 +63,7 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let left_w = if two { width * 2 / 5 } else { width };
     let mut left = Rows::new(left_w);
     left.heading("YOUR GOALS", Some(open(page) as u32), None);
-    for (i, goal) in page.goals.iter().enumerate() {
+    for (i, goal) in page.goals.iter().filter(|g| super::queue::source(app, page, &g.id)).enumerate() {
         left.item(Item {
             id: goal.id.clone(),
             tone: if goal.rests { Tone::Dim } else { Tone::Plain },

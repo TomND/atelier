@@ -280,6 +280,8 @@ pub(super) fn open(rec: &RunRec, state: &KeeperState, facts: &Facts) -> String {
                 "done_when": item.done_when, "needs": item.needs, "open_steps": item.open_steps, "in_review": item.in_review, "pull_requests": item.pulls,
                 "stage": known.map(|rec| rec.stage.as_str()).unwrap_or_default(), "tries": known.map_or(0, |rec| rec.tries),
                 "last": known.and_then(|rec| rec.last.as_ref()).map(|last| last.words()), "blocked": known.and_then(|rec| rec.blocked.clone()), "owner_says_not_right": item.not_right_words(),
+                "errors": known.filter(|rec| !rec.errors.is_empty()).map(|rec| &rec.errors),
+                "finding": item.discovery,
             });
             format!("- {of}\n")
         };

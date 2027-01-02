@@ -16,7 +16,7 @@ use canvas_model::works::keeper::planner::{PlanWhy, looks_again_ms};
 use canvas_model::works::keeper::queue::{Until, Waits, order};
 use canvas_model::works::keeper::resources::{Free, free};
 use canvas_model::works::keeper::rounds::shown;
-use canvas_model::works::keeper::spec::{EngineFile, GuardSpec, Watch};
+use canvas_model::works::keeper::spec::{AlertKind, EngineFile, GuardSpec, Watch};
 use canvas_model::works::keeper::state::{Engine, Facts, KeeperState, Outcome, Phase, Role, RunRec, Stop};
 use canvas_model::works::keeper::trust::{parts, readable};
 use canvas_model::works::keeper::when::{local_minute, slot};
@@ -102,6 +102,7 @@ pub struct PageInput {
     /// Steps whose worker says that a user sees nothing of the change, and
     /// whose checker, if there is one, does not say another thing.
     pub unseen: BTreeSet<String>,
+    pub owner_messages: BTreeSet<String>,
 }
 
 /// A look of the Keeper older than this is not "now".
@@ -176,7 +177,7 @@ impl PageInput {
             gaps.push(format!("Only the last {KEPT_RUNS} runs are known, so today had more than the stages say."));
         }
         let lists = lists(&asks, view);
-        let queue = engine.map(Seen::queue).unwrap_or_default();
+        let queue = engine.map(|seen| seen.queue(&todos)).unwrap_or_default();
         let plan_reasons = engine.map(|s| s.plan_reasons(&queue)).unwrap_or_default();
         let (state, summary) = engine.map_or_else(|| (view.state, view.summary.clone()), |seen| seen.word(view));
         let loops = match (engine, watched) {
@@ -254,6 +255,7 @@ impl PageInput {
             pinned: person.pinned,
             todos_unknown: around.book.is_none(),
             verified_inputs: todos.iter().filter(|t| super::book::wrote(t, &file.more.owners)).map(|t| t.id.clone()).collect(),
+            owner_messages: todos.iter().filter(|todo| super::book::wrote(todo, &file.more.owners)).map(|t| t.id.clone()).collect(),
             todos,
             // A factory has none: its workers ask, they do not write mail.
             messages: Vec::new(),
@@ -389,6 +391,8 @@ fn wrong(view: &View, loops: &[LoopView]) -> Vec<WrongView> {
     }
     // A loop has its own line.
     for (fold, alert) in view.keeper.iter().flat_map(|state| &state.alerts).filter(|(fold, alert)| alert.on && !fold.starts_with("loop:")) {
+        // The live guard reading and the waiting row already explain these.
+        if matches!(alert.kind, AlertKind::Guard | AlertKind::LongWait) { continue; }
         let mut text = alert.text.clone();
         if let Some(first) = text.get(..1).map(str::to_uppercase) {
             text.replace_range(..1, &first);
@@ -428,7 +432,12 @@ fn health(view: &View, engine: Option<&Seen>, watch: &LinkView) -> HealthView {
         }
         None => links.extend([link("planner", LinkState::Unknown, String::new()), link("workers", LinkState::Unknown, String::new())]),
     }
-    HealthView { links, repairs: engine.map(Seen::repairs).unwrap_or_default(), budgets: engine.map(Seen::budgets).unwrap_or_default(), guards: engine.map(Seen::guards).unwrap_or_default(), kept_places: engine.map(Seen::kept).unwrap_or_default(), machine: view.machine.clone() }
+    let rule_answers = engine.map(|seen| {
+        let asks = &seen.facts.asks;
+        if asks.rule_day == canvas_model::works::keeper::when::local_day(&seen.clock) { asks.rule_log.clone() } else { Vec::new() }
+    });
+    let rights = engine.map(|seen| seen.facts.file.more.rights.clone()).unwrap_or_default();
+    HealthView { rule_answers, rights, links, repairs: engine.map(Seen::repairs).unwrap_or_default(), budgets: engine.map(Seen::budgets).unwrap_or_default(), guards: engine.map(Seen::guards).unwrap_or_default(), kept_places: engine.map(Seen::kept).unwrap_or_default(), machine: view.machine.clone() }
 }
 
 /// The factory in one line, as its page says it.
@@ -712,16 +721,27 @@ impl Seen<'_> {
             Places::None { why, .. } => Some((format!("{program}: {why}"), format!("{program}: {}", self.holds(&program)?.0))),
             _ => None,
         }).collect();
-        self.waits.iter().filter(|(_, wait)| wait_shows(wait)).map(|(id, wait)| WaitView {
+        let by_id: BTreeMap<_, _> = self.facts.items.iter().map(|item| (item.id.as_str(), item)).collect();
+        let owner = |id: &str| by_id.get(id).is_some_and(|i| i.owner_request.is_some() && i.level == canvas_model::todos::Level::Step);
+        let mut list: Vec<_> = self.waits.iter().filter(|(_, wait)| wait_shows(wait)).map(|(id, wait)| WaitView {
             id: id.clone(),
-            title: self.facts.items.iter().find(|item| item.id == *id).map_or_else(|| id.clone(), |item| item.title.clone()),
+            title: by_id.get(id.as_str()).map_or_else(|| id.clone(), |item| item.title.clone()),
             why: match (wait.words(), wait.until_ms()) {
+                (words, _) if owner(id) && matches!(wait, Waits::Resource(..)) => {
+                    let holder = self.active().find(|(run, _)| words.contains(&format!("the run {run} uses it")));
+                    match holder {
+                        Some((run, rec)) => format!("{words} for {}. Your request is first when it is free.", canvas_model::works::need_text(&self.title(run, rec))),
+                        None => words,
+                    }
+                }
                 (words, _) if rests.iter().any(|(engine, _)| *engine == words) => rests.iter().find(|(engine, _)| *engine == words).map_or(words, |(_, page)| page.clone()),
                 (words, Some(at)) => format!("{words} (until {})", time(at, &self.clock)),
                 (words, None) => words,
             },
             since_ms: self.state.items.get(id).and_then(|rec| rec.queued_ms).unwrap_or(0),
-        }).collect()
+        }).collect();
+        list.sort_by_key(|w| !owner(&w.id));
+        list
     }
 
     /// Steps, open and closed, of which the last worker said that a user sees
@@ -735,9 +755,13 @@ impl Seen<'_> {
     }
 
     /// What waits and is not on hold, in the order in which it starts.
-    fn queue(&self) -> Vec<String> {
+    fn queue(&self, todos: &[Todo]) -> Vec<String> {
+        let known: BTreeSet<_> = todos.iter().map(|t| t.id.as_str()).collect();
         let waits: BTreeMap<&str, &Waits> = self.waits.iter().map(|(id, wait)| (id.as_str(), wait)).collect();
-        let shows = |id: &str| waits.get(id).is_some_and(|wait| wait_shows(wait) && !matches!(wait, Waits::Hold(_) | Waits::Aside(_)));
+        let paused = !self.state.emergency && (matches!(self.state.engine, Engine::Paused { .. }) || self.facts.stop == Stop::Pause);
+        let shows = |id: &str| waits.get(id).is_some_and(|wait| if known.contains(id) {
+            wait.for_a_place() || paused && matches!(wait, Waits::Paused(why) if why.starts_with("the factory is paused") || why == "the pause file is there")
+        } else { wait_shows(wait) && !matches!(wait, Waits::Hold(_) | Waits::Aside(_)) });
         let items = &self.facts.items;
         order(items, &self.state.items, self.state.live.is_some()).into_iter().map(|n| &items[n].id).filter(|id| shows(id)).cloned().collect()
     }
@@ -914,7 +938,7 @@ fn wait_shows(wait: &Waits) -> bool {
 /// Why a run counts as failed (`None`: it does not).
 fn failure(outcome: &Outcome) -> Option<String> {
     match outcome {
-        Outcome::Good | Outcome::Interrupted | Outcome::Stopped => None,
+        Outcome::Good | Outcome::Interrupted | Outcome::Stopped | Outcome::Fault(Fault::Offline) => None,
         Outcome::Failed(why) | Outcome::Crashed(why) => Some(if why.is_empty() { "It failed, and did not say why.".into() } else { why.clone() }),
         Outcome::Fault(Fault::Limit { .. }) => Some("The limit of use of its program was reached.".into()),
         Outcome::Fault(Fault::Login) => Some("Its program is not signed in.".into()),
@@ -1028,6 +1052,7 @@ mod tests {
         let parsed = file::parse(YAML);
         let mut file = parsed.file.unwrap_or_else(|| panic!("{:?}", parsed.findings));
         file.more.at_once.insert("chat".into(), vec!["42".into()]);
+        file.more.owners.insert("chat".into(), vec!["42".into()]);
         file.base.page.version = 1;
         file
     }
@@ -1122,10 +1147,11 @@ mod tests {
             unseen,
             verified_inputs,
             plan_reasons,
+            owner_messages,
         } = input;
         assert!(plan_reasons.keys().all(|id| queue.contains(id)));
         assert!(verified_inputs.iter().all(|id| todos.iter().any(|t| &t.id == id)));
-        let HealthView { links, repairs, budgets, guards, kept_places, machine } = health;
+        let HealthView { links, repairs, budgets, guards, kept_places, machine, rule_answers, rights } = health;
         [
             ("key", !key.is_empty()),
             ("group", !group.is_empty()),
@@ -1158,6 +1184,8 @@ mod tests {
             ("guards", !guards.is_empty()),
             ("kept_places", !kept_places.is_empty()),
             ("machine", machine.load_percent.is_some() && machine.disk_free_bytes.is_some() && machine.memory_free_bytes.is_some()),
+            ("rule_answers", rule_answers.is_some()),
+            ("rights", !rights.is_empty()),
             ("findings", !findings.is_empty()),
             ("unconnected", unconnected.is_some()),
             ("live_until_ms", *live_until_ms > 0),
@@ -1166,6 +1194,7 @@ mod tests {
             ("queue", !queue.is_empty()),
             ("held", !held.is_empty()),
             ("unseen", !unseen.is_empty()),
+            ("owner_messages", !owner_messages.is_empty()),
             ("resources", !resources.is_empty()),
             ("goals_limit", *goals_limit > 0),
             ("permits", !permits.is_empty()),
@@ -1199,7 +1228,9 @@ mod tests {
         told.tell("How many brushes?", &Actor::human(), NOW).unwrap();
         let granted = Standing { id: "s1".into(), rev: 1, action: StandingAction::Push { remote: "origin".into(), branch: "main".into() }, granted_ms: Some(NOW - HOUR), until_ms: NOW + HOUR, ..Standing::default() };
         let old = Standing { id: "s0".into(), until_ms: NOW - 1, ..granted.clone() };
-        let facts = Facts { file: spec(), approved: true, items: vec![item("PNT-1"), item("PNT-2"), item("PNT-5")], standing: vec![old, granted], asks: told, ..Facts::default() };
+        let mut file = spec();
+        file.more.rights.push("open-prs".into());
+        let facts = Facts { file, approved: true, items: vec![item("PNT-1"), item("PNT-2"), item("PNT-5")], standing: vec![old, granted], asks: told, ..Facts::default() };
         let finished = |n: usize| Ask { id: format!("q{n}"), by: KEEPER.into(), new: NewAsk { key: format!("ask:finished:T-{n}"), title: "Is this right?".into(), ..NewAsk::default() }, ..Ask::default() };
         let mut asks = vec![Ask { id: "a1".into(), new: NewAsk { title: "Which blue?".into(), ..NewAsk::default() }, ..Ask::default() }];
         asks.extend((0..5).map(finished));
@@ -1220,6 +1251,8 @@ mod tests {
         };
         let todo = |id: &str, status| Todo { id: id.into(), board: "b".into(), title: format!("Todo {id}"), status, ..Todo::default() };
         let mut done = todo("PNT-3", Status::Done);
+        done.origin = Some(canvas_model::todos::Origin { source: "chat:chat".into(), ..Default::default() });
+        done.requested_by = Some(canvas_model::todos::RequestedBy { source: "chat".into(), account: "42".into(), ..Default::default() });
         (done.done_ms, done.proof) = (Some(NOW - HOUR), vec![Proof { kind: "commit".into(), target: "1a2b".into(), ..Proof::default() }]);
         done.log.push(LogEntry { ms: NOW - HOUR, by: Actor::bot(KEEPER), kind: LogKind::History, text: "In progress → Done".into() });
         let book = TodoBook { boards: vec![Board { id: "b".into(), canvas_groups: vec!["g1".into()], ..Board::default() }], todos: vec![todo("PNT-1", Status::InProgress), done], ..TodoBook::default() };
@@ -1234,6 +1267,67 @@ mod tests {
         let yaml = "name: Paint app\nstatus: out/status.json\ncontrols:\n  - { id: pause, name: Pause, file: out/PAUSE, does: create }\n";
         let file = file::parse(yaml).file.unwrap();
         View { state: RunState::Running, summary: "It works.".into(), keeper: None, facts: None, watched: Some(Arc::new(WatchedStatus { at_ms: NOW, ..WatchedStatus::default() })), file: Some(Arc::new(file)), ..view(KeeperState::default(), Facts::default()) }
+    }
+
+    #[test]
+    fn an_owner_message_is_classified_by_account_before_acceptance() {
+        use canvas_model::todos::{Origin, RequestedBy};
+        let (mut view, mut book, person, offer) = busy();
+        let facts = Arc::make_mut(view.facts.as_mut().unwrap());
+        facts.file.more.owners.insert("chat".into(), vec!["42".into()]);
+        book.todos[0].origin = Some(Origin { source: "chat:chat".into(), ..Default::default() });
+        book.todos[0].requested_by = Some(RequestedBy { source: "chat".into(), account: "42".into(), ..Default::default() });
+        let input = page(&view, Some(&book), person, &offer, NOW);
+        assert!(input.owner_messages.contains(&book.todos[0].id));
+    }
+
+    #[test]
+    fn an_owner_wait_names_the_resource_and_the_work_using_it() {
+        let mut state = KeeperState::default();
+        state.runs.insert("r8".into(), RunRec { phase: Phase::Running, item: Some("F".into()), uses: vec!["editor".into()], ..Default::default() });
+        state.resources.entry("editor".into()).or_default().run = Some("r8".into());
+        let mut file = spec();
+        file.more.resources.entry("editor".into()).or_default().name = "Editor A".into();
+        let facts = Facts { file, items: vec![WorkItem { title: "Background check".into(), ..item("F") }, WorkItem { owner_request: Some("R".into()), ..item("O") }], ..Default::default() };
+        let waits = vec![("F".into(), Waits::StageFull), ("O".into(), Waits::Resource("Editor A".into(), "the run r8 uses it".into()))];
+        let seen = Seen { state: &state, facts: &facts, clock: Clock::default(), waits };
+        let list = seen.waits();
+        assert_eq!(list[0].id, "O");
+        assert!(list[0].why.contains("Editor A") && list[0].why.contains("Background check"), "{:?}", list[0]);
+    }
+
+    #[test]
+    fn health_uses_the_factory_day_not_the_window_clock() {
+        let mut facts = Facts::default();
+        facts.asks.rule_day = canvas_model::works::keeper::when::local_day(&Clock { wall_ms: NOW, ..Default::default() });
+        facts.asks.rule_log.push("A · work branch".into());
+        let mut view = view(KeeperState::default(), facts);
+        assert_eq!(plain(&view).health.rule_answers.unwrap(), ["A · work branch"]);
+        view.clock.wall_ms += DAY;
+        assert!(plain(&view).health.rule_answers.unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_manual_pause_keeps_ready_steps_reorderable_but_not_timed_work() {
+        let mut state = KeeperState::default();
+        for id in ["A", "B"] { state.items.insert(id.into(), ItemRec { stage: "build".into(), ..Default::default() }); }
+        state.items.get_mut("B").unwrap().not_before_ms = Some(NOW + HOUR);
+        let facts = Facts { approved: true, file: spec(), stop: Stop::Pause, items: vec![item("A"), item("B")], ..Default::default() };
+        let clock = Clock { wall_ms: NOW, ..Default::default() };
+        let seen = Seen { state: &state, facts: &facts, clock, waits: decide::waits(&state, &facts, &clock) };
+        let todos = ["A", "B"].map(|id| Todo { id: id.into(), ..Default::default() });
+        assert_eq!(seen.queue(&todos), ["A"]);
+    }
+
+    #[test]
+    fn resource_waits_are_not_failures() {
+        let mut state = KeeperState::default();
+        for (id, kind) in [("guard:room", AlertKind::Guard), ("long:A", AlertKind::LongWait), ("login:tool", AlertKind::Login)] {
+            state.alerts.insert(id.into(), AlertRec { kind, on: true, text: id.into(), ..Default::default() });
+        }
+        let input = plain(&view(state, Facts::default()));
+        assert_eq!(input.wrong.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["alert:login:tool"]);
+        assert!(input.asks.is_empty());
     }
 
     #[test]
@@ -1308,6 +1402,20 @@ mod tests {
         assert_eq!(old.machine, canvas_model::works::MachineView::default());
         assert!(serde_json::to_value(old).unwrap().get("machine").is_none());
         assert!(watched.controls[0].on && watched.health == HealthView::default());
+    }
+
+    #[test]
+    fn a_worker_belongs_to_one_active_factory_and_not_to_an_emergency_stop() {
+        let mut state = KeeperState::default();
+        state.runs.insert("r1".into(), RunRec { role: Role::Maker, phase: Phase::Running, item: Some("A".into()), ..Default::default() });
+        let facts = Facts { approved: true, items: vec![WorkItem { goal: Some("G".into()), ..item("A") }], ..Default::default() };
+        let views = [view(state.clone(), facts.clone())];
+        let worker = super::super::chat::worker;
+        assert_eq!(worker(&views, "c1", "k", "r1").unwrap().1, "G");
+        assert!(worker(&views, "c1", "other", "r1").is_none());
+        assert!(worker(&views, "other", "k", "r1").is_none());
+        state.emergency = true;
+        assert!(worker(&[view(state, facts)], "c1", "k", "r1").is_none());
     }
 
     #[test]
