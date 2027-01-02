@@ -41,7 +41,7 @@ function factoryOverview(root, data) {
     function agent(r) {
         const a = byId.get(r.request);
         const initials = (r.agent||'?').split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase();
-        return `<div class="row agent"><span class="avatar">${esc(initials)}</span><div><div class="flex"><b>${esc(r.agent||'Agent unknown')}</b><span class="meta">· ${esc(r.stage)}</span><span class="meta push">Since ${time(r.since_ms)}</span></div><p>${link(cap(r.title),r.detail)||cap(r.title)} · ${esc(r.state)}</p><p>${r.line ? time(r.line_ms)+' &nbsp;'+cap(r.line) : 'Last signal '+time(r.seen_ms)}</p><div class="flex">${origin(a)} ${link('Live output',r.live)} ${detail(a)}<span class="push">${askLead(r)}</span></div></div>`;
+        return `<div class="row agent"><span class="avatar">${esc(initials)}</span><div><div class="flex"><b>${esc(r.agent||'Agent unknown')}</b><span class="meta">· ${esc(r.stage)}</span><span class="meta push">Since ${time(r.since_ms)}</span></div><p>${link(cap(r.title),r.detail)||cap(r.title)} · ${esc(r.state)}</p><p>${r.line ? time(r.line_ms)+' &nbsp;'+cap(r.line) : 'Last signal '+time(r.seen_ms)}</p><div class="flex">${origin(a)} ${link('Live output',r.live)} ${detail(a)}<span class="push">${askLead(r)}</span></div></div></div>`;
     }
     function result(o) {
         const a = byId.get(o.requests.find(id=>match(byId.get(id))) || o.requests[0]);
@@ -94,6 +94,15 @@ function factoryOverview(root, data) {
         const footer = `<footer><span>${esc(d.name)} · ${esc(d.state)}</span>${link('WENT WRONG · '+(d.wrongTotal||d.wrong.length||(d.stale?'Unknown':'✓ No failures')),d.health)}<span>Stopped requests: ${d.requests.filter(a=>a.state==='Stopped').length}</span>${link('Round',d.round)}${link('Working view',d.working)}${link('Health',d.health)}</footer>`;
         if (d.counts || d.outputsTotal>d.outputs.length) body=`<p class="amber">Preview: ${d.requests.length} of ${totalInputs} inputs · ${d.outputs.length} of ${d.outputsTotal} outputs. Ask the lead for the full record.</p>`+body;
         box.innerHTML = header+`<div class="body">${d.stale?`<p class="amber">${esc(d.stale)}</p>`:''}${d.wrong.slice(0,3).map(w=>`<p class="amber">! ${cap(w)}</p>`).join('')}${tools}${body}${footer}</div><dialog aria-labelledby="overview-title"></dialog>`;
+        const extra = root.querySelector('template[data-workflow]');
+        if (home && extra) {
+            const cards = extra.content.cloneNode(true);
+            for (const a of cards.querySelectorAll('a[href]')) {
+                const url = a.getAttribute('href');
+                if (url.startsWith('https://factory.canvas.invalid/')) a.href = 'https://factory.canvas.invalid/'+root.dataset.frame+'/'+url.split('/').pop();
+            }
+            box.querySelector('.grid').before(cards);
+        }
         if (home && d.order?.length) {
             const grid = box.querySelector('.grid');
             const cards = new Map(Array.from(grid.querySelectorAll('[data-section]'), h => [h.dataset.section, h.parentElement]));

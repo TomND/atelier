@@ -58,10 +58,9 @@ impl Writer<'_> {
             }
             self.frame.body.push_str("</nav>");
         }
-        if current && !working && layout.version == 1 && let Some(keys) = layout.pages.get(surface) {
+        if current && !working && !home && layout.version == 1 && let Some(keys) = layout.pages.get(surface) {
             self.frame.body.push_str("<div class='workflow-cards'>");
             for key in keys.iter().take(16) {
-                if home && matches!(key.as_str(),"requests"|"priorities"|"runs"|"outputs") { continue; }
                 self.component(page,key);
             }
             self.frame.body.push_str("</div>");
@@ -69,7 +68,7 @@ impl Writer<'_> {
         self.end_part(start);
     }
 
-    fn component(&mut self, page:&FactoryPage, key:&str) {
+    pub(super) fn component(&mut self, page:&FactoryPage, key:&str) {
         let limit = page.layout.limit(key);
         if key == "tiles" || key.starts_with("tile:") {
             let id = key.strip_prefix("tile:");

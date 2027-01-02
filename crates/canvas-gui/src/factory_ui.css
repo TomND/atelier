@@ -13,7 +13,10 @@
 .factory-ui .workflow-cards article > div {display:flex;gap:8px;padding:6px 0;border-top:1px solid var(--edge)}
 .factory-ui .workflow-cards article > div a:first-child {color:var(--bright)}
 .factory-ui .workflow-cards .discuss {margin-left:auto}
-.factory-ui:has(.factory-overview,#reading) :is(.workflow,.workflow-cards) {margin-inline:2.2%}
+.factory-ui:has(.factory-overview,#reading) .workflow {margin-inline:2.2%}
+.factory-ui .factory-overview .workflow-cards {max-height:30dvh;overflow:auto;margin-bottom:16px}
+.factory-ui .factory-overview .workflow-cards article {background:var(--surface);border:1px solid var(--edge)}
+.factory-ui .factory-overview .workflow-cards h3 {margin:0 0 8px}
 @media(max-width:900px) {.factory-ui .catch-up {grid-template-columns:repeat(2,minmax(0,1fr))}}
 main.factory-ui {
     --paper:#0d1117; --surface:#161b22; --hover:#21262d; --edge:#30363d;

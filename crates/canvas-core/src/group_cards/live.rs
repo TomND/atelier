@@ -80,7 +80,10 @@ pub(super) fn band(app: &App, facts: &Facts, kind: CardKind, cols: u16, budget: 
         if let Some(input) = page.requests.iter().max_by_key(|r|r.at_ms) {
             rows.push(line(format!("Latest input · {}",clean(&input.title)), TEXT, open(Screen::Overview)));
         }
-        if let Some(result) = page.ready.first() {
+        if let Some(report) = app.reports.inbox.iter().flat_map(|i|&i.reports)
+            .filter(|r|r.factory==page.id || r.factory.is_empty() && r.group==page.group).max_by_key(|r|r.stored_ms) {
+            rows.push(line(format!("Latest output · {}",clean(&report.title)), TEXT, open(Screen::Outbox)));
+        } else if let Some(result) = page.ready.first() {
             rows.push(line(format!("Latest output · {}",clean(&result.title)), TEXT, open(Screen::Needs)));
         }
         rows.extend(facts.stages_line().and_then(|l| l.row(cols)));

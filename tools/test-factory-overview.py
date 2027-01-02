@@ -50,8 +50,10 @@ with sync_playwright() as pw:
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), width
     page.set_viewport_size({'width':1440,'height':900})
     data.update(health=8,order=['outputs','requests'],labels={'requests':'Assignments <draft>'},limits={'requests':1})
+    data['runs'].append(dict(data['runs'][0],id='second',agent='Editor'))
     mount()
     assert page.locator('.grid h2').all_text_contents() == ['Outputs','Assignments <draft>','Priorities','Now']
     assert page.locator('.ask:visible').count() == 1 and not page.locator('draft').count()
+    assert page.locator('.agent').count() == 2 and not page.locator('.agent .agent').count()
     assert 'Publish?' in page.inner_text('body') and 'WENT WRONG' in page.inner_text('body')
     browser.close()

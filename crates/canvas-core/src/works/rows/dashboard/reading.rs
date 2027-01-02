@@ -325,7 +325,10 @@ impl Writer<'_> {
             d["stage"] = json!(r.stage);
             d["source"] = json!(source(book,book.get(r.todo.as_str()).copied()));
             d["status"] = json!(format!("{} {}",r.live_state().glyph(),r.live_state().word()));
-            d["summary"] = json!(crate::works::health::facts(r,data::now(self.app)).join("\n"));
+            d["summary"] = json!(format!("{} · {} · {}",r.title,r.stage,r.agent));
+            d["goal"] = json!(p.goals.iter().find(|g|g.id == r.goal).map(|g|&g.title));
+            d["original"] = json!(crate::works::health::facts(r,data::now(self.app)).join("\n"));
+            d["next"] = json!(if r.error.is_empty() { "Read the latest run output." } else { "Review the failed attempt before retrying." });
             d["proof"] = json!([]);
             d["runs"] = json!([{"title":r.title,"by":r.agent,"at":r.since_ms,"error":r.error,"stage":r.stage,"status":r.live_state().word(),"link":self.destination(Action::ViewRun(r.id.clone()))}]);
             if !r.todo.is_empty() {

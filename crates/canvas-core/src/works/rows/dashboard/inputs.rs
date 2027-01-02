@@ -120,6 +120,13 @@ pub(super) fn write(w: &mut Writer, p: &FactoryPage) {
         model["limits"] = json!(p.layout.limits);
     }
     let start = w.frame.body.len();
+    if stale.is_none() && p.layout.version == 1 && let Some(keys) = p.layout.pages.get("overview") {
+        w.frame.body.push_str("<template data-workflow><div class='workflow-cards'>");
+        for key in keys.iter().take(16) {
+            if !matches!(key.as_str(),"requests"|"priorities"|"runs"|"outputs") { w.component(p,key); }
+        }
+        w.frame.body.push_str("</div></template>");
+    }
     let mut text = escape(&model.to_string());
     if text.len() > 850_000 {
         // Keep source counts and IDs when a verbose board exceeds the host budget.
