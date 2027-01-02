@@ -538,6 +538,7 @@ behaviour, shortcuts, and agent-specific details.
 | GUI: zoom the whole window, including HTML, or reset to 100%. Saved per window. With terminal focus Ctrl stays with the program; Command still zooms on macOS. | Canvas wheel zoom and plain `+` / `-` remain separate | `Ctrl+=` or `Ctrl++` · `Ctrl+-` · `Ctrl+0` (Command on macOS) |
 | Factory: switch the GUI between the HTML dashboard and text | The working view includes stage details, decision buttons, request progress, unread threads and goal evidence. Arrows and paging in the app use the text grid. | `H` |
 | Factory: follow one item | In the HTML dashboard, open **Details** on a request, step or need. **Activity** shows recent outcomes in UTC, with a source filter and a single expandable row per loop and day for checks with no findings. **Show new** brings in updates while you read. | Click |
+| Factory: point the lead at a result | Open a report, highlight text or choose **Select section**, then **Ask the lead about this**. The lead draft includes the edition, offset and quote. You can also open a numbered passage and discuss the thread. Send the draft to ask for a change, reply, resolve or reopen. | `C` opens the lead; `Esc` returns |
 | Help | toolbar `?` | `?` |
 
 While a terminal has focus, every key goes to Copilot (including Ctrl+G,
@@ -1812,6 +1813,7 @@ The skill `canvas-factory` teaches agents all this.
 atelier factory check [DIR] [--format json]             every mistake in .canvas/factory.yaml and in the files it names
 atelier factory preview [DIR] [--screen S] [--working] [--size 120x40] [--format text|html]   offline preview, without live data or active links
 atelier factory status [--format json]                  every connected factory and what is wrong
+atelier factory feedback [JSON]                         named session: read threads, or post one update
 atelier factory metrics                                 numbers for a monitoring program (text)
 atelier factory request TEXT                            a new request; you accept it in Tasks › Intake
 atelier factory pause | stop                            pause: runs finish; stop: runs end too

@@ -682,6 +682,19 @@ impl Host {
             };
         }
         let control = |act| Op::Control { factory: key.clone(), act };
+        if verb == "feedback" {
+            if !matches!(via, Via::Agent(id) if !id.is_empty() && by.is_agent() && by.session.as_ref() == Some(id)) {
+                return no("Feedback needs a named agent session.");
+            }
+            let Some((reg,_)) = self.factories.get(&key).filter(|(r,_)|r.canvas == canvas && (group.is_empty() || group == r.group)) else { return no("Choose a factory in this group.") };
+            if data.get("post").is_none() {
+                return match super::feedback::read(&self.home,&key) {
+                    Ok(threads) => Reply { ok:true, message:serde_json::to_string(&threads).unwrap_or_default(), data:Some(json!(threads)) },
+                    Err(why) => no(why),
+                };
+            }
+            return super::feedback::command(&self.home,&key,&reg.group,data["post"].clone(),now_ms()).into();
+        }
         let op = match verb {
             "approve" => Op::Approve { factory: key.clone(), fingerprint: text("fingerprint") },
             "import" => Op::TakeOver { factory: key.clone(), handover: data["handover"].clone() },
@@ -1818,6 +1831,21 @@ mod tests {
         let reply = host.request("export", &json!({}), &Via::Terminal, &Actor::bot("command"), "c1", "g1");
         assert!(!reply.ok && reply.message.contains("secret") && !json!(reply).to_string().contains(&marker));
         assert!(!matches!(host.views()[0].keeper.as_ref().unwrap().engine, Course::HandedOver { .. }));
+    }
+
+    #[test]
+    fn feedback_commands_are_scoped_to_the_session_and_do_not_queue_work() {
+        let desks = desks("host-feedback");
+        let mut host = host(&desks);
+        let key = connect(&mut host,&desks,"g1");
+        let post = json!({"factory":key,"post":{"do":"start","item":{"kind":"step","id":"A"},"note":{"reaction":"comment","text":"Include captions"}}});
+        let by = Actor::agent("s1","Lead");
+        let via = Via::Agent("s1".into());
+        assert!(!host.request("feedback",&post,&Via::Terminal,&by,"c1","g1").ok);
+        assert!(!host.request("feedback",&post,&via,&by,"c1","g2").ok);
+        assert!(host.request("feedback",&post,&via,&by,"c1","g1").ok);
+        let list = host.request("feedback",&json!({"factory":key}),&via,&by,"c1","g1");
+        assert_eq!(list.data.unwrap()[0]["notes"][0]["note"]["text"],"Include captions");
     }
 
     #[test]

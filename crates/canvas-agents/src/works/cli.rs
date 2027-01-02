@@ -152,6 +152,8 @@ fn request(words: &[&str], factory: Option<String>) -> Option<(String, Value)> {
         ["pin" | "unpin", tile] => json!({ "tile": tile }),
         ["loop-up" | "loop-down" | "loop-keep", id] => json!({ "id": id }),
         ["decide", op] => json!({ "decision": serde_json::from_str::<Value>(op).ok()? }),
+        ["feedback"] => json!({}),
+        ["feedback", post] => json!({ "post": serde_json::from_str::<Value>(post).ok()? }),
         ["request", text @ ..] if !text.is_empty() => json!({ "text": text.join(" ") }),
         ["hold", todo, why @ ..] if !why.is_empty() => json!({ "todo": todo, "why": why.join(" ") }),
         _ => return None,
