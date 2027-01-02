@@ -257,6 +257,8 @@ The HTML and text lists share single-thread expansion, `F` search, `I` reply
 and navigation back to the source. The feedback snapshots cover the populated
 and narrow empty states. Golden runs capture `factory-feedback-html.look.png`
 with a quoted conversation and a second, collapsed thread for visual review.
+**Show passage** uses the same formatted text in both clients. The report test
+selects the second of two identical passages and reopens it at a narrower width.
 
 Factory lead: native providers use the canvas terminal tile in both full and
 side layouts. Row 66b covers the legacy page. Both clients share Ctrl+L, multiline editing, recall, the

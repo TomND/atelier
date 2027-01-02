@@ -20,6 +20,8 @@ data! {
         pub title: String,
         pub context: String,
         pub loop_id: String,
+        /// Width of the formatted edition when the reader captured a passage.
+        pub report_width: u16,
     }
     pub struct Passage {
         /// Zero-based Unicode scalar offset in the edition's displayed text.

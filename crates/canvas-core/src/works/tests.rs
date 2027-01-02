@@ -1020,6 +1020,64 @@ fn asks_show_once_in_the_inbox() {
 // ---------- the working view and tiles ----------
 
 #[test]
+fn feedback_question_carries_the_quote_and_latest_reply_without_sending() {
+    use canvas_model::works::feedback::{Entry, Item, Kind, Note, Passage, State, Thread};
+    let mut page = demo::paint_app();
+    page.feedback_enabled = true;
+    page.chat.agent = "writer".into();
+    page.feedback.push(Thread {
+        id: "feedback-9".into(), state: State::Seen,
+        item: Item { kind: Kind::Report, id: "weekly".into(), title: "Friday".into(), ..Default::default() },
+        passage: Some(Passage { start: 28, quote: "Cost fell".into() }),
+        notes: vec![Entry { lead: true, note: Note { text: "Only on Monday".into(), ..Default::default() }, ..Default::default() }],
+        ..Default::default()
+    });
+    let (mut app, sent) = shown(vec![page]);
+    go(&mut app, Screen::Feedback, "feedback-9");
+    key(&mut app, KeyCode::Char('a'));
+    let draft = &app.works.tell.input.text;
+    for part in ["Friday", "feedback-9", "Cost fell", "Only on Monday"] { assert!(draft.contains(part), "{draft}"); }
+    assert!(ops(&sent).is_empty());
+}
+
+#[test]
+fn feedback_opens_the_right_occurrence_after_report_reflow() {
+    use canvas_model::works::feedback::{State, Thread, Submission};
+    let mut page = demo::paint_app();
+    page.feedback_enabled = true;
+    let (mut app, sent) = shown(vec![page.clone()]);
+    app.on_reports(&serde_json::json!({"version":1,"reports":[{"id":"a","title":"Costs","format":"markdown","kind":"report","created_ms":demo::NOW,"stored_ms":demo::NOW,"group":"g-paint"}],"total":1,"unread":1}).to_string());
+    let body = format!("Café costs fell.\n\n{}\n\nCafé costs fell.", "This is the longer explanation of the change in our estimates. ".repeat(90));
+    let content = Arc::new(crate::reports_model::Content { id: "a".into(), format: crate::reports_model::Format::Markdown, body });
+    app.open_report("a");
+    let Some(Modal::Report(v)) = app.modals.last_mut() else { panic!("report") };
+    v.content = Some(content.clone());
+    screen(&mut app, 140, 40);
+    ops(&sent);
+    key(&mut app, KeyCode::Char('p'));
+    key(&mut app, KeyCode::End);
+    key(&mut app, KeyCode::Char('i'));
+    type_(&mut app, "Compare with last year");
+    key(&mut app, KeyCode::Enter);
+    let (op, _) = ops(&sent).remove(0);
+    let Submission::Start { item, passage, .. } = serde_json::from_value(op["post"].clone()).unwrap() else { panic!("new thread") };
+    page.feedback.push(Thread { id: "f1".into(), item, passage, state: State::New, ..Default::default() });
+    app.modals.clear();
+    receive(&mut app, demo::of(vec![page]));
+    go(&mut app, Screen::Feedback, "f1");
+    let open = app.works.drawn.buttons.iter().find(|(a, _)| matches!(a, Action::OpenPassage { .. })).unwrap().0.clone();
+    run(&mut app, open);
+    let Some(Modal::Report(v)) = app.modals.last_mut() else { panic!("report") };
+    v.content = Some(content);
+    screen(&mut app, 75, 25);
+    let Some(Modal::Report(v)) = app.modals.last() else { panic!("report") };
+    assert!(v.top > 0);
+    assert_eq!(v.selection, Some((v.total - 1, v.total - 1)));
+    assert_eq!(v.columns, Some((0, 15)));
+    assert!(ops(&sent).is_empty());
+}
+
+#[test]
 fn feedback_drag_keeps_only_the_selected_words_and_their_unicode_offset() {
     let mut page = demo::paint_app();
     page.feedback_enabled = true;

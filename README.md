@@ -1417,7 +1417,11 @@ vote to start a step.
 **Seen**, **Acted on** or **All**. Click a title or use ↑/↓ to expand just that
 conversation. `F` searches the visible history by title, ID, passage, comment
 or attachment. Apply an empty search to clear it. `I` replies to the selected
-thread. Use **Open report**, **Open question**, **Open loop** or **View run**
+thread. **Show passage** reopens the quoted edition and highlights the words
+you selected, even when the text wraps differently. If the reader cannot
+identify the passage reliably, the original quote stays in the thread. Press
+`A` there to draft a question with the thread ID, quote and latest reply.
+Use **Open report**, **Open question**, **Open loop** or **View run**
 to return to the source while it is available. On very large pages,
 **Read full thread** retrieves the original messages
 behind a summary without starting the lead.

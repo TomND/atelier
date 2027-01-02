@@ -22,6 +22,7 @@ pub(crate) fn for_report<'a>(app: &'a App, r: &crate::reports_model::Report) -> 
 pub(crate) fn from_reader(app: &mut App, id: &str, passage: Option<canvas_model::works::feedback::Passage>, question: bool) {
     let Some(r) = app.reports.report(id) else { return };
     let mut item = report(&r);
+    if passage.is_some() { item.report_width = app.reports.layout_width(id); }
     if r.factory.is_empty() { item.loop_id.clear(); }
     if let Some(page) = for_report(app, &r) {
         return open(app, page.id.clone(), item, passage, question);
@@ -172,20 +173,37 @@ fn expanded<'a>(app: &'a App, page: &FactoryPage, t: &'a Thread) -> &'a Thread {
     app.works.feedback_full.as_ref().filter(|(factory, full)| t.abridged && *factory == page.id && full.id == t.id && full.rev == t.rev).map_or(t, |(_, full)| full)
 }
 
+fn ask_thread(t: &Thread) -> Action {
+    let mut item = t.item.clone();
+    let mut parts = vec![format!("Thread {}", t.id)];
+    if let Some(p) = &t.passage { parts.push(format!("“{}”", crate::paint::truncate(&rows::clean(&p.quote), 140))); }
+    if let Some(entry) = t.notes.last() {
+        let who = if entry.lead { "Lead" } else { "You" };
+        parts.push(format!("{who}: {}", crate::paint::truncate(&rows::clean(&entry.note.text), 140)));
+    }
+    parts.push(item.context);
+    item.context = parts.join(" · ");
+    Action::AskItem(Box::new(item))
+}
+
 pub(super) fn key(app: &mut App, ask: bool) {
     let Some(page) = data::current(app).filter(|p| p.feedback_enabled) else { return };
     let action = if app.works.screen == Screen::Feedback {
         let selected = app.works.selected.get(&Screen::Feedback);
         let Some(t) = page.feedback.iter().map(|t| expanded(app, page, t)).find(|t| selected.is_none_or(|id| id == &t.id) && visible(app, t)) else { return };
-        if ask { Action::AskItem(Box::new(t.item.clone())) } else { reply(&t.id) }
+        if ask { ask_thread(t) } else { reply(&t.id) }
     } else if let Some(item) = selected(app, page) {
         if ask { Action::AskItem(Box::new(item)) } else { start(item) }
     } else { return app.notify("Select an item first.", false) };
     super::run(app, action);
 }
 
-fn original(page: &FactoryPage, item: &Item) -> Option<Button> {
+fn original(page: &FactoryPage, thread: &Thread) -> Option<Button> {
+    let item = &thread.item;
     let id = &item.id;
+    if item.kind == Kind::Report && let Some(passage) = &thread.passage {
+        return Some(Button::new("Show passage", Action::OpenPassage { id: id.clone(), passage: passage.clone(), width: item.report_width }));
+    }
     let (label, action) = match item.kind {
         Kind::Report => ("Open report", Action::OpenReport(id.clone())),
         Kind::Brief => ("Overview", overview::show(Screen::Overview, "")),
@@ -237,8 +255,8 @@ pub(super) fn rows(app: &App, page: &FactoryPage, width: u16) -> (Rows, Rows) {
             if !note.attachment.is_empty() { body.whole(&format!("Attachment: {}", note.attachment), fg(GRAY)); }
         }
         let mut actions = vec![Button::new("Reply", reply(&t.id))];
-        if !page.chat.agent.is_empty() { actions.push(Button::new("Ask about this", Action::AskItem(Box::new(t.item.clone())))); }
-        actions.extend(original(page, &t.item));
+        if !page.chat.agent.is_empty() { actions.push(Button::new("Ask about this", ask_thread(t))); }
+        actions.extend(original(page, t));
         body.buttons(actions);
         body.gap();
     }

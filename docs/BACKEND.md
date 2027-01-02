@@ -788,6 +788,10 @@ the service derives these at prompt time so saving feedback takes one write.
 `feedback_enabled` advertises the operation to owner windows on connected
 factories. It defaults to false. The report reader counts Unicode characters
 in the formatted text with CRLF between rows and keeps the exact quote.
+`feedback::Item.report_width` is optional and omitted when zero. It lets a
+reader reconstruct the original wrapping before mapping the quote to the
+current layout. Older readers ignore it. Without a matching offset the reader
+only highlights a unique match.
 Old windows ignore it; old services refuse `Feedback` and `FeedbackAnswer`.
 Only a window can post owner feedback. A terminal answer requires the configured
 lead session of that factory and the current revision. Scripted leads receive a

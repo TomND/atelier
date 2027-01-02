@@ -171,7 +171,7 @@ fn ops_round_trip() {
         Op::Undo { factory: f(), handled: t("h1") },
         Op::LoopFeedback { factory: f(), id: t("links"), text: t("less") },
         Op::Feedback { factory: f(), post: Box::new(feedback::Submission::Start {
-            item: feedback::Item { kind: feedback::Kind::Report, id: t("edition-1"), ..Default::default() },
+            item: feedback::Item { kind: feedback::Kind::Report, id: t("edition-1"), report_width: 80, ..Default::default() },
             passage: Some(feedback::Passage { start: 0, quote: t("Headline") }),
             note: feedback::Note { reaction: feedback::Reaction::Useful, ..Default::default() },
         }) },

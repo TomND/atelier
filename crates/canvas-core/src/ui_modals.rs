@@ -789,6 +789,17 @@ fn draw_report(app: &mut App, buf: &mut Buffer, screen: Rect, viewer: &crate::re
             piece(buf, ctx, &mut lx, &text, Style::default().fg(BLUE).bg(MODAL).add_modifier(Modifier::UNDERLINED), Some(Action::Report(ReportAction::OpenUrl(url.clone()))));
         }
     }
+    let lines = app.report_lines(viewer, rect.width.saturating_sub(4) as usize);
+    let restored;
+    let viewer = if ctx.top && viewer.anchor.is_some() && viewer.content.is_some() {
+        let mut v = viewer.clone();
+        if !v.reveal(&lines, rect.width.saturating_sub(4) as usize) {
+            app.notify("Cannot locate this passage reliably. The original quote is in Feedback.", false);
+        }
+        if let Some(Modal::Report(open)) = app.modals.last_mut() { **open = v.clone(); }
+        restored = v;
+        &restored
+    } else { viewer };
     let buttons = app.report_buttons(viewer);
     let wrap_buttons = buttons.iter().any(|(_, a)| matches!(a, Action::Report(ReportAction::SelectPassage)));
     let mut positions = Vec::new();
@@ -804,7 +815,6 @@ fn draw_report(app: &mut App, buf: &mut Buffer, screen: Rect, viewer: &crate::re
     }
     let content = Rect::new(rect.x + 2, rect.y + 4, rect.width.saturating_sub(4), rect.height.saturating_sub(7 + row));
     let rows = content.height as usize;
-    let lines = app.report_lines(viewer, content.width as usize);
     let max_top = lines.len().saturating_sub(rows);
     let top = viewer.top.min(max_top);
     let html = viewer.content.as_ref().is_some_and(|c| c.format == crate::reports_model::Format::Html);

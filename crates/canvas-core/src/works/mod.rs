@@ -261,6 +261,7 @@ pub enum Action {
     /// A file or an address that shows a result: opened, never executed.
     OpenProof(String),
     OpenReport(String),
+    OpenPassage { id: String, passage: canvas_model::works::feedback::Passage, width: u16 },
     MarkRead(Vec<String>),
     /// What is known of a note of a round.
     NoteFacts(String),
@@ -493,6 +494,7 @@ pub fn run(app: &mut App, action: Action) {
         Action::OpenNote(path) => app.navigate(Space::Notebook, NavTarget::Note(path)),
         Action::OpenProof(target) => app.open_link(&target),
         Action::OpenReport(id) => app.report_action(ReportAction::Open(id)),
+        Action::OpenPassage { id, passage, width } => app.open_report_passage(&id, passage, width),
         Action::MarkRead(ids) => app.report_action(ReportAction::MarkRead(ids)),
         Action::NoteFacts(id) => note_facts(app, &id),
         Action::Difference(id) => {

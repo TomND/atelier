@@ -112,9 +112,54 @@ pub struct ReportViewer {
     pub selection: Option<(usize, usize)>,
     /// Character columns at the anchor and pointer, inclusive, for a mouse drag.
     pub columns: Option<(usize, usize)>,
+    pub(crate) anchor: Option<(Passage, u16)>,
 }
 
 impl ReportViewer {
+    /// Recreate the captured layout, then count non-space characters to the
+    /// selection. A soft wrap can change whitespace but not the quoted words.
+    pub(crate) fn reveal(&mut self, lines: &[Line], width: usize) -> bool {
+        let Some((passage, old_width)) = self.anchor.take() else { return false };
+        let plain = richtext::plain(lines);
+        let reflowed;
+        let old = if old_width != 0 && old_width as usize != width {
+            let Some(content) = &self.content else { return false };
+            reflowed = richtext::plain(&richtext::layout(&blocks(content), usize::from(old_width.min(140))));
+            &reflowed
+        } else { &plain };
+        let offset = old.char_indices().nth(passage.start).map(|(i, _)| i);
+        let compact = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        let quote = compact(&passage.quote);
+        if quote.is_empty() { return false; }
+        let current = compact(&plain);
+        let before = offset.filter(|i| old[*i..].starts_with(&passage.quote))
+            .map(|i| old[..i].chars().filter(|c| !c.is_whitespace()).map(char::len_utf8).sum::<usize>());
+        let start = match before.filter(|i| current.get(*i..).is_some_and(|tail| tail.starts_with(&quote))) {
+            Some(i) => i,
+            None => {
+                let Some(i) = current.find(&quote) else { return false };
+                if current.rfind(&quote) != Some(i) { return false; }
+                i
+            }
+        };
+        let mut pos = 0;
+        let mut first = None;
+        for (row, line) in lines.iter().enumerate() {
+            for (col, c) in line.text().chars().enumerate() {
+                if c.is_whitespace() { continue; }
+                if pos == start { first = Some((row, col)); }
+                pos += c.len_utf8();
+                if pos == start + quote.len() && let Some((from, x)) = first {
+                    self.selection = Some((from, row));
+                    self.columns = Some((x, col));
+                    self.top = from.saturating_sub(2);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub(crate) fn selected_columns(&self, row: usize) -> Option<std::ops::RangeInclusive<usize>> {
         let (a, b) = self.selection?;
         if !(a.min(b)..=a.max(b)).contains(&row) { return None; }
@@ -147,6 +192,9 @@ pub fn age(ms: u64, now: u64) -> String {
 pub const HTML_VIEW_MAX: usize = 2_000_000;
 
 impl ReportsState {
+    pub(crate) fn layout_width(&self, id: &str) -> u16 {
+        self.rendered.as_ref().filter(|(edition, _, _)| edition == id).map_or(0, |(_, width, _)| *width as u16)
+    }
     /// The reports as this client shows them (its own changes applied before the service confirms them).
     pub fn reports(&self) -> Vec<Report> {
         let Some(inbox) = &self.inbox else { return Vec::new() };
@@ -379,11 +427,16 @@ impl App {
         let shown = if thread.ids.first().is_some_and(|first| first == id) || !thread.ids.iter().any(|i| i == id) { thread.latest.id.clone() } else { id.to_owned() };
         let unread: Vec<String> = thread.ids.iter().filter(|i| self.reports.report(i).is_some_and(|r| r.unread())).cloned().collect();
         self.modals.retain(|m| !matches!(m, Modal::Report(_)));
-        self.modals.push(Modal::Report(Box::new(ReportViewer { id: shown.clone(), thread: thread.ids.clone(), content: None, error: None, top: 0, rows: 20, total: 0, sel: 0, selection: None, columns: None })));
+        self.modals.push(Modal::Report(Box::new(ReportViewer { id: shown.clone(), thread: thread.ids.clone(), content: None, error: None, top: 0, rows: 20, total: 0, sel: 0, selection: None, columns: None, anchor: None })));
         if !unread.is_empty() {
             self.report_request("read", &unread);
         }
         self.load_report(&shown);
+    }
+
+    pub(crate) fn open_report_passage(&mut self, id: &str, passage: Passage, width: u16) {
+        self.open_report(id);
+        if let Some(v) = self.viewer_mut().filter(|v| v.id == id) { v.anchor = Some((passage, width)); }
     }
 
     fn viewer_mut(&mut self) -> Option<&mut ReportViewer> {
@@ -416,6 +469,7 @@ impl App {
         let next = at as i64 + delta as i64;
         let Some(id) = (next >= 0).then(|| viewer.thread.get(next as usize).cloned()).flatten() else { return };
         viewer.id = id.clone();
+        viewer.anchor = None;
         viewer.selection = None;
         viewer.columns = None;
         viewer.sel = 0;
@@ -849,10 +903,25 @@ mod tests {
     }
 
     #[test]
+    fn feedback_never_guesses_between_duplicate_quotes_when_the_position_is_stale() {
+        let (mut app, _) = fixture();
+        app.on_reports(&inbox(vec![report("1-a", "Updated", "", true)]));
+        let quote = Passage { start: 500, quote: "same".into() };
+        app.open_report_passage("1-a", quote.clone(), 0);
+        let viewer = app.viewer_mut().unwrap();
+        let line = |s: &str| richtext::Line { spans: vec![(s.into(), Default::default(), None)] };
+        assert!(!viewer.reveal(&[line("same"), line("same")], 40));
+        assert!(viewer.selection.is_none());
+        viewer.anchor = Some((quote, 0));
+        assert!(viewer.reveal(&[line("The same value")], 40));
+        assert_eq!(viewer.columns, Some((4, 7)));
+    }
+
+    #[test]
     fn report_bodies_lay_out_and_html_gets_a_safe_document() {
         let (mut app, _sent) = fixture();
         let content = Content { id: "1-a".into(), format: Format::Html, body: "<h1>T</h1><script>alert(1)</script><p>x</p>".into() };
-        let viewer = ReportViewer { id: "1-a".into(), thread: vec!["1-a".into()], content: Some(Arc::new(content)), error: None, top: 0, rows: 10, total: 0, sel: 0, selection: None, columns: None };
+        let viewer = ReportViewer { id: "1-a".into(), thread: vec!["1-a".into()], content: Some(Arc::new(content)), error: None, top: 0, rows: 10, total: 0, sel: 0, selection: None, columns: None, anchor: None };
         let lines = app.report_lines(&viewer, 40);
         assert_eq!(lines.iter().map(|l| l.text()).filter(|t| !t.trim().is_empty()).collect::<Vec<_>>(), ["T", "━━━", "x"]);
         assert!(Arc::ptr_eq(&lines, &app.report_lines(&viewer, 40)), "cached for the same width");
