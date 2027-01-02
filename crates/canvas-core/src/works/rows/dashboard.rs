@@ -176,6 +176,17 @@ fn render(app: &App, token: Option<&str>) -> Frame {
             continue;
         }
         if let Some(strip) = rows.strip.as_ref().filter(|r| r.start == y) {
+            if screen == Screen::Health && token.is_some() {
+                let end = rows.rule_at.iter().map(|(_, start, _)| *start).filter(|start| *start >= strip.end).min().unwrap_or(strip.end);
+                for i in strip.end..end { w.line(&rows, i, 0..rows.width); }
+                if let Some(page) = page && page.wrong_total == 0 && page.gaps.is_empty() && canvas_model::works::calm::went_wrong(page).is_empty() {
+                    w.frame.body.push_str("<div class='row empty'>Went wrong: nothing reported.</div>");
+                }
+                w.strip();
+                y = end;
+                w.end_part(part);
+                continue;
+            }
             w.strip();
             y = strip.end;
             w.end_part(part);
@@ -481,7 +492,10 @@ mod tests {
             let frame = render(&app, Some("test"));
             assert!(frame.actions.contains(&Action::AskLead), "{view:?}");
             assert!(!frame.actions.iter().any(|a| matches!(a, Action::Answer { .. } | Action::Control(_) | Action::Good(_) | Action::Loop { .. } | Action::QueueAsk { .. } | Action::NewGoal)), "{view:?}");
-            if view == Screen::Health { assert!(frame.actions.contains(&Action::StopNow(false))); }
+            if view == Screen::Health {
+                assert!(frame.actions.contains(&Action::StopNow(false)));
+                assert!(frame.body.find("WENT WRONG").unwrap() < frame.body.find("System watch").unwrap());
+            }
             if view == Screen::Round { assert!(frame.body.contains("Build: 1.9.4") && frame.body.contains("No test instructions yet")); }
             if view == Screen::Needs { assert!(frame.body.contains("PNG only") && frame.body.contains("class='choice'")); }
             if view == Screen::Queue {

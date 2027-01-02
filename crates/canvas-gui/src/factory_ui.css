@@ -40,6 +40,9 @@ html:has(.factory-ui) {scroll-padding-top:84px}
 .factory-ui .part .strip {gap:8px;margin:16px 0}
 .factory-ui .part .strip > * {border-radius:var(--radius);padding:12px 14px}
 .factory-ui[data-screen=health] .top .btn:last-child {color:var(--attention);border-color:currentColor}
+.factory-ui[data-screen=health] .part > .item:has(.bad) {background:#292115;border-left:4px solid var(--attention);padding:10px 14px}
+.factory-ui[data-screen=health] .part > .strip strong {font-size:18px}
+.factory-ui[data-screen=health] .grid > section {max-height:72dvh;overflow:auto}
 @media(max-width:740px) {
     .factory-ui .part .top h1 {font-size:22px}
     .factory-ui .part > .grid > section {padding:12px}
