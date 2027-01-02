@@ -20,6 +20,11 @@ pub(super) fn rule(facts: &Facts, item: &WorkItem, rec: &ItemRec) -> Option<Stri
     let kind = if h.kind.is_empty() { item.kind.as_str() } else { h.kind.as_str() };
     let text = format!("{} {}", item.title, crate::works::need_text(&item.text)).to_lowercase();
     let has = |word: &str| text.split(|c: char| !c.is_alphanumeric()).any(|s| s == word);
+    // A fault mentioning the release screen, permissions or the push button
+    // describes the bug. A declared action still has to match its own rule.
+    if item.discovery && !h.publishes && matches!(h.action, None | Some(StandingAction::Unknown)) && !matches!(kind, "merge" | "publish" | "release") {
+        return Some("factory finding".into());
+    }
     let external = ["release", "deploy", "email", "mail", "post", "publish", "delete", "pay", "purchase", "permissions", "rights", "rules"].iter().any(|w| has(w));
     match &h.action {
         Some(StandingAction::Push { remote, branch }) if remote == "origin" && work_branch(branch) => {

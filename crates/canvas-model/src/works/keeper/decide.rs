@@ -174,6 +174,7 @@ impl<'a> Core<'a> {
         self.things();
         self.runs();
         self.answers();
+        self.plan_findings();
         self.retire_publish_questions();
         self.unsaid_places();
         self.lost_runs();
@@ -408,7 +409,7 @@ impl<'a> Core<'a> {
             }
             // An agent added it and said nothing of what it does; its words can
             // change later, too.
-            if item.by_agent && item.made_by.is_empty() && rec.hint == Default::default() && (super::fast::careful(&item.title) || super::fast::careful(&item.text)) {
+            if item.by_agent && !item.discovery && item.made_by.is_empty() && rec.hint == Default::default() && (super::fast::careful(&item.title) || super::fast::careful(&item.text)) {
                 rec.hint = unknown_hint();
             }
             // The book did what it was told, and the item is open: a person
@@ -447,7 +448,7 @@ impl<'a> Core<'a> {
             // reinterpret a used yes, an interrupted action or an explicit ask.
             if rec.hint.action == Some(StandingAction::Unknown) && rec.ran.is_none() && rec.used.is_none() && rec.yes.is_none()
                 && !matches!(item.lane, Some(crate::works::Lane::Ask | crate::works::Lane::Unknown))
-                && local_goal(facts, item, rec) && !super::fast::careful(&item.title) && !super::fast::careful(&crate::works::need_text(&item.text))
+                && local_goal(facts, item, rec) && (item.discovery || !super::fast::careful(&item.title) && !super::fast::careful(&crate::works::need_text(&item.text)))
                 && rec.asked.as_ref().is_none_or(|key| facts.asks.keepers(key).is_some_and(super::asks::is_open))
             {
                 rec.hint.action = None;
@@ -457,6 +458,26 @@ impl<'a> Core<'a> {
                         self.take_question_back(key, "the approved stage does local work");
                     }
                 }
+            }
+        }
+    }
+
+    /// One planning pass per batch. Old questions are withdrawn before the
+    /// queue re-evaluates the current step, never answered by matching titles.
+    fn plan_findings(&mut self) {
+        let facts = self.f;
+        for item in facts.items.iter().filter(|i| i.level == Level::Step && !i.in_review) {
+            let Some(rec) = self.s.items.get(&item.id) else { continue };
+            if rec.finished.is_some() || rec.aside.is_some() || rec.hold.is_some() || rec.ran.is_some() { continue; }
+            if let Some(key) = &rec.asked {
+                if !self.s.asked.get(key).is_some_and(|a| a.why == AskWhy::Start && a.new.start_rule.is_empty() && a.new.choices.iter().any(|c| c == "Start it"))
+                    || !facts.asks.keepers(key).is_some_and(super::asks::is_open) || super::policy::rule(facts, item, rec).is_none() { continue; }
+                self.take_question_back(key.clone(), "");
+            }
+            if !item.discovery || facts.file.planner_agent().is_none() { continue; }
+            let Some(rec) = self.s.items.get_mut(&item.id) else { continue };
+            if rec.planned.is_none() && rec.maker_run.is_none() && rec.yes.is_none() && rec.tries == 0 {
+                rec.planning = true;
             }
         }
     }

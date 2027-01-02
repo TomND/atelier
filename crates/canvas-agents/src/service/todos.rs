@@ -963,6 +963,8 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event, now: u6
             let target = match &op {
                 TodoOp::Add(new) if !new.level.is_some_and(|l| l.peoples()) && new.board == root.board => {
                     if new.parent.is_none() { scoped.data["parent"] = goal.into(); }
+                    scoped.data["status"] = "todo".into();
+                    scoped.data["propose"] = false.into();
                     new.parent.as_deref().unwrap_or(goal)
                 }
                 TodoOp::Note { id, .. } | TodoOp::Submit { id, .. } | TodoOp::AddProof { id, .. } => id,

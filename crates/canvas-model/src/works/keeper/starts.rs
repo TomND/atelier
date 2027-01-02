@@ -311,6 +311,9 @@ impl Core<'_> {
                 // All its steps are done, or an answer left it without a plan.
                 let over = item.open_steps == 0 && !coming.contains(&item.id);
                 (new || over).then(|| PlanWhy::Request(item.id.clone()))
+            } else if item.discovery && rec.planning && rec.planned.is_none() {
+                let batch = PlanWhy::Again(item.goal.clone().unwrap_or_else(|| item.id.clone()));
+                (!running.contains(&batch)).then_some(batch)
             } else if rec.planning {
                 // Also when the reason got lost.
                 let known = |w: &PlanWhy| w.item() == Some(&item.id) && !matches!(w, PlanWhy::Result(_));

@@ -972,6 +972,17 @@ impl<'a> Core<'a> {
         let less = self.without_fast(report);
         let taken_fast = less.is_some() && !accept_plan(report, &facts.items, &facts.file).0.is_empty();
         let report = less.as_ref().unwrap_or(report);
+        // An order ranks existing findings only. It cannot create steps, clear
+        // holds, change permissions, or override an owner's manual placement.
+        let order = report.free.get("order").and_then(|v| v.as_array());
+        for item in facts.items.iter().filter(|i| i.discovery && run.whys.contains(&PlanWhy::Again(i.goal.clone().unwrap_or_else(|| i.id.clone())))) {
+            let Some(rec) = self.s.items.get_mut(&item.id).filter(|r| r.planning && r.planned.is_none()) else { continue };
+            rec.planned = Some(item.text_hash.clone());
+            rec.planning = false;
+            if let Some(index) = order.and_then(|ids| ids.iter().position(|id| id.as_str() == Some(&item.id))) {
+                rec.settings.priority = i8::MAX.saturating_sub(index.min(126) as i8);
+            }
+        }
         self.bring_back(&format!("{id}:steps"), report);
         let (steps, said) = accept_plan(report, &facts.items, &facts.file);
         self.s.planner.failed = 0;

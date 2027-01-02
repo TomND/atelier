@@ -3134,6 +3134,46 @@ fn at_the_forge(s: &mut Sim, id: &str, is: PullIs) {
 }
 
 #[test]
+fn an_audit_batch_goes_to_one_planner_and_the_order_is_used() {
+    let mut s = sim().stage("build", 1);
+    s.unit("G", Level::Goal);
+    for i in 0..61 {
+        let id = format!("F{i}");
+        let item = s.add(&id, ItemClass::Goal);
+        item.goal = Some("G".into());
+        item.parent = Some("G".into());
+        item.discovery = true;
+        item.by_agent = true;
+        item.title = format!("Fix audit fault {i} in the release screen");
+        if i < 51 { s.state.items.entry(id).or_default().hint.action = Some(StandingAction::Unknown); }
+    }
+    s.tick();
+    assert_eq!((s.active().len(), s.asks().len()), (1, 0));
+    let id = s.active()[0].clone();
+    assert_eq!(s.state.runs[&id].role, Role::Planner);
+    let mut report = good();
+    report.free.insert("order".into(), serde_json::json!(["F60", "G", "F2"]));
+    s.end(&id, Outcome::Good, Some(report));
+    s.wait(MIN);
+    assert!(s.asks().is_empty(), "{:?}", s.asks());
+    assert!(works(&s, "F60"));
+    assert_eq!(s.state.runs.values().filter(|r| r.role == Role::Planner).count(), 1);
+}
+
+#[test]
+fn a_pending_start_moves_to_the_rule_once_but_a_design_question_stays() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.item("A").title = "Prepare a playtest".into();
+    s.state.items.entry("A".into()).or_default().hint.publishes = true;
+    s.wait(MIN);
+    assert_eq!(s.asks().len(), 1);
+    s.item("A").owner_request = Some("R".into());
+    s.wait(MIN);
+    assert!(s.asks().is_empty(), "{:?}", s.asks());
+    assert_eq!((s.active().len(), s.facts.asks.rule_log.len()), (1, 1));
+}
+
+#[test]
 fn owner_playtest_and_work_branch_use_one_recorded_start_without_a_prompt() {
     for action in [None, Some(push("origin", "playtest"))] {
         let mut s = sim().no_planner().stage("build", 1).step("A");
