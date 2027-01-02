@@ -97,6 +97,7 @@ pub struct PageInput {
     pub lists: Vec<AskList>,
     /// `FactoryPage::queue`, whole.
     pub queue: Vec<String>,
+    pub eligible: Option<BTreeSet<String>>,
     /// `FactoryPage::held`, whole.
     pub held: Vec<HeldView>,
     /// Steps whose worker says that a user sees nothing of the change, and
@@ -262,6 +263,7 @@ impl PageInput {
             needs_unknown: view.asks.is_err() || around.book.is_none(),
             lists,
             queue,
+            eligible: engine.filter(|_| around.book.is_some()).map(|seen| seen.waits.iter().filter(|(_,wait)| *wait == Waits::Ready).map(|(id,_)| id.clone()).collect()),
             plan_reasons,
             held: engine.map(Seen::held).unwrap_or_default(),
             unseen: engine.map(Seen::unseen).unwrap_or_default(),
@@ -1143,6 +1145,7 @@ mod tests {
             needs_unknown,
             lists,
             queue,
+            eligible,
             held,
             unseen,
             verified_inputs,
@@ -1150,6 +1153,7 @@ mod tests {
             owner_messages,
         } = input;
         assert!(plan_reasons.keys().all(|id| queue.contains(id)));
+        assert!(eligible.is_none() || *source == PageSource::Engine);
         assert!(verified_inputs.iter().all(|id| todos.iter().any(|t| &t.id == id)));
         let HealthView { links, repairs, budgets, guards, kept_places, machine, rule_answers, rights } = health;
         [

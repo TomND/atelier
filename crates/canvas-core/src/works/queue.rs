@@ -154,6 +154,11 @@ pub fn head(app: &App, page: &FactoryPage, width: u16) -> Rows {
     }
     rows.title("Queue", buttons);
     rows.text(&format!("{} on hold · {} waiting to start", todos(page.held_total as usize), page.queue_total), fg(TEXT));
+    if let Some(counts) = &page.eligible_counts && data::off(app,page).is_none() {
+        let n = |source:&str| counts.get(source).copied().unwrap_or_default();
+        let unknown = if n("unknown") > 0 { format!(" · Unknown {}",n("unknown")) } else { String::new() };
+        rows.text(&format!("Eligible now · Owner {} · Factory {} · Imported {}{unknown}", n("owner"),n("factory"),n("imported")), fg(TEXT));
+    } else if page.chat.terminal { rows.text("? Eligibility unknown",fg(MUTED)); }
     if page.backlog_total > 0 { rows.text(&format!("{} put aside or in the backlog", page.backlog_total), fg(MUTED)); }
     if filtered {
         let words = filter_words(app, &Book::new(app, page), &app.works.queue);
@@ -189,6 +194,11 @@ fn line(app: &App, page: &FactoryPage, book: &Book, id: &str, held: bool, place:
         buttons.push(Button::new("Open the todo", Action::GoTasks(id.to_owned())));
     }
     let title = book.title(id);
+    let right = if !held && page.eligible_counts.is_some() && data::off(app,page).is_none() {
+        let source = match page.work_sources.get(id).map(String::as_str) { Some("owner") => "Owner", Some("imported") => "Imported", Some("factory") => "Factory", _ => "Unknown" };
+        let reason = if page.eligible.iter().any(|key|key==id) { "▶ Eligible" } else if right.is_empty() { "Waiting" } else { &right };
+        format!("{source} · {reason}")
+    } else { right };
     let text = place.map_or_else(|| format!("· {title}"), |n| format!("{n}. {title}"));
     Item { open: Some(show(Screen::Queue, &item)), id: item, glyph: if held { " " } else { "⋯" }, text, right, buttons, busy: data::busy(app, &subject(id)), ..Item::default() }
 }

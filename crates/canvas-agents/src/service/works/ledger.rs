@@ -13,9 +13,8 @@ pub(super) fn read(shared: &Shared, host: &Host, verb: &str, data: &Value, canva
     let now = now_ms();
     let (inputs, _) = super::super::works_input::page_inputs(shared, canvas, Some(&book), now);
     let input = inputs.iter().find(|i| i.key == key).ok_or("Factory unavailable")?;
-    let mut page = works_page::project(input, now);
+    let mut page = works_page::project_ledger(input, now);
     // The command is not subject to the dashboard's transport limits.
-    page.queue.clone_from(&input.queue);
     page.plan_reasons.clone_from(&input.plan_reasons);
     page.held.clone_from(&input.held);
     page.runs.clone_from(&input.runs);
@@ -55,7 +54,8 @@ pub(super) fn read(shared: &Shared, host: &Host, verb: &str, data: &Value, canva
         _ => {
             lines.push(format!("{} · {} inputs · {} runs · {} outputs", page.summary, l.requests.len(), page.runs_total, l.outputs.len()));
             json!({"ledger":l, "runs":page.runs, "needs":page.needs, "gaps":page.gaps, "emergency":page.emergency, "state":page.state,
-                "resources":page.resources, "held":page.held, "queue":page.queue, "loops":page.loops, "health":page.health, "goals":page.goals})
+                "resources":page.resources, "held":page.held, "queue":page.queue, "loops":page.loops, "health":page.health, "goals":page.goals,
+                "eligible":page.eligible, "eligible_counts":page.eligible_counts, "queue_counts":page.queue_counts, "work_sources":page.work_sources})
         }
     };
     Ok(Reply { ok:true, message:if lines.is_empty() { "No matches.".into() } else { lines.join("\n") }, data:Some(value) })

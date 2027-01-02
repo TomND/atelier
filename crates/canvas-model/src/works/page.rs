@@ -149,6 +149,9 @@ data! {
         /// Origin of displayed work, keyed by todo or question id. Never a permission.
         pub work_sources: std::collections::BTreeMap<String, String>,
         pub queue_counts: std::collections::BTreeMap<String, u32>,
+        /// Keeper's Ready set intersected with this queue. None means unknown.
+        pub eligible_counts: Option<std::collections::BTreeMap<String, u32>>,
+        pub eligible: Vec<String>,
         pub need_counts: std::collections::BTreeMap<String, u32>,
         pub backlog_total: u32,
         /// The todos on hold or put aside, those with one reason together,

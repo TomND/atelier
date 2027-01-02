@@ -594,14 +594,18 @@ fn cut<T: Clone>(all: &[T], max: usize) -> (Vec<T>, u32) {
 
 /// A factory's page without its files (tiles and rules: [`Files::fill`]).
 pub fn project(input: &PageInput, now: u64) -> FactoryPage {
-    project_limit(input, now, MAX_LONG)
+    project_limit(input, now, MAX_LONG, MAX_QUEUE)
 }
 
 pub(super) fn project_all_needs(input: &PageInput, now: u64) -> FactoryPage {
-    project_limit(input, now, usize::MAX)
+    project_limit(input, now, usize::MAX, MAX_QUEUE)
 }
 
-fn project_limit(input: &PageInput, now: u64, max_needs: usize) -> FactoryPage {
+pub(super) fn project_ledger(input: &PageInput, now: u64) -> FactoryPage {
+    project_limit(input,now,MAX_LONG,input.queue.len())
+}
+
+fn project_limit(input: &PageInput, now: u64, max_needs: usize, queue_limit: usize) -> FactoryPage {
     let by_id: HashMap<&str, &Todo> = input.todos.iter().map(|t| (t.id.as_str(), t)).collect();
     let up = |todo: &Todo, level: Level| -> Option<String> {
         let mut at = todo;
@@ -872,6 +876,15 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize) -> FactoryPage {
         counts
     };
     let queue_counts = counts(queue.iter().map(String::as_str).collect());
+    let eligible_counts = input.eligible.as_ref().map(|ready| {
+        let mut totals = BTreeMap::new();
+        for id in queue.iter().filter(|id| ready.contains(*id)) {
+            let source = work_sources.get(id).map_or("unknown",String::as_str);
+            *totals.entry(source.to_owned()).or_insert(0u32) += 1;
+        }
+        totals
+    });
+    let eligible = queue.iter().take(queue_limit).filter(|id| input.eligible.as_ref().is_some_and(|set| set.contains(*id))).cloned().collect();
     let need_counts = counts(needs.iter().map(|n| n.id.as_str()).collect());
     let (needs, needs_total) = cut(&needs, max_needs);
     let (ready, ready_total) = cut(&ready, MAX_LONG);
@@ -882,7 +895,7 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize) -> FactoryPage {
     let (runs, runs_total) = cut(&input.runs, MAX_LONG);
     let (failed, failed_total) = cut(&input.failed, MAX_SHORT);
     let (waits, waits_total) = cut(&input.waits, MAX_LONG);
-    let displayed: HashSet<_> = queue.iter().take(MAX_QUEUE).chain(waits.iter().filter(|w| work_sources.get(&w.id).is_some_and(|s| s == "owner")).map(|w| &w.id)).chain(goals.iter().map(|g| &g.id)).chain(needs.iter().map(|n| &n.id))
+    let displayed: HashSet<_> = queue.iter().take(queue_limit).chain(waits.iter().filter(|w| work_sources.get(&w.id).is_some_and(|s| s == "owner")).map(|w| &w.id)).chain(goals.iter().map(|g| &g.id)).chain(needs.iter().map(|n| &n.id))
         .chain(ready.iter().chain(&quiet).map(|r| &r.id)).collect();
     work_sources.retain(|id, _| displayed.contains(id) || held_ids.contains(id.as_str()));
     let mut health = input.health.clone();
@@ -920,7 +933,7 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize) -> FactoryPage {
         requests,
         requests_total,
         verified_inputs: input.verified_inputs.clone(),
-        plan_reasons: input.queue.iter().take(MAX_QUEUE).filter_map(|id| input.plan_reasons.get(id).map(|why|(id.clone(),why.clone()))).collect(),
+        plan_reasons: queue.iter().take(queue_limit).filter_map(|id| input.plan_reasons.get(id).map(|why|(id.clone(),why.clone()))).collect(),
         decisions_total: Some(decisions_total),
         goals,
         goals_limit: input.goals_limit,
@@ -947,10 +960,12 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize) -> FactoryPage {
         emergency: input.emergency,
         standing: input.standing.clone(),
         resources: input.resources.clone(),
-        queue: cut(&queue, MAX_QUEUE).0,
+        queue: cut(&queue, queue_limit).0,
         queue_total: queue.len() as u32,
         work_sources,
         queue_counts,
+        eligible_counts,
+        eligible,
         need_counts,
         backlog_total: backlog.len() as u32,
         held: held(&input.held),

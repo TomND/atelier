@@ -1398,6 +1398,11 @@ program that reads it runs.
 
 ## Factories
 
+**Queue.** Eligible now counts the steps the Keeper marks ready, by source,
+before the list is shortened. A step waiting for a resource, budget or resume
+can have a rank without being eligible. `atelier factory overview --format json`
+includes the full queue, `eligible`, `eligible_counts` and `work_sources`.
+
 **Factory views.** Ask a Factory agent to put a review round first, add a
 publishing view or bring an approved graph into the page. The agent can use
 `atelier factory view-set JSON` and `atelier factory view-undo`. The service
