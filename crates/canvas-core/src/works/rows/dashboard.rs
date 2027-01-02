@@ -239,7 +239,7 @@ fn render(app: &App, token: Option<&str>) -> Frame {
             for edge in edges.iter().map(|r| r.0).chain([rows.width]) {
                 w.frame.body.push_str("<section>");
                 if screen == Screen::Rules && x == 0 {
-                    w.frame.body.push_str("<p class='guidance'>These rules guide the agents. Open a rule to read its source.</p>");
+                    w.frame.body.push_str("<p class='guidance'>The service checks permissions. Agents read guidance from the listed files.</p>");
                 }
                 for i in y..end { w.line(&rows, i, x..edge); }
                 w.frame.body.push_str("</section>");

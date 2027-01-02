@@ -52,11 +52,17 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         left.text("No rules are written.", fg(GRAY));
     }
     for (i, rule) in page.rules.iter().enumerate() {
-        let path = if rule.path.is_empty() { &page.rules_file } else { &rule.path };
+        let path = if rule.path.is_empty() && !rule.enforced { &page.rules_file } else { &rule.path };
+        let detail = if rule.enforced { "Service permission · Approved factory file".to_owned() }
+            else if !rule.author.is_empty() || page.chat.terminal {
+                let author = if rule.author.is_empty() { "Author unknown".into() } else { format!("Declared author: {}",rule.author) };
+                let file = path.rsplit(['/', '\\']).next().unwrap_or_default();
+                ["Guidance",file,&rule.heading,&author,&rule.written].into_iter().filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" · ")
+            } else { rule.heading.clone() };
         left.item(Item {
             id: format!("rule:{i}"),
             text: format!("{}  {}", i + 1, rule.text),
-            detail: rule.heading.clone(),
+            detail,
             right: match rule.since_ms {
                 0 => String::new(),
                 at if now.saturating_sub(at) < NEW_MS => format!("new, {} ago", format_age(at, now)),

@@ -227,8 +227,8 @@ pub fn paint_app() -> FactoryPage {
             LoopView { schedule: "every 30d".into(), why: "Icons that nobody uses cost space.".into(), next_ms: NOW + 3 * DAY, freedom: 1, ..loop_("icons", "Unused icons", LoopKind::Watcher, LoopState::New) },
         ],
         rules: vec![
-            RuleView { text: "Never delete a user's drawing.".into(), path: r"C:\work\paint\RULES.md".into(), heading: "Rules".into(), since_ms: ago(40 * DAY) },
-            RuleView { text: "Every change has a test.".into(), path: r"C:\work\paint\RULES.md".into(), heading: "Rules".into(), since_ms: ago(12 * DAY) },
+            RuleView { text: "Never delete a user's drawing.".into(), path: r"C:\work\paint\RULES.md".into(), heading: "Rules".into(), since_ms: ago(40 * DAY), ..Default::default() },
+            RuleView { text: "Every change has a test.".into(), path: r"C:\work\paint\RULES.md".into(), heading: "Rules".into(), since_ms: ago(12 * DAY), ..Default::default() },
         ],
         rules_file: r"C:\work\paint\RULES.md".into(),
         tiles: vec![
@@ -285,7 +285,7 @@ pub fn after_a_switch() -> FactoryPage {
         ResourceView { id: "printer".into(), name: "The printer".into(), ready: true, ..Default::default() },
     ];
     page.live_until_ms = NOW + 25 * MIN;
-    page.rules.push(RuleView { text: "Say a time in minutes, not in seconds.".into(), path: r"C:\work\paint\RULES.md".into(), heading: "Rules".into(), since_ms: ago(10 * MIN) });
+    page.rules.push(RuleView { text: "Say a time in minutes, not in seconds.".into(), path: r"C:\work\paint\RULES.md".into(), heading: "Rules".into(), since_ms: ago(10 * MIN), ..Default::default() });
     page
 }
 

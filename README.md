@@ -1398,6 +1398,11 @@ program that reads it runs.
 
 ## Factories
 
+**Rules and skills.** A rule file can declare `Author: Editor` below a heading
+or end a rule with `(2027-01-02, Editor)`. The page distinguishes a declared
+author from file age and guidance from service permissions. The declaration
+does not grant rights.
+
 **Build proof.** A round that names a build records where you found a problem.
 To mark a fix ready, the publisher writes `.canvas/current-build.json` with
 the edition you will open and the exact todo revisions it contains, for example

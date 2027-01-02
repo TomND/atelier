@@ -806,7 +806,8 @@ impl World {
             Err(e) => return Err(format!("{name} cannot be read: {e}")),
         };
         let day: String = canvas_common::paths::format_rfc3339_ms(now_ms).chars().take(10).collect();
-        let line = format!("- {words} ({day}, the owner)");
+        let author = by.name.as_deref().unwrap_or("the owner").split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = format!("- {words} ({day}, {author})");
         if old.lines().any(|known| known.trim_end() == line) {
             return Ok(format!("The rule is in {name} already."));
         }

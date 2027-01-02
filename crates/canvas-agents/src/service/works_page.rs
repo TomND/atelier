@@ -1292,7 +1292,7 @@ impl Files {
             page.tiles.push(tile);
         }
         // First: what the person permitted, and its limit.
-        page.rules.extend(input.permits.iter().map(|text| RuleView { text: text.clone(), heading: "Without a click".into(), ..RuleView::default() }));
+        page.rules.extend(input.permits.iter().map(|text| RuleView { text: text.clone(), heading: "Without a click".into(), enforced:true, ..RuleView::default() }));
         for file in &input.rules {
             let Ok(path) = inside(folder, file) else { continue };
             page.rules.extend(self.rule_lines(&path));
@@ -1343,6 +1343,7 @@ impl Files {
 /// The rules in a Markdown file: its list lines, each with its heading.
 fn rules_of(text: &str, path: &str, since_ms: u64) -> Vec<RuleView> {
     let (mut heading, mut fenced, mut rules) = (String::new(), false, Vec::new());
+    let mut declared = String::new();
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with("```") {
@@ -1350,10 +1351,17 @@ fn rules_of(text: &str, path: &str, since_ms: u64) -> Vec<RuleView> {
         } else if fenced {
         } else if let Some(title) = line.strip_prefix('#') {
             heading = clean_line(title.trim_start_matches('#'), 80);
+            declared.clear();
+        } else if let Some(name) = line.strip_prefix("Author:") {
+            declared = clean_line(name.trim(),80);
         } else {
             let numbered = line.split_once(". ").filter(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).map(|(_, rest)| rest);
             if let Some(rule) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).or(numbered) {
-                rules.push(RuleView { text: clean_line(rule, 300), path: path.to_owned(), heading: heading.clone(), since_ms });
+                let stamp = rule.strip_suffix(')').and_then(|s|s.rsplit_once(" (")).and_then(|(_,s)|s.split_once(", "))
+                    .filter(|(date,by)| !by.is_empty() && date.len() == 10 && date.bytes().enumerate().all(|(i,b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() }));
+                let (written,author) = stamp.unwrap_or(("",&declared));
+                rules.push(RuleView { text: clean_line(rule, 300), path: path.to_owned(), heading: heading.clone(), since_ms,
+                    author:clean_line(author,80), written:written.into(), enforced:false });
             }
         }
         if rules.len() == MAX_LOOPS {
@@ -2029,6 +2037,16 @@ mod tests {
         inputs.push(PageInput { name: "Zebra".into(), ..input() });
         let page = page("c1", &inputs, &mut Files::default(), 1_000);
         assert_eq!((page.factories.len(), page.factories[0].name.as_str(), page.more), (50, "Zebra", 11));
+    }
+
+    #[test]
+    fn a_rule_names_its_declared_author_not_the_file_timestamp() {
+        let rules = rules_of("# Publishing\nAuthor: Editor\n- Cite the source.\n- Check all links. (2027-01-15, the owner)\n# Review\n- Check again.\n", "rules.md", 7);
+        assert_eq!(rules[0].author,"Editor");
+        assert_eq!(rules[1].author,"the owner");
+        assert_eq!(rules[1].written,"2027-01-15");
+        assert!(rules[2].author.is_empty() && rules[2].written.is_empty());
+        assert_eq!(rules[1].since_ms,7);
     }
 
     #[test]

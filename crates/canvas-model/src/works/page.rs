@@ -500,6 +500,10 @@ data! {
         pub path: String,
         pub heading: String,
         pub since_ms: u64,
+        /// Declared by the file, not permission or verified identity.
+        pub author: String,
+        pub written: String,
+        pub enforced: bool,
     }
 
     pub struct TileView {
