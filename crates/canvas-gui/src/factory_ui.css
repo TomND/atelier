@@ -124,6 +124,14 @@ html:has(.factory-ui) {scroll-padding-top:84px}
 .factory-ui #reading article.panel dl > div {border-color:var(--edge);padding-block:14px}
 .factory-ui #reading article.panel dd {min-width:0;max-width:72ch}
 .factory-ui #reading .attempts {scrollbar-gutter:stable;overscroll-behavior:contain}
+
+.factory-ui[data-screen=rules] .grid > section {max-height:calc(100dvh - 190px);min-height:140px;overflow:auto}
+.factory-ui[data-screen=rules] .grid > section h2 {position:sticky;top:-16px;background:var(--surface);padding-block:10px}
+.factory-ui[data-screen=rules] .guidance {margin:0;color:var(--subtle)}
+.factory-ui[data-screen=rules] .grid .item {padding-bottom:4px}
+.factory-ui[data-screen=rules] .grid .item + .row {padding:0 6px 10px;color:var(--subtle)}
+.factory-ui[data-screen=rules] .grid .item .right {font-size:13px;font-variant-numeric:tabular-nums}
+@media(max-width:740px) {.factory-ui[data-screen=rules] .grid > section {max-height:45dvh}}
 @media(min-width:951px) and (min-height:600px) {
     .factory-ui #reading .grid > .stack:has(#selection) {position:sticky;top:var(--bar-height,88px);max-height:calc(100dvh - var(--bar-height,88px) - 20px);overflow:auto}
     .factory-ui #reading .stack > .panel:has(#selection) {position:sticky;top:0;z-index:1}
