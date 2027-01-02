@@ -315,9 +315,8 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, log: &Path, doc: &Doc, ui: Res
     ui.send(b"\r")?;
     ui.wait("the end of the message", SECS, |t| !t.contains("4 todos are accepted"))?;
 
-    // A question, and its answer.
-    // The composer now always addresses the lead. Exercise explicit legacy
-    // operations directly, without sending any text to a real agent.
+    // Older windows can still send these explicit operations. The current
+    // composer only talks to an agent (covered in first_factory_steps).
     eyes.op(json!({"op":"tell", "factory":factory, "kind":"question", "text":"How many brushes are there?"}))?;
     eyes.page("the answer", |page| page.requests.iter().any(|one| one.question && one.answer.as_ref().is_some_and(|answer| answer.text.contains("Seven brushes"))).then_some(()))?;
     go(&mut ui, "Overview", "ANSWERS TO YOUR QUESTIONS")?;

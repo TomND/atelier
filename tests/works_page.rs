@@ -163,7 +163,7 @@ fn factory_agent_reserves_the_simulator_in_the_same_turn_without_a_request() {
     let file = format!("name: Guide\nagents:\n  writer: {{program: copilot}}\nresources:\n  - {{id: rig, name: Simulator}}\nloops:\n  - {{id: preview, kind: watcher, why: Test the guide., every: 24h, uses: [rig], run: {run}}}\n");
     std::fs::write(folder.join(".canvas/factory.yaml"), file).unwrap();
     let home = sandbox.root.join("copilot");
-    let env = [("ATELIER_COPILOT", program.to_str().unwrap()), ("COPILOT_HOME", home.to_str().unwrap()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_FAKE_WORKER", r#"{"sleep_ms":60000}"#), ("ATELIER_FAKE_LEAD", "1")];
+    let env = [("ATELIER_COPILOT", program.to_str().unwrap()), ("COPILOT_HOME", home.to_str().unwrap()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_FAKE_WORKER", r#"{"sleep_ms":60000}"#), ("ATELIER_FAKE_LEAD", sandbox.instance.home.to_str().unwrap())];
     conn::spawn_service_exe(Path::new(EXE), &sandbox.instance, &env).unwrap();
     let mut window = sandbox.window();
     window.conn.tx.send(ClientMsg::Routing { json: routing(CANVAS, "g1", "Guide", &folder) }).unwrap();
@@ -177,17 +177,21 @@ fn factory_agent_reserves_the_simulator_in_the_same_turn_without_a_request() {
     window.conn.tx.send(ClientMsg::Launch { id: id.clone(), kind: LaunchKind::Agent(Box::new(launch)), cwd: folder.display().to_string(), cols: 110, rows: 30 }).unwrap();
     let wait = |needle: &str| {
         let until = Instant::now() + Duration::from_secs(30);
+        let mut screen = canvas_core::app::TermView::default();
         while Instant::now() < until {
             match window.conn.rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(ServiceMsg::Terminals(list)) if list.iter().any(|t| t.id == id && t.alive) => {
+                Ok(ServiceMsg::Terminals(list)) if needle == "Fake Copilot" && list.iter().any(|t| t.id == id && t.alive) => {
                     window.conn.tx.send(ClientMsg::Subscribe { ids: vec![id.clone()] }).unwrap();
                 }
-                Ok(ServiceMsg::Frame8(f)) if f.id == id && f.changed.iter().any(|(_, runs)| runs.iter().map(|r| r.text.as_str()).collect::<String>().contains(needle)) => return,
+                Ok(ServiceMsg::Frame8(f)) if f.id == id => {
+                    screen.apply8(f);
+                    if screen.lines.iter().flatten().map(|r| r.text.as_str()).collect::<String>().contains(needle) { return; }
+                }
                 Ok(ServiceMsg::Error { message, .. }) => panic!("{message}"),
                 _ => {}
             }
         }
-        panic!("No terminal frame for {needle}");
+        panic!("No terminal frame for {needle}: {:?}\n{}", screen.lines.iter().flatten().map(|r| &r.text).collect::<Vec<_>>(), std::fs::read_to_string(sandbox.instance.log_path()).unwrap_or_default());
     };
     wait("Fake Copilot");
     let cold = start.elapsed();
