@@ -511,6 +511,9 @@ data! {
     }
 
     pub struct HealthView {
+        /// None on older services and factories run by another engine.
+        pub rule_answers: Option<Vec<String>>,
+        pub rights: Vec<String>,
         /// The chain from the system's watch entry to the workers.
         pub links: Vec<LinkView>,
         /// 20.

@@ -426,7 +426,12 @@ fn health(view: &View, engine: Option<&Seen>, watch: &LinkView) -> HealthView {
         }
         None => links.extend([link("planner", LinkState::Unknown, String::new()), link("workers", LinkState::Unknown, String::new())]),
     }
-    HealthView { links, repairs: engine.map(Seen::repairs).unwrap_or_default(), budgets: engine.map(Seen::budgets).unwrap_or_default(), guards: engine.map(Seen::guards).unwrap_or_default(), kept_places: engine.map(Seen::kept).unwrap_or_default(), machine: view.machine.clone() }
+    let rule_answers = engine.map(|seen| {
+        let asks = &seen.facts.asks;
+        if asks.rule_day == canvas_model::works::keeper::when::local_day(&seen.clock) { asks.rule_log.clone() } else { Vec::new() }
+    });
+    let rights = engine.map(|seen| seen.facts.file.more.rights.clone()).unwrap_or_default();
+    HealthView { rule_answers, rights, links, repairs: engine.map(Seen::repairs).unwrap_or_default(), budgets: engine.map(Seen::budgets).unwrap_or_default(), guards: engine.map(Seen::guards).unwrap_or_default(), kept_places: engine.map(Seen::kept).unwrap_or_default(), machine: view.machine.clone() }
 }
 
 /// The factory in one line, as its page says it.
@@ -1104,7 +1109,7 @@ mod tests {
             unseen,
             owner_messages,
         } = input;
-        let HealthView { links, repairs, budgets, guards, kept_places, machine } = health;
+        let HealthView { links, repairs, budgets, guards, kept_places, machine, rule_answers, rights } = health;
         [
             ("key", !key.is_empty()),
             ("group", !group.is_empty()),
@@ -1137,6 +1142,8 @@ mod tests {
             ("guards", !guards.is_empty()),
             ("kept_places", !kept_places.is_empty()),
             ("machine", machine.load_percent.is_some() && machine.disk_free_bytes.is_some() && machine.memory_free_bytes.is_some()),
+            ("rule_answers", rule_answers.is_some()),
+            ("rights", !rights.is_empty()),
             ("findings", !findings.is_empty()),
             ("unconnected", unconnected.is_some()),
             ("live_until_ms", *live_until_ms > 0),
@@ -1179,7 +1186,9 @@ mod tests {
         told.tell("How many brushes?", &Actor::human(), NOW).unwrap();
         let granted = Standing { id: "s1".into(), rev: 1, action: StandingAction::Push { remote: "origin".into(), branch: "main".into() }, granted_ms: Some(NOW - HOUR), until_ms: NOW + HOUR, ..Standing::default() };
         let old = Standing { id: "s0".into(), until_ms: NOW - 1, ..granted.clone() };
-        let facts = Facts { file: spec(), approved: true, items: vec![item("PNT-1"), item("PNT-2"), item("PNT-5")], standing: vec![old, granted], asks: told, ..Facts::default() };
+        let mut file = spec();
+        file.more.rights.push("open-prs".into());
+        let facts = Facts { file, approved: true, items: vec![item("PNT-1"), item("PNT-2"), item("PNT-5")], standing: vec![old, granted], asks: told, ..Facts::default() };
         let finished = |n: usize| Ask { id: format!("q{n}"), by: KEEPER.into(), new: NewAsk { key: format!("ask:finished:T-{n}"), title: "Is this right?".into(), ..NewAsk::default() }, ..Ask::default() };
         let mut asks = vec![Ask { id: "a1".into(), new: NewAsk { title: "Which blue?".into(), ..NewAsk::default() }, ..Ask::default() }];
         asks.extend((0..5).map(finished));
@@ -1228,6 +1237,17 @@ mod tests {
         book.todos[0].requested_by = Some(RequestedBy { source: "chat".into(), account: "42".into(), ..Default::default() });
         let input = page(&view, Some(&book), person, &offer, NOW);
         assert!(input.owner_messages.contains(&book.todos[0].id));
+    }
+
+    #[test]
+    fn health_uses_the_factory_day_not_the_window_clock() {
+        let mut facts = Facts::default();
+        facts.asks.rule_day = canvas_model::works::keeper::when::local_day(&Clock { wall_ms: NOW, ..Default::default() });
+        facts.asks.rule_log.push("A · work branch".into());
+        let mut view = view(KeeperState::default(), facts);
+        assert_eq!(plain(&view).health.rule_answers.unwrap(), ["A · work branch"]);
+        view.clock.wall_ms += DAY;
+        assert!(plain(&view).health.rule_answers.unwrap().is_empty());
     }
 
     #[test]

@@ -678,6 +678,15 @@ mod tests {
     }
 
     #[test]
+    fn no_agent_can_attach_a_factory_rule_to_its_question() {
+        let mut asks = Asks::default();
+        let ask = NewAsk { start_rule: "owner request R".into(), ..new("design", "Decide: Which brush?") };
+        let id = asks.add(ask, &Actor::agent("worker", "Worker"), &at(NOW)).unwrap();
+        assert!(asks.get(&id).unwrap().new.start_rule.is_empty());
+        assert!(asks.rule_log.is_empty() && is_open(asks.get(&id).unwrap()));
+    }
+
+    #[test]
     fn an_asker_adds_a_stake_and_never_takes_one_away() {
         use crate::works::Stake;
         let agent = Actor::agent("s1", "");

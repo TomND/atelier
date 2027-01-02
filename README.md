@@ -1369,8 +1369,8 @@ command says so and nothing is made.
 To accept the messages of an account without a click, choose *accept at once* for it
 in the chat's window, or write
 `owners: { NAME: [{ id: "ID", accept: at-once }] }` and approve the file. Money,
-publishing, deletion, rights, rules and changed decisions still ask you. Large
-work asks too. A finished new feature asks you at its end, or stands in the
+external publishing, deletion, rights and rules still ask you unless covered by
+an explicit grant. A finished new feature asks you at its end, or stands in the
 feedback round if the file says so (`features: round`). The limit: a program on
 this computer with your rights can pretend to be this account.
 
@@ -1511,8 +1511,17 @@ stop` it does not.
   the project, and a shell command still reaches the folder), give a
   factory a folder of its own, and use an account or a computer with fewer rights
   when the work is not harmless.
-- **You are asked first** when a step is about money, publishing, deletion, rights or
-  rules, when it changes an earlier decision, is large, or is a new feature. Atelier
+- **One request covers its work.** An accepted owner request covers its build,
+  playtest preparation, work-branch push and opening a pull request. The planner
+  orders worker findings under the goal instead of asking about every fault.
+  A design decision stays a question. **Health → Answered for you by rules today**
+  lists the steps and reasons. **Edit factory rules** opens `.canvas/factory.yaml`.
+  The top-level `may: [push-branches, open-prs, merge-prs, run-editor, post-devlog]`
+  grants specific actions after file approval. `run-TOOL` names the exact work kind.
+  This is separate from chat account permissions. A checked merge still needs
+  its named check. Omit `merge-prs` to require a decision for a main-branch merge.
+- **You are asked first** about money, external publishing (releases, posts or
+  email), deletion, rights or rules outside the applicable grants. Atelier
   knows this from what the planner and the workers say, and from a look at the files
   after each run (deleted files, changed rules and, with git, more than 600 changed
   lines and files outside the folder). The look comes after the work, and it does not

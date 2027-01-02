@@ -1462,7 +1462,7 @@ impl Hands for World {
 
     fn apply(&self, effect: &Effect) -> Applied {
         let (key, group, now) = (&effect.key, &self.reg.group, super::now_ms());
-        let clock = Clock { wall_ms: now, ..Clock::default() };
+        let clock = Clock { wall_ms: now, offset_min: canvas_sys::host::local_offset_minutes(), ..Clock::default() };
         let me = Actor::bot(KEEPER);
         let once = match Once::of(effect) {
             Ok(once) => once,

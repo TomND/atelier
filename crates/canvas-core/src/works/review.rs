@@ -290,6 +290,18 @@ fn a_person_sees_what_shows_the_result() {
 }
 
 #[test]
+fn health_names_the_rules_and_the_step_each_one_answered() {
+    let mut page = demo::paint_app();
+    page.health.rule_answers = Some(vec!["PA-5 · Prepare a playtest · owner request PA-4".into()]);
+    page.health.rights = vec!["open-prs".into()];
+    let (mut app, sent) = shown(vec![page]);
+    go(&mut app, Screen::Health, "");
+    let body = text(&app, 160).join("\n");
+    for s in ["Answered for you by rules today: 1", "Prepare a playtest", "open-prs", "Edit factory rules"] { assert!(body.contains(s), "{body}"); }
+    assert!(ops(&sent).is_empty());
+}
+
+#[test]
 fn a_busy_page_groups_questions_and_keeps_the_full_context_one_press_away() {
     let mut p = with_needs((0..6).map(|i| need(&format!("q{i}"), NeedKind::Decide)).collect());
     p.work_sources = p.needs.iter().map(|n| (n.id.clone(), "factory".into())).collect();

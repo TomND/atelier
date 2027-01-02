@@ -955,6 +955,13 @@ and `diagnosis` default to empty on old stores. `factory needs` uses the page
 projection before grouping or trimming; `factory answer` checks the revision
 again at the owning store. A revision mismatch is never retried automatically.
 
+`EngineSpec.rights` is the top-level `may` list; it is fingerprinted separately
+from account permissions. `WorkItem.owner_request` and `discovery` come from the
+book. Only the Keeper may set `NewAsk.start_rule`. It writes the answer and the
+local day's `Asks.rule_log` atomically. A rule answer uses the same revision and
+single-use start record as a button. `HealthView.rule_answers` and `rights` are
+optional for older peers. An absent day log never carries over to the next day.
+
 Factory rights are checked before looking up a saved reply. A refusal at that
 gate cannot consume the person's id. The operation log omits free-form arguments.
 Factory briefs and answer reports clean titles and bodies before publication.

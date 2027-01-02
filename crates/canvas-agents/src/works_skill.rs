@@ -138,9 +138,16 @@ Which lane your work is in:
 |---|---|---|
 | do | It restores what was decided, has a proof, is small and easy to undo | Do it, with the proof |
 | show | The owner must see the result, inside a goal they accepted, easy to undo | Do it; it stands under "Ready for you" |
-| ask | A new feature, a change of an earlier decision, money, a deletion, publishing outside, rules or rights, large work | Ask first |
+| ask | A design choice only the owner can make, money, deletion, publishing outside, rules or rights beyond the grant | Ask once, with context and choices |
 
-Not sure, and easy to undo: show. Not sure, and not easy to undo: ask.
+An accepted owner request is permission for its ordinary steps. Do not ask again
+to build or prepare a playtest. Name a work-branch push with `action: {kind: push,
+remote: origin, branch: playtest}`. Opening a PR is `kind: open-prs`. Reserve
+`publishes` for external releases, posts, email or protected merges. Top-level
+`may: [push-branches, open-prs, merge-prs, run-editor, post-devlog]` in the approved
+file grants specific rights. Use the exact `run-TOOL` kind. Never add rights yourself.
+File discoveries as steps under the goal; the planner orders them. Use `Decide:`
+for an actual design question. Health lists today's rule decisions.
 
 ## Reports
 

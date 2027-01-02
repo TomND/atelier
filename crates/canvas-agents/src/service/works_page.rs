@@ -750,6 +750,7 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize) -> FactoryPage {
         .asks
         .iter()
         .filter_map(|a| {
+            if !a.new.start_rule.is_empty() { return None; }
             let answer = recent(a).filter(|answer| !answer.taken)?;
             Some(AnsweredView { id: a.id.clone(), title: a.new.title.clone(), answer: words(a, &answer), at_ms: answer.at_ms, undo: a.new.undo })
         })

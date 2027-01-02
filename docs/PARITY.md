@@ -247,6 +247,7 @@ fixed-size chips) have these checks, on a separate canvas of the sandbox
 | V7 | **Levels of the canvas** (near, middle, far; design §11) | `canvas_levels`: with an invented factory the group is a frame from the middle (click a live worker to open its read-only transcript viewer) and a tile from far; near keeps its boxes. Both clients draw live rows at each level. `L` locks the level; a double-click on the tile goes in and starts nothing | ✓ |
 
 Factory Queue, Needs you and Goals use the same source buttons and counts in the dashboard and text view. Filtering is local and changes no work. Bulk actions use only matching items.
+Health shows today's rule decisions and opens the factory file in the Notebook in both views. The controls self-test reorders five visible steps of an accepted goal during a manual pause.
 
 ## Last run
 
