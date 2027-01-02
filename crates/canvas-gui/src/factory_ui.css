@@ -57,6 +57,17 @@ html:has(.factory-ui) {scroll-padding-top:84px}
 .factory-ui .viewport > a[href]:is(:hover,:focus-visible) {background:var(--selected);outline-offset:-3px}
 @media(max-width:740px) {.factory-ui .part .queue-order {grid-template-columns:1fr}}
 
+.factory-ui[data-screen=goals] .part .grid {grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
+.factory-ui[data-screen=goals] .grid > section:first-child .item {padding-bottom:2px}
+.factory-ui[data-screen=goals] .grid > section:first-child .item + .row {padding:0 0 12px 34px}
+.factory-ui[data-screen=goals] .grid > section:first-child .chosen + .row {background:var(--selected);border-left:3px solid var(--blue)}
+.factory-ui[data-screen=goals] .grid > section:last-child > .row:first-child {font-size:22px;line-height:1.3;margin-bottom:8px}
+.factory-ui[data-screen=goals] progress {height:6px;accent-color:var(--positive)}
+@media(min-width:741px) {
+    .factory-ui[data-screen=goals] .grid > section:first-child {position:sticky;top:68px;max-height:calc(100dvh - 90px);overflow:auto}
+}
+@media(max-width:740px) {.factory-ui[data-screen=goals] .part .grid {grid-template-columns:1fr}}
+
 /* Keep the decision and its evidence beside the list, even after a refresh. */
 .factory-ui[data-screen=needs] .part .grid {grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
 .factory-ui[data-screen=needs] .grid > section:first-child {max-height:calc(100dvh - 200px);min-height:180px;overflow:auto;scrollbar-gutter:stable}

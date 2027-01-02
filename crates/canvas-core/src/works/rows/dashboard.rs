@@ -294,8 +294,12 @@ impl Writer<'_> {
         let heading = line.labels.iter().any(|x| range.contains(x));
         let place = rows.places.iter().find(|p| p.top == y && range.contains(&p.x));
         let selected = self.app.works.selected.get(&self.frame.screen);
-        let current = place.is_some_and(|p| Some(&p.id) == selected || (selected.is_none() && self.frame.screen == Screen::Needs
-            && self.page.is_some_and(|page| crate::works::needs::selected(self.app, page) == p.id)));
+        let current = place.is_some_and(|p| Some(&p.id) == selected || (selected.is_none() && self.page.is_some_and(|page| match self.frame.screen {
+            Screen::Needs => crate::works::needs::selected(self.app, page) == p.id,
+            Screen::Goals => crate::works::goals::selected(self.app, page).is_some_and(|goal| goal.id == p.id),
+            Screen::Loops => loops::selected(self.app, page).is_some_and(|one| one.id == p.id),
+            _ => false,
+        })));
         let class = if y == 0 { "top" } else if heading { "label" }
             else if current { "item chosen" }
             else if place.is_some() { "item" }
