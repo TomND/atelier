@@ -7,7 +7,7 @@ function factoryUI(root, css) {
     document.head.append(sheet);
 
     function decorate(part) {
-        if (!part.matches('.part')) return;
+        if (!part.matches('.part') || part.querySelector('.factory-overview, #reading-data')) return;
         const current = part.querySelector('.grid > section:first-child .item.chosen');
         if (current) {
             current.setAttribute('aria-current','true');

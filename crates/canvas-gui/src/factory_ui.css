@@ -22,13 +22,13 @@ html:has(.factory-ui) {scroll-padding-top:84px}
 .factory-ui .lead-entry .btn, .factory-ui .part .btn {font:600 14px/1.4 'Segoe UI',system-ui,sans-serif;padding:6px 12px;border-radius:6px}
 .factory-ui .part .ask-lead::before {content:'>_';margin-right:8px;font:14px var(--mono)}
 .factory-ui .part .row:empty,.factory-ui .part .actions:empty {display:none}
-.factory-ui .part .grid {align-items:start;gap:18px}
-.factory-ui .part .grid > section,.factory-ui .part article {
+.factory-ui .part > .grid {align-items:start;gap:18px}
+.factory-ui .part > .grid > section,.factory-ui .part > article {
     background:var(--surface);border:1px solid var(--edge);border-radius:var(--radius);padding:var(--pad);min-width:0;
 }
 .factory-ui .part h2.label {gap:8px;color:var(--subtle);font:600 13px/1.5 var(--mono);letter-spacing:.045em;margin:22px 0 6px}
 .factory-ui .part section h2.label:first-child {margin-top:0}
-.factory-ui .count {display:inline-block;background:var(--hover);border:1px solid var(--edge);font:600 13px/1.45 var(--mono);padding:0 7px;border-radius:12px;letter-spacing:0}
+.factory-ui h2.label .count {display:inline-block;background:var(--hover);border:1px solid var(--edge);font:600 13px/1.45 var(--mono);padding:0 7px;border-radius:12px;letter-spacing:0}
 .factory-ui .part .item {gap:4px 10px;padding:10px 6px;align-items:baseline;scroll-margin-top:8px}
 .factory-ui .part .item > :first-child {font-weight:600}
 .factory-ui .part .item.chosen {background:var(--selected);border-left:3px solid var(--blue);padding-left:10px}
@@ -42,7 +42,7 @@ html:has(.factory-ui) {scroll-padding-top:84px}
 .factory-ui[data-screen=health] .top .btn:last-child {color:var(--attention);border-color:currentColor}
 @media(max-width:740px) {
     .factory-ui .part .top h1 {font-size:22px}
-    .factory-ui .part .grid > section {padding:12px}
+    .factory-ui .part > .grid > section {padding:12px}
     .factory-ui .lead-entry .actions {gap:4px}
     .factory-ui .lead-entry .btn {padding:6px;font-size:13px}
     .factory-ui .part .ask-lead::before {display:none}
@@ -82,6 +82,20 @@ html:has(.factory-ui) {scroll-padding-top:84px}
 .factory-ui[data-screen=loops] .grid > section:last-child svg {background:var(--paper);border-radius:6px;padding:8px}
 .factory-ui[data-screen=loops] .grid > section:first-child h2 {position:sticky;top:-16px;background:var(--surface);padding-block:8px}
 @media(max-width:740px) {.factory-ui[data-screen=loops] .grid > section:first-child {max-height:32dvh;min-height:140px}}
+
+/* The overview renderer owns the three-column layout and source filters. */
+.factory-ui .factory-overview {
+    --p:var(--surface);--hi:var(--hover);--mut:var(--subtle);--tx:var(--ink);
+    --acc:var(--link);--att:var(--attention);--w:var(--bright);
+}
+.factory-ui .factory-overview header {position:sticky;top:0;z-index:5}
+.factory-ui .factory-overview header .ask-lead {white-space:nowrap}
+.factory-ui.working .part > .grid .choice,.factory-ui.brief .part > .item .choice {width:auto;font-size:14px;padding:2px 8px}
+.factory-ui.working .part > .grid .item {padding:8px 2px}
+.factory-ui.working .part > .grid progress {height:5px;margin:0 0 8px}
+.factory-ui.working .part > .strip details[open] {flex-basis:100%}
+.factory-ui.brief:not(:has(.factory-overview)) .part .headline {font-size:clamp(22px,3vw,30px)}
+@media(max-height:460px) {.factory-ui .factory-overview header {position:static}}
 
 /* Keep the decision and its evidence beside the list, even after a refresh. */
 .factory-ui[data-screen=needs] .part .grid {grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
