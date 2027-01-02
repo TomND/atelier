@@ -38,6 +38,7 @@ pub fn render(app: &mut App, buf: &mut Buffer, screen: Rect, overlay: Option<&mu
     app.layout.modal_rect = None;
     app.layout.html_pane = None;
     app.layout.space_areas.clear();
+    app.layout.factory_page = None;
     app.layout.screen = screen;
     if screen.width < 60 || screen.height < 16 {
         put(buf, 1, 1, "Atelier needs at least 60×16 cells. Ctrl+Q quits.", fg(ATTENTION), screen);
@@ -71,17 +72,20 @@ pub fn render(app: &mut App, buf: &mut Buffer, screen: Rect, overlay: Option<&mu
     let canvas_w = rest_w - term_w - if term_w > 0 { 1 } else { 0 };
     let canvas = Rect::new(rest_x, body.y, canvas_w, body.height);
     let pane = if lead_full { canvas } else { Rect::new(rest_x + canvas_w + if term_w > 0 { 1 } else { 0 }, body.y, term_w, body.height) };
+    let split = crate::works::split::arrange(app, Rect::new(rest_x, body.y, rest_w, body.height), want_terms);
+    let (canvas, pane) = split.map_or((canvas, pane), |(page, _, pane)| (page, pane));
     let terms = if lead_full || lead_side { crate::works::lead::terminal_area(app, pane) } else { pane };
     app.layout.toolbar = toolbar;
     app.layout.status = status;
     app.layout.sidebar = sidebar;
-    app.layout.canvas = canvas;
+    app.layout.canvas = split.map_or(canvas, |(_, scene, _)| scene);
+    app.layout.factory_page = split.map(|(page, _, _)| page);
     app.layout.terms = terms;
     // Where the panel would be when it shows (the size of a launch from here).
     let shown_w = ((rest_w as u32 * app.doc.ui.terminal_percent as u32 / 100) as u16).min(rest_w.saturating_sub(20));
     app.layout.terms_shown = Rect::new(rest_x + rest_w - shown_w, body.y, shown_w, body.height);
     app.layout.sidebar_divider = (sidebar_w > 0).then_some(sidebar.right());
-    app.layout.term_divider = (term_w > 0).then_some(canvas.right());
+    app.layout.term_divider = (term_w > 0 && split.is_none()).then_some(canvas.right());
 
     let mut mark = std::time::Instant::now();
     let mut phase = |app: &mut App, name: &'static str| {
@@ -125,6 +129,10 @@ pub fn render(app: &mut App, buf: &mut Buffer, screen: Rect, overlay: Option<&mu
         app.layout.sidebar_rows.clear();
     }
     phase(app, "sidebar");
+    if let Some((_, scene, _)) = split {
+        if gpu { view.canvas = Some(crate::ui_canvas::canvas_model(app, scene)); }
+        else { crate::ui_canvas::draw_canvas(app, buf, scene); }
+    }
     match space {
         Space::Canvas if gpu => view.canvas = Some(crate::ui_canvas::canvas_model(app, canvas)),
         Space::Canvas => crate::ui_canvas::draw_canvas(app, buf, canvas),
@@ -154,7 +162,7 @@ pub fn render(app: &mut App, buf: &mut Buffer, screen: Rect, overlay: Option<&mu
     if app.focus == Focus::Canvas {
         put(buf, canvas.x as i32, canvas.y as i32, "▌", fg(ACCENT), canvas);
     }
-    if term_w > 0 {
+    if term_w > 0 || split.is_some() {
         for y in body.y..body.bottom() {
             put_sym(buf, canvas.right() as i32, y as i32, "│", fg(FAINT), screen);
         }
@@ -315,7 +323,11 @@ fn draw_toolbar(app: &mut App, buf: &mut Buffer, area: Rect) {
     }
     x = toolbar_button(app, buf, x, if app.doc.ui.tiled { " ▦ Tiled " } else { " ▢ Single " }, Action::ToggleTiled, area);
     // Fitting and zooming are the session canvas's.
-    if app.space == Space::Canvas {
+    if app.space == Space::Works && let Some(page) = crate::works::data::current(app).filter(|p| p.chat.terminal || app.works.split) {
+        let action = Action::Works(crate::works::Action::Split(page.id.clone()));
+        x = toolbar_button(app, buf, x, if app.works.split { " Hide canvas " } else { " Show canvas " }, action, area);
+    }
+    if app.space == Space::Canvas || app.layout.factory_page.is_some() {
         x = toolbar_button(app, buf, x, " Show all nodes ", Action::FitAll, area);
         x = toolbar_button(app, buf, x, " − ", Action::Zoom(1), area);
         x = toolbar_button(app, buf, x, " + ", Action::Zoom(-1), area);

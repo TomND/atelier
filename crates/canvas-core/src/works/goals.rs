@@ -21,7 +21,7 @@ pub(crate) fn proven(goal: &GoalView) -> String {
     format!("{} of {} proven", goal.done_when.iter().filter(|l| l.state == DoneState::Proven).count(), goal.done_when.len())
 }
 
-pub(super) fn state(goal: &GoalView) -> String {
+pub(crate) fn state(goal: &GoalView) -> String {
     if goal.rests {
         return "rests".into();
     }

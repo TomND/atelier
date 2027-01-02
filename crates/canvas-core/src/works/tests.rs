@@ -1020,6 +1020,53 @@ fn asks_show_once_in_the_inbox() {
 // ---------- the working view and tiles ----------
 
 #[test]
+fn factory_split_shares_selection_live_runs_and_one_terminal() {
+    for gpu in [false, true] {
+        let (mut app, sent, id) = lead_window();
+        if gpu { app.render_mode = crate::view::RenderMode::Gpu; }
+        app.visual.motion = Some(crate::view::Motion::Reduced);
+        let group = &mut app.doc.groups[0];
+        (group.w, group.h) = (178, 80);
+        app.doc.groups.truncate(1);
+        let factory = app.works.factory.clone();
+        run(&mut app, Action::Split(factory.clone()));
+        let draw = |app: &mut App| {
+            let area = Rect::new(0, 0, 218, 64);
+            let mut buf = Buffer::empty(area);
+            let view = crate::ui::render(app, &mut buf, area, None);
+            assert_eq!(view.canvas.is_some(), gpu);
+            let page = app.layout.factory_page.unwrap();
+            assert!(page.right() < app.layout.canvas.x && app.in_space_area(page.x, page.y));
+            assert!(!app.in_space_area(app.layout.canvas.x, app.layout.canvas.y));
+            if gpu { assert_eq!(dashboard_pane(app).unwrap().rect.width, page.width); }
+            app.live_rows(&app.cards(app.visual_now()), app.layout.canvas)
+        };
+        let rows = draw(&mut app);
+        assert!(rows.iter().any(|r| r.text.contains("dark theme")), "{rows:?}");
+        let goal = rows.iter().find(|r| r.text.contains("dark theme")).unwrap().goal.clone().unwrap();
+        app.run(goal);
+        assert_eq!(app.works.selected[&Screen::Goals], "PA-001");
+        assert!(draw(&mut app).iter().any(|r| r.text.contains("▸") && r.text.contains("dark theme")));
+        let row = rows.iter().find(|r| r.text.contains("dark theme")).unwrap();
+        app.run(row.action.clone());
+        assert_eq!(app.works.screen, Screen::Health);
+        assert_eq!(app.works.selected[&Screen::Health], "run:run-1");
+        app.works.page.as_mut().unwrap().factories[0].runs[0].title = "Updated title".into();
+        assert!(draw(&mut app).iter().any(|r| r.text.contains("Updated title")));
+        assert!(preview_html(&app).contains("Step PA-035"));
+        run(&mut app, Action::Thread(id.clone()));
+        draw(&mut app);
+        assert_eq!(app.layout.tiles[0].0, id);
+        assert!(app.layout.canvas.bottom() <= app.layout.terms.y);
+        assert_eq!(app.selection, [id]);
+        assert!(!sent.try_iter().any(|m| matches!(m, ClientMsg::Launch { .. })));
+        run(&mut app, Action::Split(factory));
+        screen(&mut app, 218, 64);
+        assert!(app.layout.factory_page.is_none());
+    }
+}
+
+#[test]
 fn lead_terminal_context_stays_with_a_draft_when_the_page_changes() {
     let (mut app, _sent, _) = lead_window();
     app.works.screen = Screen::Queue;

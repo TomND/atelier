@@ -1471,6 +1471,14 @@ In the GUI, expand a stage to inspect its runs and requests. Large Queue lists
 have a scrollable browser below the summary; select an entry to reach its
 controls. Open a thread in Outbox to read the report in the offline HTML pane.
 
+**Factory beside canvas.** Press `S` on a Factory page, choose **Show canvas**,
+or choose **Factory beside canvas** from a group's canvas menu. Select a goal
+heading to read its criteria, or a worker to follow its run in Health. The
+matching workers have a `▸` on the canvas. Select a factory thread to open the
+same terminal below the canvas. Both panes follow the service's live page.
+Press `S` again outside input to return to the page. Small windows show one
+view until there is room for both.
+
 **Live runs on the canvas.** Far shows a count, roles and a wait. Middle
 groups live agents by goal beside a private lead link and lists loops separately.
 Near keeps saved thread boxes in place and fits worker cards in open space.

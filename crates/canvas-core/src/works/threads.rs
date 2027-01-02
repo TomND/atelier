@@ -20,6 +20,10 @@ pub(super) fn select(app: &mut App, id: String) {
     if !page.chat.terminal || !app.doc.node(&id).is_some_and(|n| belongs(n, page)) { return app.notify("Thread unavailable. Refresh Factory.", true); }
     let key = page.id.clone();
     tell::park(app);
+    if app.works.split {
+        app.select_node(&id, false);
+        if app.canvas_level() == crate::levels::Level::Near { app.reveal_node(&id); }
+    }
     app.works.thread.insert(key, id);
     app.works.tell.kind = TellKind::Chat;
     tell::restore(app);
