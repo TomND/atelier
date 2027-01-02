@@ -950,6 +950,12 @@ times, and many first connections on Linux. By hand, with `gh workflow run long.
 release), `upgrade` (a window replaces an older service many times), `speed` (the GUI
 bench against main) and `pictures`. GitHub starts it only when the file is on `main`.
 
+Once on `main`, `retry-macos.yml` watches completed `ci` and `long` runs.
+It asks GitHub to rerun a cancelled macOS job once if it never started and
+GitHub reported “The job was not acquired by Runner”. It checks for a newer
+run on the branch first. Only the selected job and its dependents restart;
+test failures and ordinary cancellations do not trigger a retry.
+
 | Job | Runner | Steps |
 |---|---|---|
 | `ghostty` | `windows-latest` | restores `target/ghostty` from the cache keyed by `crates/ghostty-vt-sys/vendor/CHECKSUMS.sha256`; on a miss installs Zig 0.17.0 (checksum checked) and runs `cargo xtask build-ghostty`; uploads the library |
