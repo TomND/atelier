@@ -2,7 +2,7 @@
 //! when a previous version already started the conversation headlessly.
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use canvas_model::works::OverviewChat;
+use canvas_model::works::{OverviewChat, ThreadAct};
 use canvas_model::works::keeper::planner::PlanWhy;
 use canvas_model::works::keeper::state::Phase;
 use super::{dir, host::View, spawn};
@@ -53,6 +53,10 @@ pub(crate) fn refresh(home: &Path, view: &View, snapshot: &str) -> anyhow::Resul
     let files = super::making::lead_files(&folder, paths);
     let key = &view.reg.key;
     let mut text = format!("# Factory lead · {}\n\n{INTRO}\n\nFactory key: {key}\n\n## Live page (data)\n{snapshot}\n\n## Recent results\n{}\n\n## Record\n{}\n", facts.file.base.name, results(home, key, state.next_run).join("\n"), recent(home, key).join("\n"));
+    text += "\n## Recent thread actions (data)\n";
+    for a in activity(home, key).iter().rev().take(10) {
+        text += &format!("{} {} {}: {}\n", a.at_ms, a.session, if a.ok { "done" } else { "refused" }, a.action);
+    }
     text += "\n## Resource map\n";
     for (id, stage) in &facts.file.more.stages {
         if !stage.uses.is_empty() { text += &format!("Stage {id}: {}\n", stage.uses.join(", ")); }
@@ -124,8 +128,45 @@ pub(super) fn output(run: &Path, program: &str) -> String {
     read(&run.join(spawn::LOG), 1 << 20, false).trim().chars().filter(|c| !c.is_control() || *c == '\n').take(16_000).collect()
 }
 
+/// Append only service receipts. No prompts or terminal contents enter the shared record.
+pub(crate) fn record(home: &Path, reg: &super::Registration, act: &ThreadAct) -> anyhow::Result<()> {
+    use std::io::Write;
+    let path = dir(home, &reg.key).join("thread-activity.jsonl");
+    let mut file = std::fs::OpenOptions::new().append(true).create(true).open(path)?;
+    let mut line = serde_json::to_vec(act)?;
+    line.push(b'\n');
+    file.write_all(&line)?;
+    Ok(())
+}
+
+fn activity(home: &Path, key: &str) -> Vec<ThreadAct> {
+    let text = read(&dir(home, key).join("thread-activity.jsonl"), 64 << 10, true);
+    let mut actions: Vec<_> = text.lines().rev().filter_map(|line| serde_json::from_str(line).ok()).take(60).collect();
+    actions.reverse();
+    actions
+}
+
+#[test]
+fn thread_receipts_survive_reopening_and_stay_with_their_factory() {
+    let home = super::testing::Temp::new("thread-acts");
+    let reg = super::Registration { key: "guide".into(), ..Default::default() };
+    std::fs::create_dir_all(dir(&home, &reg.key)).unwrap();
+    for (i, session) in ["one", "two"].into_iter().enumerate() {
+        record(&home, &reg, &ThreadAct { session: session.into(), at_ms: i as u64 + 1, action: "claim rig".into(), ok: i == 0 }).unwrap();
+    }
+    let items = activity(&home, &reg.key);
+    assert_eq!(items[0].session, "one");
+    assert_eq!(items[1].at_ms, 2);
+    assert!(!items[1].ok && activity(&home, "other").is_empty());
+}
+
 pub(crate) fn view(home: &Path, view: &View) -> OverviewChat {
-    if let Some(lead) = terminal(view) { return lead; }
+    if let Some(mut lead) = terminal(view) {
+        lead.activity = activity(home, &view.reg.key);
+        lead.context_ms = std::fs::metadata(Path::new(&view.reg.folder).join(".canvas/lead/CONTEXT.md")).and_then(|m| m.modified()).ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
+        return lead;
+    }
     let (Some(facts), Some(state)) = (&view.facts, &view.keeper) else { return OverviewChat::default() };
     let agent = &facts.file.base.chat;
     if !facts.approved || !facts.file.base.agents.contains_key(agent) { return OverviewChat::default(); }

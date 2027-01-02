@@ -63,6 +63,7 @@ pub(super) struct Works {
     version: AtomicU64,
     /// The book of each canvas as it was read last, one for all its factories.
     books: Mutex<HashMap<String, ReadBook>>,
+    threads: Mutex<HashMap<String, String>>,
     /// Wakes the thread of the watch entry.
     watch: (Sender<()>, Receiver<()>),
 }
@@ -70,7 +71,7 @@ pub(super) struct Works {
 impl Default for Works {
     fn default() -> Works {
         let (jobs, waiting) = unbounded();
-        Works { jobs, waiting: Mutex::new(Some(waiting)), busy: OnceLock::new(), now: Mutex::new(Arc::new(Factories { unread: "the factories are not read yet".into(), ..Factories::default() })), version: AtomicU64::new(0), books: Mutex::default(), watch: bounded(1) }
+        Works { jobs, waiting: Mutex::new(Some(waiting)), busy: OnceLock::new(), now: Mutex::new(Arc::new(Factories { unread: "the factories are not read yet".into(), ..Factories::default() })), version: AtomicU64::new(0), books: Mutex::default(), threads: Mutex::default(), watch: bounded(1) }
     }
 }
 
@@ -187,6 +188,11 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
             }
             if by.is_agent() && !matches!(verb, "list" | "show" | "metrics" | "status") {
                 let action = if verb == "answer" { format!("Answer {}", data["id"].as_str().unwrap_or_default()) }
+                    else if verb == "decide" {
+                        let mut op = data["decision"].clone();
+                        if op.is_object() { op["factory"] = "".into(); }
+                        serde_json::from_value::<Op>(op).map(|op| word_of(&op)).unwrap_or_else(|_| "Factory decision".into())
+                    }
                     else if verb == "request" && reply.ok { reply.message.clone() }
                     else { format!("Factory {verb}") };
                 chat_receipt(shared, &canvas, &event.source, &action, reply.ok);
@@ -211,7 +217,12 @@ pub(super) fn chat_receipt(shared: &Shared, canvas: &str, source: &str, action: 
         let result = if ok { "done by the factory lead for the owner" } else { "refused for the factory lead" };
         let text = format!("{}: {result}", canvas_model::reports::clean_line(action, 120));
         log_action(shared, &format!("{source}: {text}"));
-        if turn.is_empty() { return; }
+        if turn.is_empty() {
+            let act = canvas_model::works::ThreadAct { session: source.into(), at_ms: now_ms(), action: canvas_model::reports::clean_line(action, 160), ok };
+            if let Err(e) = crate::works::chat::record(&shared.instance.home, reg, &act) { log(&shared.instance, &format!("Factory activity: {e}")); }
+            works_page::wake(shared);
+            return;
+        }
         let _ = shared.works.jobs.send(Job::Receipt { factory: reg.key.clone(), turn: turn.to_owned(), text });
     }
 }
@@ -256,7 +267,8 @@ fn word_of(op: &Op) -> String {
     let value = serde_json::to_value(op).unwrap_or_default();
     let text = |field: &str| value[field].as_str().unwrap_or_default().to_owned();
     let act = value["act"].as_str().or_else(|| value["act"]["do"].as_str()).unwrap_or_default().to_owned();
-    [text("op"), text("factory"), text("need"), text("id"), text("todo"), act].into_iter().filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
+    let resources = value["act"]["resources"].as_array().map(|ids| ids.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    [text("op"), text("factory"), text("need"), text("id"), text("todo"), act, resources, value["act"]["resource"].as_str().unwrap_or_default().into()].into_iter().filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 fn answer(client: &Client, request: String, reply: Reply) {
@@ -292,13 +304,16 @@ pub(super) fn watch_entry(shared: Arc<Shared>) {
 
 /// All factories as they were after the last tick or operation. It never waits
 /// for a factory.
+pub(super) fn version(shared: &Shared) -> u64 { shared.works.version.load(Ordering::Relaxed) }
+
 pub(super) fn factories(shared: &Shared) -> Arc<Factories> {
     lock(&shared.works.now).clone()
 }
 
 pub(super) fn terminal_owner<'a>(shared: &Shared, views: &'a Factories, canvas: &str, id: &str) -> Option<&'a Registration> {
     if id.is_empty() || !super::prs::running(shared, id) { return None; }
-    views.list.iter().find(|v| v.reg.canvas == canvas && crate::works::chat::terminal(v).is_some_and(|lead| lead.session == id)).map(|v| &v.reg)
+    let key = lock(&shared.works.threads).get(id).cloned();
+    views.list.iter().find(|v| v.reg.canvas == canvas && crate::works::chat::terminal(v).is_some_and(|lead| lead.session == id || key.as_ref() == Some(&v.reg.key))).map(|v| &v.reg)
 }
 
 fn refresh_lead(shared: &Shared, view: &crate::works::host::View) -> anyhow::Result<()> {
@@ -310,8 +325,10 @@ fn refresh_lead(shared: &Shared, view: &crate::works::host::View) -> anyhow::Res
 }
 
 pub(super) fn prepare_lead(shared: &Shared, id: &str, cwd: &str, launch: &mut crate::protocol::AgentLaunch) -> anyhow::Result<()> {
+    let key = launch.env.iter().find(|(k, _)| k == "ATELIER_FACTORY_THREAD").map(|(_, v)| v.clone());
+    lock(&shared.works.threads).remove(id);
     for view in &factories(shared).list {
-        let Some(lead) = crate::works::chat::terminal(view).filter(|l| l.session == id) else { continue };
+        let Some(lead) = crate::works::chat::terminal(view).filter(|l| l.session == id || key.as_ref() == Some(&view.reg.key)) else { continue };
         anyhow::ensure!(lead.program == launch.agent && canvas_model::doc::same_dir(cwd, &view.reg.folder), "Lead agent or folder changed. Refresh Factory and retry.");
         anyhow::ensure!(!view.keeper.as_ref().is_some_and(|s| s.emergency), "Emergency stop is active.");
         refresh_lead(shared, view)?;
@@ -320,14 +337,17 @@ pub(super) fn prepare_lead(shared: &Shared, id: &str, cwd: &str, launch: &mut cr
         if let Some(words) = launch.prompt.take() {
             launch.prompt = Some(format!("{intro}\n\nOwner message: {words}"));
         } else if !launch.resume { launch.prompt = Some(intro.into()); }
-        break;
+        lock(&shared.works.threads).insert(id.into(), view.reg.key.clone());
+        return Ok(());
     }
+    anyhow::ensure!(key.is_none(), "Factory agent unavailable. Refresh Factory and retry.");
     Ok(())
 }
 
 pub(super) fn refresh_terminals(shared: &Shared) {
+    let threads = lock(&shared.works.threads).clone();
     for view in &factories(shared).list {
-        if let Some(lead) = crate::works::chat::terminal(view) && super::prs::running(shared, &lead.session)
+        if let Some(lead) = crate::works::chat::terminal(view) && (super::prs::running(shared, &lead.session) || threads.iter().any(|(id, key)| key == &view.reg.key && super::prs::running(shared, id)))
             && let Err(e) = refresh_lead(shared, view) {
             log(&shared.instance, &format!("Factory lead {} context refresh: {e:#}", view.reg.key));
         }

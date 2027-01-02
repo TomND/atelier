@@ -314,6 +314,8 @@ data! {
     }
 
     pub struct OverviewChat {
+        pub activity: Vec<ThreadAct>,
+        pub context_ms: u64,
         pub terminal: bool,
         pub model: String,
         pub agent: String,
@@ -322,6 +324,13 @@ data! {
         pub turns: Vec<ChatTurn>,
         pub state: String,
         pub partial: String,
+    }
+
+    pub struct ThreadAct {
+        pub session: String,
+        pub at_ms: u64,
+        pub action: String,
+        pub ok: bool,
     }
 
     pub struct ChatTurn {

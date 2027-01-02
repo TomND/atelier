@@ -1416,15 +1416,20 @@ stops their users in this factory. Check status for exit before reporting succes
 `hold ID WHY`, `unhold ID`, `aside ID WHY` and `loop pause|resume|run ID`
 use the same named-session decisions as `atelier factory decide`.
 `atelier factory transcript RUN` reads the latest 128 KiB of a worker log.
-Use `/request Check the draft`
-to queue work directly. On every screen, Ctrl+L focuses the lead. Shift+Enter
+Choose **Threads** to see saved and live sessions, times and recent actions.
+**+ New thread** starts a separate agent in the group folder; **Fork thread**
+uses the provider's fork or a copy of its history. When a native ID is not yet
+available the new thread gets a handover. Selecting a thread only views it.
+**Thread activity** shows the latest service receipts across threads.
+On every Factory screen, Ctrl+L focuses the composer. Shift+Enter
 adds a line, Enter sends, Up recalls messages and Down restores your draft.
 The input grows to eight rows. Click the state to expand the
 side panel. Type `@` and part of a title or ID, then Tab to insert the match.
 Use `@todo:`, `@need:`, `@run:` or `@report:` to narrow it. The lead gets
 the screen, selected item and referenced summaries separately from your words.
-Tab on an empty input switches destinations. Drafts stay with their factory
-and destination. While **Attaching** is shown, Send waits for another press
+**Preview text** shows the message and **You look at** removes the context.
+**Stop turn** sends Esc only to this terminal. Drafts stay with their thread
+in this window. While **Attaching** is shown, Send waits for another press
 after the upload finishes. Esc leaves input, then
 chat. Drop files or paste a screenshot or copied Windows files with Ctrl+V.
 The composer sends a first prompt or pastes into the running session and presses

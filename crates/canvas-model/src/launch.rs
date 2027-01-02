@@ -156,6 +156,9 @@ pub fn agent_launch(
         env: Vec::new(),
     };
     if !node.is_canvas_agent() {
+        if let Some(key) = node.source.as_deref().and_then(|s| s.strip_prefix("factory-thread:")) {
+            launch.env.push(("ATELIER_FACTORY_THREAD".into(), key.into()));
+        }
         attach_group_skills(&mut launch, &group_id, &defaults.skill_dirs);
         attach_placement(&mut launch, &crate::vm::Placement::of(node.placement.as_ref()));
     }
