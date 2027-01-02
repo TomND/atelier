@@ -100,6 +100,25 @@ html:has(.factory-ui) {scroll-padding-top:84px}
 .factory-ui.brief:not(:has(.factory-overview)) .part .headline {font-size:clamp(22px,3vw,30px)}
 @media(max-height:460px) {.factory-ui .factory-overview header {position:static}}
 
+.factory-ui[data-screen=outbox]:not(:has(#reading)) {max-width:1100px}
+.factory-ui[data-screen=outbox] .part > .item {background:var(--surface);padding:12px 16px}
+.factory-ui[data-screen=outbox] .part > .item .right {font-variant-numeric:tabular-nums}
+.factory-ui[data-screen=outbox] .part > .item a:first-child {color:var(--link)}
+.factory-ui[data-screen=outbox] .part > .item a:nth-child(2) {flex:1;min-width:min(260px,100%);font-weight:600}
+.factory-ui[data-screen=outbox] .part:has(> .item) + .part > .row:not(:empty) {background:var(--surface);padding:0 16px 10px 50px}
+
+/* The reader has its own structure. Keep exact passage offsets and the lead bar. */
+.factory-ui #reading {--mut:var(--subtle);--text:var(--ink);--blue:var(--link);--mint:var(--positive);--gold:var(--attention);--sel:var(--selected)}
+.factory-ui #reading .bar {position:sticky;top:0;z-index:5;gap:8px 16px;padding:10px clamp(12px,2vw,24px)}
+.factory-ui #reading .paper {max-width:80ch;margin-inline:auto;line-height:1.6}
+.factory-ui #reading .thread.open {box-shadow:inset 3px 0 var(--link);background:var(--selected)}
+.factory-ui #reading .thread blockquote {border-color:var(--link)}
+.factory-ui #reading .stack {align-content:start}
+@media(min-width:951px) and (min-height:600px) {
+    .factory-ui #reading .grid > .stack:has(#selection) {position:sticky;top:var(--bar-height,88px);max-height:calc(100dvh - var(--bar-height,88px) - 20px);overflow:auto}
+    .factory-ui #reading .stack > .panel:has(#selection) {position:sticky;top:0;z-index:1}
+}
+
 /* Keep the decision and its evidence beside the list, even after a refresh. */
 .factory-ui[data-screen=needs] .part .grid {grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
 .factory-ui[data-screen=needs] .grid > section:first-child {max-height:calc(100dvh - 200px);min-height:180px;overflow:auto;scrollbar-gutter:stable}

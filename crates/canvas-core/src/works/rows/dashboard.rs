@@ -130,7 +130,8 @@ fn render(app: &App, token: Option<&str>) -> Frame {
     if token.is_none() { w.frame.body.push_str("<small>Preview: no live data</small>"); }
     if let Some(page) = page && screen != Screen::Overview {
         let href = w.link(&overview::show(Screen::Overview, ""));
-        let _ = write!(w.frame.body, "<nav><a{href}>← {}</a> / {}</nav>", escape(&clean(&page.name)), escape(&clean(&screen.name(page))));
+        let title = if screen == Screen::Outbox { "Reports".into() } else { screen.name(page) };
+        let _ = write!(w.frame.body, "<nav><a{href}>← {}</a> / {}</nav>", escape(&clean(&page.name)), escape(&clean(&title)));
     }
     // Width is a typesetting budget. CSS stacks the columns on small screens.
     if legacy && let Some(page) = page {
@@ -353,6 +354,15 @@ impl Writer<'_> {
                 else if button { if s.style.fg == Some(ACCENT) { "btn primary" } else { "btn" } } else { tone(s) };
             let text = if button { s.text.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(&s.text).trim() } else { &s.text };
             let text = if lead && target.is_some_and(|t| t.action == Action::AskLead) { "Talk about this" } else { text };
+            let reports;
+            let text = match (self.frame.screen, y, heading, text) {
+                (Screen::Outbox, 0, _, "Outbox") => "Reports",
+                (Screen::Overview, _, true, _) if text.starts_with("OUTBOX") => {
+                    reports = text.replacen("OUTBOX", "REPORTS", 1);
+                    &reports
+                }
+                _ => text,
+            };
             let _ = write!(self.frame.body, "<{node} class='{style}{right}'{href}>{}</{node}>", escape(text));
             end = s.x + super::text_width(&s.text) as u16;
         }
@@ -497,6 +507,7 @@ mod tests {
                 assert!(frame.body.find("WENT WRONG").unwrap() < frame.body.find("System watch").unwrap());
             }
             if view == Screen::Round { assert!(frame.body.contains("Build: 1.9.4") && frame.body.contains("No test instructions yet")); }
+            if view == Screen::Outbox { assert!(frame.body.contains("Reports</h1>") && frame.body.contains("IN YOUR INBOX")); }
             if view == Screen::Needs { assert!(frame.body.contains("PNG only") && frame.body.contains("class='choice'")); }
             if view == Screen::Queue {
                 assert!(frame.body.find("WAITING, IN THIS ORDER").unwrap() < frame.body.find("ON HOLD").unwrap());
