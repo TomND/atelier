@@ -223,7 +223,7 @@ fn global_keys_go_to_the_canvas_the_rest_stays_in_the_page() {
     assert_eq!(web_key(0xBE, Some('.'), false, false, true), fwd(KeyCode::Char('.'), a));
     assert_eq!(web_key(0xBC, Some(','), false, false, false), None, "typing a comma stays in the page");
     assert_eq!(web_key(0xBE, Some('.'), true, false, true), None, "AltGr");
-    for letter in ['E', 'W', 'S', 'F', 'N'] {
+    for letter in ['E', 'W', 'S', 'F', 'N', 'L'] {
         let lower = letter.to_ascii_lowercase();
         assert_eq!(web_key(letter as u32, Some(lower), true, false, false), fwd(KeyCode::Char(lower), c), "Ctrl+{letter}");
     }

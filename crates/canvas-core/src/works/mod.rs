@@ -35,7 +35,10 @@ mod examples;
 mod finished;
 mod forms;
 mod goals;
+pub(crate) use goals::state as goal_state;
 mod health;
+pub(crate) use health::sentence as health_sentence;
+pub(crate) use overview::state_line as factory_state;
 pub(crate) mod lead;
 mod loops;
 mod mentions;
@@ -51,6 +54,7 @@ mod rows;
 mod rules;
 mod send;
 mod side;
+pub(crate) mod split;
 mod tell;
 mod threads;
 mod tiles;
@@ -135,6 +139,9 @@ pub struct State {
     pub(crate) quiet_open: bool,
     /// The working view instead of the calm one (this window's, off when it opens).
     pub working: bool,
+    pub split: bool,
+    pub(crate) split_group: String,
+    split_terminal: bool,
     custom_view: String,
     chat_open: bool,
     thread: HashMap<String, String>,
@@ -255,6 +262,8 @@ pub enum Action {
     LeadPanel(bool),
     LeadStart,
     AskLead,
+    Split(String),
+    LocateRun(String, String),
     LeadStop,
     LeadFind,
     LeadContext,
@@ -488,6 +497,13 @@ pub fn run(app: &mut App, action: Action) {
             app.works.no_context.remove(&key);
             app.works.pinned_context.insert(key,context);
         }
+        Action::Split(id) => split::toggle(app, id),
+        Action::LocateRun(factory, id) => {
+            split::locate(app, factory, id.clone());
+            if data::current(app).is_some_and(|p| p.runs.iter().any(|r| r.id == id && (!r.transcript.is_empty() || app.doc.node(&r.node).is_some()))) {
+                run(app, Action::ViewRun(id));
+            }
+        }
         Action::Show { factory: other, screen, item } => {
             let factory = if other.is_empty() { factory } else { other };
             app.navigate(Space::Works, NavTarget::Works { factory, screen, item });
@@ -509,10 +525,16 @@ pub fn run(app: &mut App, action: Action) {
             info(app, &name, lines);
         }
         Action::ViewRun(id) => {
+            if app.works.split && app.space == Space::Works { split::locate(app, factory, id.clone()); }
             let Some(page) = data::current(app) else { return };
             let live = page.runs.iter().find(|r| r.id == id);
             let run = live.or_else(|| page.failed.iter().find(|r| r.id == id));
             match run {
+                Some(run) if app.works.split && app.doc.node(&run.node).is_some() => {
+                    let node = run.node.clone();
+                    if lead::panel(app).is_some() { lead::close(app); }
+                    app.view_node(&node);
+                }
                 Some(run) if app.doc.node(&run.node).is_some() => app.navigate(Space::Canvas, NavTarget::Node(run.node.clone())),
                 Some(run) if live.is_some() && !run.transcript.is_empty() => app.factory_output(page.id.clone(), Some(id), 0),
                 Some(run) => {
@@ -1072,6 +1094,7 @@ fn main_rows(app: &App, width: u16) -> rows::Rows {
     } else if let Some(id) = lead::panel(app) {
         head.buttons(lead::buttons(app, id));
     }
+    split::selection(app, page, &mut head);
     if off.is_some() && app.works.screen != Screen::Overview {
         // The other screens say it too: none of them is of now.
         let (headline, _) = data::trouble(app, page).unwrap_or_else(|| (calm::calm(page, data::now(app)).headline, String::new()));
@@ -1185,6 +1208,7 @@ fn page_key(app: &mut App, key: &KeyEvent) -> bool {
     let page = app.works.drawn.height.saturating_sub(1) as i32;
     let judges = matches!(screen, Screen::Round | Screen::Needs);
     match key.code {
+        KeyCode::Char('s' | 'S') => run(app, Action::Split(app.works.factory.clone())),
         KeyCode::Char('h' | 'H') => app.works.native = !app.works.native,
         KeyCode::Char('c' | 'C') => run(app, Action::Chat(true)),
         KeyCode::Esc if app.works.chat_side => run(app, Action::LeadPanel(false)),
@@ -1292,7 +1316,7 @@ pub(crate) fn scroll(app: &mut App, x: u16, y: u16, rows: i32) {
     let by = |at: usize| at.saturating_add_signed(rows as isize);
     if crate::paint::rect_contains(app.layout.sidebar, x, y) {
         app.works.side_scroll = by(app.works.side_scroll);
-    } else if crate::paint::rect_contains(app.layout.canvas, x, y) {
+    } else if crate::paint::rect_contains(app.layout.factory_page.unwrap_or(app.layout.canvas), x, y) {
         scroll_by(app, rows);
     }
     app.needs_draw = true;

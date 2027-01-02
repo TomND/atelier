@@ -1193,6 +1193,12 @@ The frame owns the links. On terminal-backed pages, answer choices are text
 and management buttons have no link slot. **Talk about this** opens the draft.
 `python tools/test-factory-ui.py` checks the shared rows in headless Edge.
 
+The optional split keeps `layout.canvas` as the actual camera viewport and
+`layout.factory_page` as the reading pane. The HTML overlay covers only the
+page. At 74 available columns the panes fit together; a terminal shares the
+right column vertically when at least 24 rows are available. Both clients
+use the existing canvas renderer, group hit tests and camera controls.
+
 The Factory page leaves the terminal and its input outside the web view.
 The side pane uses 47% of wide layouts and 52% of narrower layouts. Both
 layouts use the same terminal tile and input path as the session box.

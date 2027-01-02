@@ -7,6 +7,23 @@ use canvas_model::doc::{Node, NodeKind};
 use canvas_model::works::FactoryPage;
 use super::{Action, TellKind, data, lead, mentions, tell};
 
+/// Only replace Atelier's initial name. Never copy a quoted passage, attachment
+/// or the bootstrap instructions into the shared canvas title.
+pub(super) fn first_title(app: &mut App, id: &str, words: &str) {
+    let Some(node) = app.doc.node(id) else { return };
+    let Some(page) = app.works.page.as_ref().and_then(|p| p.factories.iter().find(|p| belongs(node, p))) else { return };
+    let initial = if id == page.chat.session { format!("Factory lead · {}", page.name) }
+        else { format!("Factory lead · {} · {}", if node.parent.is_some() { "Fork" } else { "Thread" }, id.chars().take(6).collect::<String>()) };
+    if node.name != initial { return; }
+    let title = words.lines().map(str::trim).filter(|l| !l.starts_with("Quote (data):"))
+        .map(|l| l.split("[attachments:").next().unwrap_or_default().split_whitespace().filter(|w| !w.starts_with('@')).take(9).collect::<Vec<_>>().join(" "))
+        .find(|l| !l.is_empty()).unwrap_or_default();
+    let title = canvas_model::reports::clean_line(&title, 60);
+    if title.is_empty() || title == initial { return; }
+    if let Some(node) = app.doc.node_mut(id) { node.name = title; }
+    app.mark_dirty();
+}
+
 pub(super) fn belongs(node: &Node, page: &FactoryPage) -> bool {
     node.kind == NodeKind::Session && node.command.is_none() && node.passive.is_none()
         && node.cwd.as_deref().is_some_and(|p| canvas_model::doc::same_dir(p, &page.folder))
@@ -20,6 +37,10 @@ pub(super) fn select(app: &mut App, id: String) {
     if !page.chat.terminal || !app.doc.node(&id).is_some_and(|n| belongs(n, page)) { return app.notify("Thread unavailable. Refresh Factory.", true); }
     let key = page.id.clone();
     tell::park(app);
+    if app.works.split {
+        app.select_node(&id, false);
+        if app.canvas_level() == crate::levels::Level::Near { app.reveal_node(&id); }
+    }
     app.works.thread.insert(key, id);
     app.works.tell.kind = TellKind::Chat;
     tell::restore(app);
@@ -35,6 +56,7 @@ pub(super) fn menu(app: &mut App) {
     let item = |label, hint, action| MenuItem { label, hint, enabled: true, action: MenuAction::Works(action) };
     let mut items = vec![item("+ New thread".into(), String::new(), Action::NewThread(false)), item("Fork thread".into(), String::new(), Action::NewThread(true)),
         item("Thread activity".into(), String::new(), Action::ThreadActivity)];
+    if let Some(id) = lead::id(app) { items.push(item("Show box".into(), String::new(), Action::ViewNode(id.into()))); }
     let mut entries = Vec::new();
     for node in app.doc.nodes.iter().filter(|n| belongs(n, page)) {
         let act = page.chat.activity.iter().rev().find(|a| a.session == node.id);

@@ -12,6 +12,7 @@ pub struct LiveRow {
     pub text: String,
     pub action: Action,
     pub attention: bool,
+    pub goal: Option<Action>,
 }
 
 impl LiveRow {
@@ -23,21 +24,27 @@ impl LiveRow {
         }
     }
 
-    pub(crate) fn hit(&self) -> (Rect, Hit) {
-        (self.rect, Hit::Toolbar(self.action.clone()))
+    pub(crate) fn hits(&self) -> impl Iterator<Item = (Rect, Hit)> + '_ {
+        self.goal.iter().map(|action| (Rect { height: 1, ..self.rect }, Hit::Toolbar(action.clone())))
+            .chain(std::iter::once((self.rect, Hit::Toolbar(self.action.clone()))))
     }
 }
 
-pub(super) fn band(facts: &Facts, kind: CardKind, cols: u16, budget: u16) -> Vec<CardRow> {
+pub(super) fn band(app: &App, facts: &Facts, kind: CardKind, cols: u16, budget: u16) -> Vec<CardRow> {
     let Some(page) = facts.page else { return Vec::new() };
     let mut rows = Vec::new();
     let width = cols as usize;
     let line = |s: String, color, action| CardRow { parts: vec![(paint::truncate(&s, width), bold(color))], action };
-    rows.extend(facts.head_row(&News::Fresh, cols));
+    rows.extend(facts.marks_row(cols));
+    let state_line = crate::works::factory_state(page, true);
+    let health = crate::works::health_sentence(page, facts.now);
+    let open = |screen| Some(Action::Works(crate::works::Action::Show { factory: page.id.clone(), screen, item: String::new() }));
+    use crate::works::Screen;
     let total = facts.runs();
     let roster = Some(Action::FactoryRuns { factory: page.id.clone(), offset: 0 });
     let roles = page.runs.iter().map(|r| clean(if r.agent.is_empty() { &r.stage } else { &r.agent })).filter(|s| !s.trim().is_empty()).take(6).collect::<Vec<_>>().join(" · ");
-    let lead = facts.boxes.iter().find(|b| b.id == page.chat.session);
+    let selected = (app.works.factory == page.id && app.layout.factory_page.is_some()).then(|| crate::works::lead::id(app)).flatten();
+    let lead = facts.boxes.iter().find(|b| b.id == selected.unwrap_or(&page.chat.session));
     let state = lead.map_or("Not open", |b| match b.status {
         Status::Running | Status::Idle | Status::JustFinished => "Ready",
         status => box_state(status).1,
@@ -47,18 +54,33 @@ pub(super) fn band(facts: &Facts, kind: CardKind, cols: u16, budget: u16) -> Vec
         rows.push(line(format!("Live · {total} → Updated {age}"), ACCENT, roster));
         let roles = if roles.is_empty() { String::new() } else { format!(" · {roles}") };
         rows.push(line(format!("Lead · {state}{roles}"), TEXT, facts.open(PageTarget::None)));
+        rows.push(line(format!("{state_line} · {health}"), TEXT, open(Screen::Health)));
         if let Some(wait) = page.waits.first() { rows.push(line(format!("Ⅱ Waiting · {} · {}", clean(&wait.title), clean(&wait.why)), ATTENTION, facts.open(PageTarget::Health))); }
-        rows.push(line(format!("{} goals · {}", page.goals.len(), page.goals.iter().take(4).map(|g| clean(&g.title)).collect::<Vec<_>>().join(" · ")), TEXT, facts.open(PageTarget::None)));
+        rows.push(line(format!("{} goals · {}", page.goals.len(), page.goals.iter().take(4).map(|g| clean(&g.title)).collect::<Vec<_>>().join(" · ")), TEXT, open(Screen::Goals)));
     } else {
-        rows.push(line(format!(">_ Factory lead · {state} · Private    Open lead ↗"), ACCENT, lead.map(|b| Action::Open(b.id.clone())).or_else(|| facts.open(PageTarget::None))));
-        rows.push(line(format!("Live · {total} workers · {} failures · Updated {age}", facts.failed()), TEXT, roster));
+        if page.chat.terminal {
+            let title = lead.map_or_else(|| "Factory lead".into(), |b| clean(&b.name));
+            rows.push(line(format!(">_ {title} · {state} · Private    Open lead ↗"), ACCENT, lead.map(|b| Action::Open(b.id.clone())).or_else(|| facts.open(PageTarget::None))));
+        }
+        rows.push(line(format!("Live · {total} workers · {} failures · Updated {age}", page.failed_total.max(page.failed.len() as u32)), TEXT, roster));
+        rows.push(line(format!("Health · {health}"), TEXT, open(Screen::Health)));
     }
     if !page.loops.is_empty() {
         let names = page.loops.iter().take(4).map(|l| format!("↻ {} · {} {}", clean(&l.name), l.state.word(), clean(&l.last))).collect::<Vec<_>>().join("  ");
-        rows.push(line(format!("{} loops  {names}", page.loops.len()), LOOP, facts.open(PageTarget::None)));
+        rows.push(line(format!("{} loops  {names}", page.loops.len()), LOOP, open(Screen::Loops)));
     }
-    if kind == CardKind::Frame && total == 0 {
-        rows.extend(page.goals.iter().filter(|g| !g.rests).take(budget as usize).map(|g| line(format!("{} · {} · Idle", clean(&g.id), clean(&g.title)), TEXT, facts.open(PageTarget::Goal { id: g.id.clone() }))));
+    if kind == CardKind::Frame {
+        rows.push(line(state_line, TEXT, open(Screen::Overview)));
+        rows.push(line(format!("◆ Needs you · {}   Ready · {}   Queue · {}", page.needs_total, page.ready_total, page.queue_total), ATTENTION, open(Screen::Needs)));
+        rows.extend(facts.stages_line().and_then(|l| l.row(cols)));
+        let chosen = app.works.selected.get(&Screen::Goals).filter(|_| app.works.screen == Screen::Goals && app.works.factory == page.id);
+        rows.extend(page.goals.iter().filter(|g| !g.rests || chosen == Some(&g.id)).take(budget as usize).map(|g| {
+            let mark = if chosen == Some(&g.id) { "▸ " } else { "" };
+            line(format!("{mark}Goal · {} · {}", clean(&g.title), crate::works::goal_state(g)), TEXT, facts.open(PageTarget::Goal { id: g.id.clone() }))
+        }));
+        rows.extend(facts.boxes.iter().filter(|b| Some(*b) != lead && app.doc.node(&b.id).is_some_and(|n| n.source.as_deref().is_some_and(|s| s.starts_with("factory-thread:") || s == "factory-lead"))).take(budget as usize).map(|b| {
+            line(format!(">_ {} · {} · Private", clean(&b.name), b.status.label()), ACCENT, Some(Action::Open(b.id.clone())))
+        }));
     }
     rows.truncate(budget as usize);
     rows
@@ -99,6 +121,22 @@ fn label(run: &RunView, now: u64, cols: usize) -> String {
 }
 
 impl App {
+    fn linked_run(&self, factory: &FactoryPage, run: &RunView, mut text: String) -> (String, Action) {
+        if self.layout.factory_page.is_none() { return (text, target(&factory.id, run)); }
+        let screen = self.works.screen;
+        let selected = self.works.selected.get(&screen).is_some_and(|s| match screen {
+            crate::works::Screen::Goals => *s == run.goal,
+            crate::works::Screen::Queue => s.strip_prefix("step:") == Some(&run.todo),
+            _ => s.strip_prefix("run:") == Some(&run.id),
+        });
+        if selected && self.works.factory == factory.id && let Some(first) = text.chars().next() {
+            if text.starts_with("Goal · ") { text.replace_range(.."Goal · ".len(), "▸ Goal "); }
+            else if text.starts_with(">_") { text.replace_range(..first.len_utf8(), "▸"); }
+            else { text = format!("▸ {}", paint::truncate(&text, text_width(&text).saturating_sub(2))); }
+        }
+        (text, Action::Works(crate::works::Action::LocateRun(factory.id.clone(), run.id.clone())))
+    }
+
     pub(crate) fn live_count(&self, factory: &FactoryPage) -> usize {
         let Some(page) = self.works.page.as_ref() else { return 0 };
         let facts = Facts { now: self.works.service_now(), sent_ms: page.sent_ms, connected: self.connected && (self.demo || crate::works::data::is_now(self)), ..Facts::default() };
@@ -129,7 +167,7 @@ impl App {
             }
             occupied.extend(out.iter().map(|r: &LiveRow| (i32::from(r.rect.x), i32::from(r.rect.y), i32::from(r.rect.width), i32::from(r.rect.height))));
             occupied.sort_unstable();
-            if level != Level::Far && factory.chat.terminal && right - left >= 36 && bottom - top >= 4 {
+            if level != Level::Far && (factory.chat.terminal || self.layout.factory_page.is_some()) && right - left >= 36 && bottom - top >= 4 {
                 let columns = if right - left >= 78 { 2 } else { 1 };
                 let width = (right - left - (columns - 1) * 2) / columns;
                 let mut slots = Vec::new();
@@ -163,10 +201,12 @@ impl App {
                         let run = &factory.runs[index];
                         let rect = Rect::new(cx as u16, cy as u16, width as u16, 4);
                         let text = worker(run, now, width as usize, goal.as_deref());
-                        out.push(LiveRow { rect, text, action: target(&factory.id, run), attention: !run.error.is_empty() || run.live_state() != RunState::Running });
+                        let (text, action) = self.linked_run(factory, run, text);
+                        let goal = (goal.is_some() && !run.goal.is_empty()).then(|| Action::OpenWorks { factory: factory.id.clone(), target: PageTarget::Goal { id: run.goal.clone() } });
+                        out.push(LiveRow { rect, text, action, goal, attention: !run.error.is_empty() || run.live_state() != RunState::Running });
                     }
                     if shown < total && let Some(&(cx, cy)) = slots.get(shown) {
-                        out.push(LiveRow { rect: Rect::new(cx as u16, cy as u16, width as u16, 1), text: format!("▶ +{} live runs · Open ↗", total - shown), action: Action::FactoryRuns { factory: factory.id.clone(), offset: 0 }, attention: false });
+                        out.push(LiveRow { rect: Rect::new(cx as u16, cy as u16, width as u16, 1), text: format!("▶ +{} live runs · Open ↗", total - shown), action: Action::FactoryRuns { factory: factory.id.clone(), offset: 0 }, goal: None, attention: false });
                     }
                     continue;
                 }
@@ -187,11 +227,14 @@ impl App {
             let count = slots.len();
             for (i, (cx, cy, cols)) in slots.into_iter().enumerate() {
                 let (text, action, attention) = match factory.runs.get(i) {
-                    Some(run) if i + 1 < count || total == count => (label(run, now, cols), target(&factory.id, run), !run.error.is_empty() || run.state.is_some_and(|s| s != RunState::Running)),
+                    Some(run) if i + 1 < count || total == count => {
+                        let (text, action) = self.linked_run(factory, run, label(run, now, cols));
+                        (text, action, !run.error.is_empty() || run.state.is_some_and(|s| s != RunState::Running))
+                    }
                     _ => (paint::truncate(&format!("▶ +{} live runs", total - i), cols), Action::FactoryRuns { factory: factory.id.clone(), offset: 0 }, false),
                 };
                 let rect = Rect::new(cx as u16, cy as u16, text_width(&text) as u16, 1);
-                out.push(LiveRow { rect, text, action, attention });
+                out.push(LiveRow { rect, text, action, goal: None, attention });
             }
         }
         out

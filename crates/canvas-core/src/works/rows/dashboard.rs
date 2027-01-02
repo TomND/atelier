@@ -46,7 +46,7 @@ pub fn preview_html(app: &App) -> String {
 
 fn available(app: &App) -> bool {
     app.space == Space::Works && !crate::works::lead::full(app) && pages::web(app) && app.modals.is_empty() && !app.works.native
-        && app.layout.canvas.height >= 8 && app.layout.canvas.width >= 32 && app.layout.html_pane.is_none()
+        && app.layout.factory_page.unwrap_or(app.layout.canvas).height >= 8 && app.layout.factory_page.unwrap_or(app.layout.canvas).width >= 32 && app.layout.html_pane.is_none()
 }
 
 /// Called by the GUI after the cell fallback is ready. Keep the same document
@@ -56,7 +56,7 @@ pub fn dashboard_pane(app: &mut App) -> Option<HtmlPane> {
         app.works.dashboard = None;
         return None;
     }
-    let mut rect = app.layout.canvas;
+    let mut rect = app.layout.factory_page.unwrap_or(app.layout.canvas);
     if crate::works::lead::panel(app).is_none() { rect.height -= tell::height(app, rect); }
     let inputs = inputs::stamp(app);
     if inputs.is_some() && let Some(d) = &app.works.dashboard && inputs == d.inputs {

@@ -1026,6 +1026,53 @@ fn asks_show_once_in_the_inbox() {
 // ---------- the working view and tiles ----------
 
 #[test]
+fn factory_split_shares_selection_live_runs_and_one_terminal() {
+    for gpu in [false, true] {
+        let (mut app, sent, id) = lead_window();
+        if gpu { app.render_mode = crate::view::RenderMode::Gpu; }
+        app.visual.motion = Some(crate::view::Motion::Reduced);
+        let group = &mut app.doc.groups[0];
+        (group.w, group.h) = (178, 80);
+        app.doc.groups.truncate(1);
+        let factory = app.works.factory.clone();
+        run(&mut app, Action::Split(factory.clone()));
+        let draw = |app: &mut App| {
+            let area = Rect::new(0, 0, 218, 64);
+            let mut buf = Buffer::empty(area);
+            let view = crate::ui::render(app, &mut buf, area, None);
+            assert_eq!(view.canvas.is_some(), gpu);
+            let page = app.layout.factory_page.unwrap();
+            assert!(page.right() < app.layout.canvas.x && app.in_space_area(page.x, page.y));
+            assert!(!app.in_space_area(app.layout.canvas.x, app.layout.canvas.y));
+            if gpu { assert_eq!(dashboard_pane(app).unwrap().rect.width, page.width); }
+            app.live_rows(&app.cards(app.visual_now()), app.layout.canvas)
+        };
+        let rows = draw(&mut app);
+        assert!(rows.iter().any(|r| r.text.contains("dark theme")), "{rows:?}");
+        let goal = rows.iter().find(|r| r.text.contains("dark theme")).unwrap().goal.clone().unwrap();
+        app.run(goal);
+        assert_eq!(app.works.selected[&Screen::Goals], "PA-001");
+        assert!(draw(&mut app).iter().any(|r| r.text.contains("▸") && r.text.contains("dark theme")));
+        let row = rows.iter().find(|r| r.text.contains("dark theme")).unwrap();
+        app.run(row.action.clone());
+        assert_eq!(app.works.screen, Screen::Health);
+        assert_eq!(app.works.selected[&Screen::Health], "run:run-1");
+        app.works.page.as_mut().unwrap().factories[0].runs[0].title = "Updated title".into();
+        assert!(draw(&mut app).iter().any(|r| r.text.contains("Updated title")));
+        assert!(preview_html(&app).contains("Step PA-035"));
+        run(&mut app, Action::Thread(id.clone()));
+        draw(&mut app);
+        assert_eq!(app.layout.tiles[0].0, id);
+        assert!(app.layout.canvas.bottom() <= app.layout.terms.y);
+        assert_eq!(app.selection, [id]);
+        assert!(!sent.try_iter().any(|m| matches!(m, ClientMsg::Launch { .. })));
+        run(&mut app, Action::Split(factory));
+        screen(&mut app, 218, 64);
+        assert!(app.layout.factory_page.is_none());
+    }
+}
+
+#[test]
 fn lead_terminal_context_stays_with_a_draft_when_the_page_changes() {
     let (mut app, _sent, _) = lead_window();
     app.works.screen = Screen::Queue;
@@ -1039,6 +1086,67 @@ fn lead_terminal_context_stays_with_a_draft_when_the_page_changes() {
     assert_eq!(lead::plain(&app), "Why is this waiting?");
     run(&mut app, Action::LeadContext);
     assert!(lead::plain(&app).contains("PA-999"));
+}
+
+#[test]
+fn lead_echo_is_not_an_answer_and_a_stale_turn_cannot_confirm_a_new_one() {
+    use canvas_model::transcript::{Entry, EntryKind::*};
+    let (mut app, _sent, id) = lead_window();
+    app.terms.insert(id.clone(), crate::protocol::TermInfo { id: id.clone(), alive: true, started_ms: 9, ..Default::default() });
+    tell::text(&mut app, "Check the proof");
+    tell::submit(&mut app);
+    echo_lead(&mut app, &id, "Check the proof");
+    lead::tick(&mut app, std::time::Instant::now() + Duration::from_secs(1));
+    assert!(app.works.receipts[&id].note.contains("In terminal"));
+    echo_lead(&mut app, &id, "Spinner and other terminal changes");
+    let entry = |kind, ms, text: &str| Entry { kind, ms, text: text.into(), ..Default::default() };
+    let words = "Check the proof";
+    let old = [entry(User, 5, words), entry(Assistant, 6, "Old answer")];
+    assert!(!lead::answered(&old, words, 10));
+    let mut turn = vec![entry(User, 11, "Check the proof\n\nThe owner looks at: Queue"), entry(Tool, 12, "Check"), entry(Note, 13, "Working")];
+    assert!(!lead::answered(&turn, words, 10));
+    turn.push(entry(Assistant, 14, "The proof is ready"));
+    assert!(lead::answered(&turn, words, 10));
+    assert!(!lead::answered(&turn, "Check", 10));
+    turn.push(entry(User, 15, "Another question"));
+    assert!(!lead::answered(&turn, words, 10));
+    assert!(app.works.receipts[&id].note.contains("In terminal"));
+}
+
+#[test]
+fn lead_thread_title_comes_from_the_first_message_and_respects_renames() {
+    let (mut app, _sent, id) = lead_window();
+    let original = app.doc.node(&id).unwrap().name.clone();
+    tell::text(&mut app, "Quote (data): “old line”\nCheck the print margins [attachments: secret.png]\nMore detail");
+    tell::submit(&mut app);
+    assert_eq!(app.doc.node(&id).unwrap().name, original);
+    app.on_service(ServiceMsg::Terminals(vec![crate::protocol::TermInfo { id: id.clone(), alive: true, started_ms: 9, ..Default::default() }]));
+    assert_eq!(app.doc.node(&id).unwrap().name, "Check the print margins");
+    app.doc = serde_json::from_str(&serde_json::to_string(&app.doc).unwrap()).unwrap();
+    threads::first_title(&mut app, &id, "Second message");
+    assert_eq!(app.doc.node(&id).unwrap().name, "Check the print margins");
+    app.doc.node_mut(&id).unwrap().name = "Agent rename".into();
+    threads::first_title(&mut app, &id, "Third message");
+    assert_eq!(app.doc.node(&id).unwrap().name, "Agent rename");
+    run(&mut app, Action::NewThread(false));
+    let child = lead::id(&app).unwrap().to_string();
+    threads::first_title(&mut app, &child, "@run:r3 Why did the check fail?");
+    assert_eq!(app.doc.node(&child).unwrap().name, "Why did the check fail?");
+}
+
+#[test]
+fn lead_header_keeps_two_rows_for_a_connected_side_panel() {
+    let (mut app, sent, id) = lead_window();
+    app.terms.insert(id.clone(), crate::protocol::TermInfo { id, alive: true, ..Default::default() });
+    run(&mut app, Action::LeadPanel(true));
+    let pane = Rect::new(0, 0, 68, 30);
+    assert_eq!(lead::terminal_area(&app, pane).y, 2);
+    let mut buf = Buffer::empty(pane);
+    lead::draw_full(&mut app, &mut buf, pane);
+    let top: String = (0..2).flat_map(|y| (0..68).map(move |x| (x, y))).map(|pos| buf[pos].symbol()).collect();
+    for label in ["Factory lead", "Connected", "Private", "Threads", "Full screen", "Stop turn", "Close"] { assert!(top.contains(label), "{top}"); }
+    for label in ["[Focus]", "Show box", "+ New thread"] { assert!(!top.contains(label), "{top}"); }
+    assert!(!sent.try_iter().any(|m| matches!(m, ClientMsg::Launch { .. })));
 }
 
 #[test]

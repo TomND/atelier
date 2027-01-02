@@ -1413,7 +1413,7 @@ managed factory. **Side panel** keeps the lead beside other Factory screens.
 Opening either view costs nothing. The first agent declared in `factory.yaml`
 is the lead unless you name another with `chat: writer`. Copilot, Claude and
 OpenCode leads use the group's real terminal. **Start / Resume** opens it;
-**Show box** finds that same session on the canvas. Switching between the full
+**Threads → Show box** finds that same session on the canvas. Switching between the full
 view, side panel and box keeps the same process and scrollback. Click inside to
 type normally. Ctrl+] leaves terminal focus. Closing the panel hides the terminal.
 
@@ -1434,6 +1434,8 @@ Choose **Threads** to see saved and live sessions, times and recent actions.
 **+ New thread** starts a separate agent in the group folder; **Fork thread**
 uses the provider's fork or a copy of its history. When a native ID is not yet
 available the new thread gets a handover. Selecting a thread only views it.
+The first composer message replaces the default box name with a short title.
+Quoted passages and attachment paths stay out of it. Later messages keep your edits.
 **Thread activity** shows the latest service receipts across threads.
 On every Factory screen, Ctrl+L focuses the composer. Shift+Enter
 adds a line, Enter sends, Up recalls messages and Down restores your draft.
@@ -1451,6 +1453,10 @@ chat. Drop files or paste a screenshot or copied Windows files with Ctrl+V.
 The composer sends a first prompt or pastes into the running session and presses
 Enter after the terminal's paste delay. Check the prompt before retrying an
 interrupted paste. Use the provider's own commands for history and topics.
+**In terminal** means the message appeared there. **Agent started its answer**
+requires new assistant text after that message in the provider's history.
+Some providers record text only after streaming. A spinner or tool call alone
+does not confirm an answer.
 
 Messages from accounts listed as owners on the selected factory board go to
 the default thread through session mail. They wait for an open, idle terminal.
@@ -1485,6 +1491,14 @@ The optional CSS theme sets a high-contrast link colour, e.g.
 In the GUI, expand a stage to inspect its runs and requests. Large Queue lists
 have a scrollable browser below the summary; select an entry to reach its
 controls. Open a thread in Outbox to read the report in the offline HTML pane.
+
+**Factory beside canvas.** Press `S` on a Factory page, choose **Show canvas**,
+or choose **Factory beside canvas** from a group's canvas menu. Select a goal
+heading to read its criteria, or a worker to follow its run in Health. The
+matching workers have a `▸` on the canvas. Select a factory thread to open the
+same terminal below the canvas. Both panes follow the service's live page.
+Press `S` again outside input to return to the page. Small windows show one
+view until there is room for both.
 
 **Live runs on the canvas.** Far shows a count, roles and a wait. Middle
 groups live agents by goal beside a private lead link and lists loops separately.

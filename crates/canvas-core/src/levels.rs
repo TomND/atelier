@@ -204,10 +204,12 @@ impl App {
     /// A group's name on its title row, with how many selected boxes its
     /// tile or frame stands for ("Team (3 selected)").
     pub(crate) fn group_title(&self, group: &Group, concealed: &HashMap<String, crate::visual::Conceal>) -> String {
+        let name = self.factory_of(&group.id).filter(|p| (p.chat.terminal || self.layout.factory_page.is_some()) && !p.name.is_empty())
+            .map_or(group.name.as_str(), |p| p.name.as_str());
         let inside = |id: &String| matches!(concealed.get(id), Some(crate::visual::Conceal::Group(g)) if *g == group.id);
         match self.selection.iter().filter(|id| inside(id)).count() {
-            0 => group.name.clone(),
-            n => format!("{} ({n} selected)", group.name),
+            0 => name.to_owned(),
+            n => format!("{name} ({n} selected)"),
         }
     }
 

@@ -193,6 +193,8 @@ pub struct Layout {
     pub toolbar: Rect,
     pub sidebar: Rect,
     pub canvas: Rect,
+    /// Reading pane when the session canvas shares the Factory space.
+    pub factory_page: Option<Rect>,
     pub terms: Rect,
     /// Where the right panel is when it shows (`terms` is empty while it
     /// does not): a launch's size before its tile exists.

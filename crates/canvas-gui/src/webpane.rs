@@ -421,7 +421,7 @@ pub fn web_key(vk: u32, ch: Option<char>, ctrl: bool, shift: bool, alt: bool) ->
         _ if ctrl_only && !shift && digit.is_some() => forward(KeyCode::Char(digit?)),
         _ if ctrl_only && !shift && letter.is_none() && ch == Some(']') => forward(KeyCode::Char(']')),
         _ => match letter? {
-            c @ ('p' | 'e' | 'w' | 's' | 'f') if ctrl_only && !shift => forward(KeyCode::Char(c)),
+            c @ ('p' | 'e' | 'w' | 's' | 'f' | 'l') if ctrl_only && !shift => forward(KeyCode::Char(c)),
             'n' if ctrl_only => forward(KeyCode::Char(if shift { 'N' } else { 'n' })),
             'n' if alt && !ctrl && !shift => forward(KeyCode::Char('n')),
             _ => None,
