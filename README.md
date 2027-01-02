@@ -1399,7 +1399,7 @@ managed factory. **Side panel** keeps the lead beside other Factory screens.
 Opening either view costs nothing. The first agent declared in `factory.yaml`
 is the lead unless you name another with `chat: writer`. Copilot, Claude and
 OpenCode leads use the group's real terminal. **Start / Resume** opens it;
-**Show box** finds that same session on the canvas. Switching between the full
+**Threads → Show box** finds that same session on the canvas. Switching between the full
 view, side panel and box keeps the same process and scrollback. Click inside to
 type normally. Ctrl+] leaves terminal focus. Closing the panel hides the terminal.
 

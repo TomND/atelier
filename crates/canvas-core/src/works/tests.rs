@@ -1083,6 +1083,21 @@ fn lead_terminal_context_stays_with_a_draft_when_the_page_changes() {
 }
 
 #[test]
+fn lead_header_keeps_two_rows_for_a_connected_side_panel() {
+    let (mut app, sent, id) = lead_window();
+    app.terms.insert(id.clone(), crate::protocol::TermInfo { id, alive: true, ..Default::default() });
+    run(&mut app, Action::LeadPanel(true));
+    let pane = Rect::new(0, 0, 68, 30);
+    assert_eq!(lead::terminal_area(&app, pane).y, 2);
+    let mut buf = Buffer::empty(pane);
+    lead::draw_full(&mut app, &mut buf, pane);
+    let top: String = (0..2).flat_map(|y| (0..68).map(move |x| (x, y))).map(|pos| buf[pos].symbol()).collect();
+    for label in ["Factory lead", "Connected", "Private", "Threads", "Full screen", "Stop turn", "Close"] { assert!(top.contains(label), "{top}"); }
+    for label in ["[Focus]", "Show box", "+ New thread"] { assert!(!top.contains(label), "{top}"); }
+    assert!(!sent.try_iter().any(|m| matches!(m, ClientMsg::Launch { .. })));
+}
+
+#[test]
 fn lead_terminal_m3_sections_and_draft_recovery() {
     let (mut app, sent, id) = lead_window();
     for screen in Screen::ALL {

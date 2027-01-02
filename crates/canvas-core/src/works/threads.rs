@@ -39,6 +39,7 @@ pub(super) fn menu(app: &mut App) {
     let item = |label, hint, action| MenuItem { label, hint, enabled: true, action: MenuAction::Works(action) };
     let mut items = vec![item("+ New thread".into(), String::new(), Action::NewThread(false)), item("Fork thread".into(), String::new(), Action::NewThread(true)),
         item("Thread activity".into(), String::new(), Action::ThreadActivity)];
+    if let Some(id) = lead::id(app) { items.push(item("Show box".into(), String::new(), Action::ViewNode(id.into()))); }
     let mut entries = Vec::new();
     for node in app.doc.nodes.iter().filter(|n| belongs(n, page)) {
         let act = page.chat.activity.iter().rev().find(|a| a.session == node.id);

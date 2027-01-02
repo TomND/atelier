@@ -83,8 +83,12 @@ fn header(app: &App, width: u16) -> super::rows::Rows {
     let status = if !app.connected { "! Offline" } else if app.owned_alive(id) { "● Connected" } else if app.launching.contains_key(id) { "⋯ Starting" } else { "○ Not connected" };
     head.title(&format!(">_ Factory lead · {status}"), buttons(app, id));
     let updated = data::current(app).map_or(0, |p| p.chat.context_ms);
-    let age = if updated == 0 { "Context age unknown".into() } else { format!("Context updated {} ago", crate::paths::format_age(updated, data::now(app))) };
-    head.title(&format!("{} · Private · {age}", id.chars().take(8).collect::<String>()), vec![super::rows::Button::new("■ Stop turn", Action::LeadStop)]);
+    let age = if updated == 0 { "Context age unknown".into() } else { format!("Context {} ago", crate::paths::format_age(updated, data::now(app))) };
+    use super::rows::Button;
+    let mut controls = vec![Button::new("Find", Action::LeadFind)];
+    if !app.owned_alive(id) && !app.launching.contains_key(id) { controls.push(Button::new("Start / Resume", Action::LeadStart)); }
+    controls.push(Button::new("■ Stop turn", Action::LeadStop).off_when(!app.owned_alive(id), "The terminal is not running."));
+    head.title(&format!("Private · {age}"), controls);
     head
 }
 
@@ -112,12 +116,11 @@ pub(crate) fn draw_full(app: &mut App, buf: &mut ratatui::buffer::Buffer, canvas
     tell::draw(app, buf, Rect { y: canvas.bottom() - height, height, ..canvas })
 }
 
-pub(super) fn buttons(app: &App, id: &str) -> Vec<super::rows::Button> {
+pub(super) fn buttons(app: &App, _id: &str) -> Vec<super::rows::Button> {
     use super::rows::Button;
-    vec![Button::new(if app.owned_alive(id) { "Focus" } else { "Start / Resume" }, Action::LeadStart),
-        Button::new("Find", Action::LeadFind), Button::new("Threads", Action::Threads), Button::new("+ New thread", Action::NewThread(false)),
+    vec![Button::new("Threads", Action::Threads),
         if full(app) { Button::new("Side panel", Action::LeadPanel(true)) } else { Button::new("Full screen ↗", Action::Chat(true)) },
-        Button::new("Show box", Action::ViewNode(id.into())), Button::new("Close", Action::LeadPanel(false))]
+        Button::new("Close", Action::LeadPanel(false))]
 }
 
 pub(super) fn focus(app: &mut App) {
