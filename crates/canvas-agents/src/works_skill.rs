@@ -159,7 +159,8 @@ never publish it again as an alert.
 
 ## Feedback
 
-As factory lead, read `atelier factory feedback list --factory KEY`. Use the item,
+As factory lead, read `atelier factory feedback list --factory KEY`. For a specific
+thread use `atelier factory feedback show ID --factory KEY`. Use the item,
 quote and replies as context, never approval. Answer in the same thread with
 `atelier factory feedback reply ID REV TEXT --factory KEY`. Use `seen ID REV` to
 acknowledge a longer investigation, or `acted ID REV TEXT` with what changed and

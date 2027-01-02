@@ -176,6 +176,7 @@ fn ops_round_trip() {
             note: feedback::Note { reaction: feedback::Reaction::Useful, ..Default::default() },
         }) },
         Op::FeedbackAnswer { factory: f(), id: t("feedback-1"), rev: 1, acted: false, text: t("Thanks") },
+        Op::FeedbackRead { factory: f(), id: t("feedback-1"), rev: 1 },
         Op::PinTile { factory: f(), tile: t("t1"), on: true },
         Op::Connect { group: t("g1"), fingerprint: t("ff") },
         Op::Disconnect { factory: f() },

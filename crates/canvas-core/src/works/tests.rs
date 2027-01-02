@@ -1212,6 +1212,76 @@ fn feedback_keeps_the_loop_and_attachment_when_a_send_is_refused() {
 }
 
 #[test]
+fn feedback_returns_to_the_original_loop_without_running_it() {
+    use canvas_model::works::feedback::{State, Thread};
+    let mut page = demo::paint_app();
+    page.feedback_enabled = true;
+    let (mut app, sent) = shown(vec![page.clone()]);
+    go(&mut app, Screen::Loops, "nightly");
+    let item = feedback::selected(&app, &page).unwrap();
+    page.feedback.push(Thread { id: "f1".into(), item, state: State::New, ..Default::default() });
+    receive(&mut app, demo::of(vec![page]));
+    go(&mut app, Screen::Feedback, "");
+    let action = app.works.drawn.buttons.iter().find(|(a, _)| matches!(a, Action::Show { screen: Screen::Loops, item, .. } if item == "nightly")).unwrap().0.clone();
+    run(&mut app, action);
+    assert_eq!(app.works.screen, Screen::Loops);
+    assert_eq!(app.works.selected[&Screen::Loops], "nightly");
+    assert!(ops(&sent).is_empty());
+}
+
+#[test]
+fn feedback_full_thread_is_read_on_demand_and_never_replaces_a_newer_reply() {
+    use canvas_model::works::feedback::{Item, Kind, State, Thread};
+    let mut page = demo::paint_app();
+    page.feedback_enabled = true;
+    let mut thread = Thread { id: "f1".into(), rev: 2, state: State::New, abridged: true, item: Item { kind: Kind::Report, title: "Digest".into(), ..Default::default() }, ..Default::default() };
+    page.feedback.push(thread.clone());
+    let (mut app, sent) = shown(vec![page.clone()]);
+    go(&mut app, Screen::Feedback, "f1");
+    assert!(preview_html(&app).contains("Read full thread"));
+    run(&mut app, Action::FeedbackRead("f1".into()));
+    let (_, request) = ops(&sent).remove(0);
+    thread.abridged = false;
+    thread.item.context = "Old context".into();
+    answer(&mut app, &request, true, &serde_json::to_string(&thread).unwrap());
+    assert!(preview_html(&app).contains("Old context"));
+    page.feedback[0].rev += 1;
+    receive(&mut app, demo::of(vec![page]));
+    assert!(!preview_html(&app).contains("Old context"));
+    assert!(ops(&sent).is_empty());
+}
+
+#[test]
+fn feedback_search_finds_a_quote_inside_a_collapsed_thread_and_keeps_reply_target() {
+    use canvas_model::works::feedback::{Entry, Item, Kind, Note, Passage, State, Thread};
+    let mut page = demo::paint_app();
+    page.feedback_enabled = true;
+    let thread = |id: &str, title: &str, quote: &str| Thread {
+        id: id.into(), state: State::New, item: Item { kind: Kind::Report, id: title.into(), title: title.into(), ..Default::default() },
+        passage: Some(Passage { start: 4, quote: quote.into() }),
+        notes: vec![Entry { note: Note { text: "Where is the comparison?".into(), ..Default::default() }, ..Default::default() }], ..Default::default()
+    };
+    page.feedback = vec![thread("f2", "Friday", "Build time"), thread("f1", "Monday", "Weekly totals")];
+    let (mut app, sent) = shown(vec![page]);
+    go(&mut app, Screen::Feedback, "");
+    let view = preview_html(&app);
+    assert!(view.contains("Monday") && view.contains("Build time") && !view.contains("Weekly totals"));
+    key(&mut app, KeyCode::Char('f'));
+    type_(&mut app, "weekly");
+    key(&mut app, KeyCode::Enter);
+    let view = screen(&mut app, 120, 40);
+    assert!(view.contains("Weekly totals") && !view.contains("Friday"), "{view}");
+    assert!(ops(&sent).is_empty());
+    key(&mut app, KeyCode::Char('i'));
+    assert!(screen(&mut app, 120, 40).contains("Monday"));
+    type_(&mut app, "Keep this");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(ops(&sent)[0].0["post"]["id"], "f1");
+    app.works.feedback_search = "long query ".repeat(30);
+    assert!(text(&app, 36).iter().all(|l| crate::paint::text_width(l) <= 36));
+}
+
+#[test]
 fn feedback_list_filters_resolved_threads_and_replies_to_the_selected_one() {
     use canvas_model::works::feedback::{Entry, Item, Kind, Note, State, Thread};
     let mut page = demo::paint_app();

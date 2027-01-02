@@ -174,6 +174,7 @@ pub enum Op {
     QueueMany { factory: String, todos: Vec<String>, act: QueueAct },
     Feedback { factory: String, post: Box<super::feedback::Submission> },
     FeedbackAnswer { factory: String, id: String, rev: u64, acted: bool, text: String },
+    FeedbackRead { factory: String, id: String, rev: u64 },
 }
 
 /// So many todos in one [`Op::QueueMany`].

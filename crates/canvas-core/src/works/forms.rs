@@ -83,6 +83,7 @@ pub enum What {
     NeedNote(String),
     LoopFeedback(String),
     Feedback(Box<Submission>),
+    FeedbackSearch,
     /// A note in a round: words, a picture, the build.
     Note(String),
     Round,
@@ -202,6 +203,17 @@ impl Form {
         let mut form = Form::new(What::Feedback(post), "Feedback", &about, fields, "Send feedback");
         form.picks.push(Pick::new("Reaction", &["✎ Comment", "+ Useful", "− Not useful"], at));
         form
+    }
+
+    pub fn describe_reply(&mut self, page: &canvas_model::works::FactoryPage) {
+        if let What::Feedback(post) = &self.what && let Submission::Reply { id, .. } = &**post
+            && let Some(t) = page.feedback.iter().find(|t| t.id == *id) {
+            self.text = format!("Reply · {} · {}", t.item.title, t.notes.last().map_or("", |e| e.note.text.as_str()));
+        }
+    }
+
+    pub fn feedback_search(query: &str) -> Form {
+        Form::new(What::FeedbackSearch, "Search feedback", "Search titles, item IDs, quotes, comments and attachments. Leave empty to clear.", vec![entry("Find", "Words or item ID", query)], "Apply")
     }
 
     /// A note of a round; `build`: the one of the note before.
@@ -350,7 +362,7 @@ fn submit(app: &mut App, form: &mut Form) -> Outcome {
     let factory = page.id.clone();
     let group = page.group.clone();
     let first = form.value(0);
-    let words = !matches!(form.what, What::Feedback(_) | What::Round | What::NeedNote(_) | What::Budget(_) | What::Claim(_) | What::Hold(_) | What::Filter { .. });
+    let words = !matches!(form.what, What::FeedbackSearch | What::Feedback(_) | What::Round | What::NeedNote(_) | What::Budget(_) | What::Claim(_) | What::Hold(_) | What::Filter { .. });
     if first.trim().is_empty() && words {
         form.focus = 0;
         form.error = Some(
@@ -379,6 +391,11 @@ fn submit(app: &mut App, form: &mut Form) -> Outcome {
     }
     let now = data::now(app);
     let sent = match &form.what {
+        What::FeedbackSearch => {
+            app.works.feedback_search = first.trim().to_lowercase();
+            super::feedback::reset(app);
+            true
+        }
         What::Feedback(post) => {
             if !page.feedback_enabled || data::condition(app) != data::Condition::Shown {
                 form.error = Some("Not connected to this factory. Your draft is here.".into());
@@ -504,6 +521,7 @@ pub(super) fn give_back(app: &mut App, pending: &super::send::Pending, why: &str
         _ => return,
     };
     form.factory = pending.factory.clone();
+    if let Some(page) = app.works.factory(&form.factory) { form.describe_reply(page); }
     if let What::NotRight(todo) = &form.what {
         // The person reads the todo of now before the words go out again.
         form.rev = app.works.factory(&form.factory).and_then(|page| super::rev_of(page, todo));

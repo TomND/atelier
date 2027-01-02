@@ -44,6 +44,8 @@ data! {
         pub passage: Option<Passage>,
         pub state: State,
         pub notes: Vec<Entry>,
+        /// Only set on a compact page. The service store always has the full thread.
+        pub abridged: bool,
     }
 }
 

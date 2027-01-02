@@ -186,11 +186,14 @@ fn factory_lead_terminal_runs_the_interactive_stand_in_with_live_context() {
     let factory = key(CANVAS, "g1");
     window.does(json!({"op":"feedback","factory":factory,"post":{"kind":"start","item":{"kind":"report","id":"report-1","title":"Digest"},"note":{"reaction":"comment","text":"Compare the weekly totals"}}}));
     let thread = window.factory("feedback on the owner page", |p| p.feedback.first().cloned());
+    let full = window.does(json!({"op":"feedback_read", "factory":factory, "id":thread.id, "rev":thread.rev}));
+    assert_eq!(serde_json::from_str::<canvas_model::works::feedback::Thread>(&full).unwrap(), thread);
     wait("lead notified without copying the owner's comment to the project", &|| std::fs::read_to_string(&context).is_ok_and(|s| s.contains(&thread.id) && !s.contains("Compare the weekly totals")));
     let reply = canvas_agents::prs_cli::ask_from(&sandbox.instance.home, "works.decide", &id,
         json!({"factory":factory,"decision":{"op":"feedback_answer","id":thread.id,"rev":thread.rev,"acted":true,"text":"Added the comparison."}})).unwrap().unwrap();
     assert!(reply.ok, "{}", reply.message);
     window.factory("lead answered the exact thread", |p| p.feedback.iter().find(|t| t.id == thread.id && t.notes.len() == 2 && t.notes[1].lead && t.notes[1].note.text == "Added the comparison.").map(|_| ()));
+    assert!(!window.op(json!({"op":"feedback_read", "factory":factory, "id":thread.id, "rev":thread.rev})).0);
     std::fs::write(folder.join("guide.md"), "Check the introduction.").unwrap();
     wait("refresh without input", &|| std::fs::read_to_string(&context).is_ok_and(|s| s.contains("Check the introduction.")));
     assert_eq!(std::fs::read_to_string(&events).unwrap(), initial);

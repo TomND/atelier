@@ -138,7 +138,7 @@ pub fn send(app: &mut App, op: Op) -> bool {
     // when the person sends it again.
     let asked = asked_as(&op);
     let request = app.works.unanswered.iter().find(|(_, of)| **of == asked).map(|(id, _)| id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    app.works.unanswered.insert(request.clone(), asked);
+    if !matches!(op, Op::FeedbackRead { .. }) { app.works.unanswered.insert(request.clone(), asked); }
     let mut message = serde_json::json!({ "action": "works", "request": request, "op": op });
     if let Op::Tell { kind: canvas_model::works::TellKind::Chat, text, .. } = &op {
         message["lead_context"] = super::mentions::context(app, text).into();
@@ -189,6 +189,16 @@ fn long(message: &str) -> bool {
 /// The service's answer to a request of this window.
 pub(crate) fn on_answer(app: &mut App, request: &str, ok: bool, message: &str) {
     let late = app.works.unanswered.remove(request).is_some() && !app.works.pending.contains_key(request);
+    if let Some(Pending { what: What::Works(Op::FeedbackRead { factory, id, rev }), .. }) = app.works.pending.get(request) {
+        let current = app.works.factory(factory).is_some_and(|p| p.feedback_enabled && p.feedback.iter().any(|t| t.id == *id && t.rev == *rev));
+        let full = serde_json::from_str::<canvas_model::works::feedback::Thread>(message).ok()
+            .filter(|t| ok && current && t.id == *id && t.rev == *rev && !t.abridged);
+        if let Some(t) = full { app.works.feedback_full = Some((factory.clone(), t)); }
+        else { app.notify(if ok { "Feedback changed. Open the latest thread." } else { message }, true); }
+        app.works.pending.remove(request);
+        app.needs_draw = true;
+        return;
+    }
     if late {
         // The person was told that nothing came: now it is known.
         let said = message.trim();

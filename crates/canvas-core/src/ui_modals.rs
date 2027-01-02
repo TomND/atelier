@@ -121,7 +121,7 @@ const WORKS_HELP: &[(&str, &str)] = &[
     ("H", "HTML or text in the GUI"),
     ("C on Overview", "factory chat · /request queues a task"),
     ("I / A", "feedback / ask the lead about this item"),
-    ("F", "filter (on Queue)"),
+    ("F", "filter Queue or search Feedback"),
     ("/", "tell the factory (Tab: what it is)"),
     ("Esc", "leave the input · back to Overview"),
     ("Factory: the signs", ""),

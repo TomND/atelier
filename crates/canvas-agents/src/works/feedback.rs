@@ -15,6 +15,10 @@ pub fn read(home: &Path, key: &str) -> Result<Vec<Thread>, String> {
     store(home, key).get()
 }
 
+pub fn show(home: &Path, key: &str, id: &str) -> Result<Thread, String> {
+    read(home, key)?.into_iter().find(|t| t.id == id).ok_or_else(|| "No such feedback thread.".into())
+}
+
 pub enum Post {
     Start { item: Item, passage: Option<Passage>, note: Note },
     Reply { id: String, note: Note },
@@ -126,6 +130,18 @@ pub(super) fn memory(home: &Path, key: &str, id: &str) -> Vec<super::person::Tol
 mod tests {
     use super::*;
     use crate::works::{person, testing::Temp};
+
+    #[test]
+    fn feedback_show_reads_only_the_requested_thread_and_refuses_unknown_ids() {
+        let temp = Temp::new("feedback-show");
+        let start = |id: &str| Post::Start { item: Item { kind: Kind::Run, id: id.into(), ..Default::default() }, passage: None, note: Note { reaction: Reaction::Useful, ..Default::default() } };
+        let id = write(&temp, "k", start("r1"), 1).unwrap();
+        write(&temp, "k", start("r2"), 2).unwrap();
+        let thread = show(&temp, "k", &id).unwrap();
+        assert_eq!(thread.item.id, "r1");
+        assert!(!thread.abridged);
+        assert!(show(&temp, "k", "unknown").is_err());
+    }
 
     #[test]
     fn a_busy_lead_gets_one_turn_and_its_answer_is_attached_once() {

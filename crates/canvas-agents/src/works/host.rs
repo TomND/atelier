@@ -61,8 +61,8 @@ const ONLY_WINDOW: &str = "decide this in a window of Atelier or from a named se
 /// Whether `op` may come from there: what gives power, and what a person
 /// decides, only from a window. Less work is always allowed.
 pub fn allowed(op: &Op, via: &Via) -> Result<(), String> {
-    if matches!(op, Op::Feedback { .. }) && !matches!(via, Via::Window) {
-        return Err("Only the owner's window can post feedback.".into());
+    if matches!(op, Op::Feedback { .. } | Op::FeedbackRead { .. }) && !matches!(via, Via::Window) {
+        return Err("Only the owner's window can read or post feedback here.".into());
     }
     if matches!(op, Op::FeedbackAnswer { .. }) && !matches!(via, Via::Agent(_)) {
         return Err("Only the factory lead can answer feedback.".into());
@@ -362,6 +362,16 @@ impl Host {
         // consume the person's request id or displace a previous answer.
         if let Err(why) = allowed(op, via) {
             return no(why);
+        }
+        // A private read neither consumes a request ID nor enters answers.json.
+        if let Op::FeedbackRead { factory, id, rev } = op {
+            if self.factories.get(factory).is_none_or(|(reg, _)| reg.canvas != canvas) { return no("Choose a factory on this canvas."); }
+            return super::feedback::show(&self.home, factory, id).and_then(|thread| {
+                if thread.rev != *rev { return Err("Feedback changed. Open the latest thread.".into()); }
+                let text = serde_json::to_string(&thread).map_err(|e| e.to_string())?;
+                if text.len() > 512 * 1024 { return Err(format!("Read the full history with atelier factory feedback show {id}")); }
+                Ok(text)
+            }).into();
         }
         // The engine accepts an owner decision, not arbitrary worker output.
         // Attribute it here, after checking the caller and before looking up a retry.
@@ -1055,6 +1065,7 @@ fn factory_of(op: &Op) -> Option<&str> {
         | Op::LoopFeedback { factory, .. }
         | Op::Feedback { factory, .. }
         | Op::FeedbackAnswer { factory, .. }
+        | Op::FeedbackRead { factory, .. }
         | Op::Control { factory, .. }
         | Op::PinTile { factory, .. }
         | Op::Disconnect { factory }
@@ -1375,6 +1386,13 @@ mod tests {
         let all = super::super::feedback::read(&host.home, &factory).unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].notes.len(), 1);
+        let read = Op::FeedbackRead { factory: factory.clone(), id: all[0].id.clone(), rev: 1 };
+        assert!(allowed(&read, &Via::Network).is_err());
+        assert!(allowed(&read, &Via::Agent("worker".into())).is_err());
+        assert!(!host.op("post", &read, &Via::Window, &Actor::human(), "c2").ok);
+        let full = host.op("read", &read, &Via::Window, &Actor::human(), "c1");
+        assert_eq!(serde_json::from_str::<canvas_model::works::feedback::Thread>(&full.message).unwrap(), all[0]);
+        assert!(!host.answers.get().unwrap().iter().any(|(id, _)| id == "read"));
         assert!(host.runs(&factory).unwrap().factory.state().runs.is_empty());
         let reply = Op::FeedbackAnswer { factory, id: all[0].id.clone(), rev: 1, acted: true, text: "done".into() };
         assert!(allowed(&reply, &Via::Window).is_err());

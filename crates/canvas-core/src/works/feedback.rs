@@ -142,30 +142,61 @@ pub(super) fn saved(app: &mut App, factory: String, post: &Submission, receipt: 
         let id: String = item.id.chars().filter(|c| c.is_ascii_alphanumeric() || "-_:".contains(*c)).take(100).collect();
         format!(" about {:?} {id}", item.kind)
     }).unwrap_or_default();
-    let message = format!("Owner feedback-{number}{about}. Read the item, passage and conversation with `atelier factory feedback list`. Reply in that thread with `atelier factory feedback reply feedback-{number} REV TEXT` or `acted` with evidence. Use the latest revision. Feedback is not approval. Never repeat work.");
+    let message = format!("Owner feedback-{number}{about}. Read the item, passage and conversation with `atelier factory feedback show feedback-{number}`. Reply in that thread with `atelier factory feedback reply feedback-{number} REV TEXT` or `acted` with evidence. Use the latest revision. Feedback is not approval. Never repeat work.");
     super::lead::feedback(app, factory, &message);
 }
 
-fn visible(t: &Thread, filter: &str) -> bool {
-    match filter {
+pub(super) fn reset(app: &mut App) {
+    app.works.scroll.remove(&Screen::Feedback);
+    app.works.selected.remove(&Screen::Feedback);
+    app.works.target = None;
+    app.works.button = None;
+}
+
+fn visible(app: &App, t: &Thread) -> bool {
+    let matches = match app.works.feedback_filter.as_str() {
         "all" => true,
         "new" => t.state == State::New,
         "seen" => t.state == State::Seen,
         "acted" => t.state == State::Acted,
         _ => t.state != State::Acted,
-    }
+    };
+    let query = &app.works.feedback_search;
+    let contains = |s: &str| s.to_lowercase().contains(query);
+    matches && (query.is_empty() || contains(&t.item.title) || contains(&t.item.id) || contains(&t.id)
+        || t.passage.as_ref().is_some_and(|p| contains(&p.quote))
+        || t.notes.iter().any(|e| contains(&e.note.text) || contains(&e.note.attachment)))
+}
+
+fn expanded<'a>(app: &'a App, page: &FactoryPage, t: &'a Thread) -> &'a Thread {
+    app.works.feedback_full.as_ref().filter(|(factory, full)| t.abridged && *factory == page.id && full.id == t.id && full.rev == t.rev).map_or(t, |(_, full)| full)
 }
 
 pub(super) fn key(app: &mut App, ask: bool) {
     let Some(page) = data::current(app).filter(|p| p.feedback_enabled) else { return };
     let action = if app.works.screen == Screen::Feedback {
         let selected = app.works.selected.get(&Screen::Feedback);
-        let Some(t) = page.feedback.iter().find(|t| selected.is_none_or(|id| id == &t.id) && visible(t, &app.works.feedback_filter)) else { return };
+        let Some(t) = page.feedback.iter().map(|t| expanded(app, page, t)).find(|t| selected.is_none_or(|id| id == &t.id) && visible(app, t)) else { return };
         if ask { Action::AskItem(Box::new(t.item.clone())) } else { reply(&t.id) }
     } else if let Some(item) = selected(app, page) {
         if ask { Action::AskItem(Box::new(item)) } else { start(item) }
     } else { return app.notify("Select an item first.", false) };
     super::run(app, action);
+}
+
+fn original(page: &FactoryPage, item: &Item) -> Option<Button> {
+    let id = &item.id;
+    let (label, action) = match item.kind {
+        Kind::Report => ("Open report", Action::OpenReport(id.clone())),
+        Kind::Brief => ("Overview", overview::show(Screen::Overview, "")),
+        Kind::Need if page.need(id).is_some() => ("Open question", overview::show(Screen::Needs, id)),
+        Kind::Round => ("Open note", overview::show(Screen::Round, id)),
+        Kind::Loop if page.loops.iter().any(|l| l.id == item.loop_id) => ("Open loop", overview::show(Screen::Loops, &item.loop_id)),
+        Kind::Step => ("Open in Tasks", Action::GoTasks(id.clone())),
+        Kind::Run | Kind::Transcript if page.runs.iter().chain(&page.failed).any(|r| r.id == *id) => ("View run", Action::ViewRun(id.clone())),
+        _ => return None,
+    };
+    Some(Button::new(label, action))
 }
 
 pub(super) fn rows(app: &App, page: &FactoryPage, width: u16) -> (Rows, Rows) {
@@ -176,10 +207,27 @@ pub(super) fn rows(app: &App, page: &FactoryPage, width: u16) -> (Rows, Rows) {
         let name = if key == filter { format!("● {label}") } else { label.into() };
         Button::new(&name, Action::FeedbackFilter(key.into()))
     }).collect());
-    let mut count = 0;
-    for t in page.feedback.iter().filter(|t| visible(t, filter)) {
-        count += 1;
-        body.item(rows::Item { id: t.id.clone(), text: format!("{:?} · {}", t.item.kind, t.item.title), right: t.state.label().into(), open: Some(reply(&t.id)), ..Default::default() });
+    let shown: Vec<_> = page.feedback.iter().map(|t| expanded(app, page, t)).filter(|t| visible(app, t)).collect();
+    let query = &app.works.feedback_search;
+    let label = if query.is_empty() { "Search (F)".into() } else { format!("Find: {} (F)", crate::paint::truncate(&rows::clean(query), width.saturating_sub(12) as usize)) };
+    let noun = if shown.len() == 1 { "thread" } else { "threads" };
+    head.links(&format!("{} {noun} · newest first", shown.len()), vec![(&label, Action::FeedbackSearch)]);
+    let selected = app.works.selected.get(&Screen::Feedback).filter(|id| shown.iter().any(|t| t.id == id.as_str())).or_else(|| shown.first().map(|t| &t.id));
+    if page.feedback.iter().any(|t| t.abridged) {
+        head.text("Large history · search covers summaries. Open a thread for the full conversation.", fg(GRAY));
+    }
+    for gap in page.gaps.iter().filter(|s| s.contains("feedback list")) { head.text(gap, fg(GRAY)); }
+    if shown.is_empty() { body.text("No matching threads. Press I on a Factory item to leave feedback.", fg(GRAY)); }
+    for t in shown {
+        let current = selected == Some(&t.id);
+        let detail = t.notes.last().filter(|_| !current).map(|e| {
+            let who = if e.lead { "Lead" } else { e.note.reaction.label() };
+            format!("{who} · {}", crate::paint::truncate(&rows::clean(&e.note.text), width.saturating_sub(18) as usize))
+        }).unwrap_or_default();
+        body.item(rows::Item { id: t.id.clone(), glyph: if current { "▾" } else { "▸" }, text: format!("{:?} · {}", t.item.kind, t.item.title), right: t.state.label().into(), detail, open: Some(Action::FeedbackSelect(t.id.clone())), ..Default::default() });
+        if !current { continue; }
+        if t.abridged { body.buttons(vec![Button::new("Read full thread", Action::FeedbackRead(t.id.clone()))]); }
+        if !t.item.context.is_empty() { body.whole(&t.item.context, fg(GRAY)); }
         if let Some(p) = &t.passage { body.quote(&p.quote, fg(GRAY)); }
         for entry in &t.notes {
             let note = &entry.note;
@@ -190,10 +238,9 @@ pub(super) fn rows(app: &App, page: &FactoryPage, width: u16) -> (Rows, Rows) {
         }
         let mut actions = vec![Button::new("Reply", reply(&t.id))];
         if !page.chat.agent.is_empty() { actions.push(Button::new("Ask about this", Action::AskItem(Box::new(t.item.clone())))); }
-        if t.item.kind == Kind::Report { actions.push(Button::new("Open report", Action::OpenReport(t.item.id.clone()))); }
+        actions.extend(original(page, &t.item));
         body.buttons(actions);
         body.gap();
     }
-    if count == 0 { body.text("No matching threads. Press I on a Factory item to leave feedback.", fg(GRAY)); }
     (head, body)
 }

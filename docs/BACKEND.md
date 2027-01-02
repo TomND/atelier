@@ -799,6 +799,13 @@ The prompt names the thread and item. The lead reads the private store via
 so a busy lead can catch up without replaying terminal input. Draft-specific
 upload IDs keep a late attachment from entering another feedback form.
 
+When the page exceeds its size budget, the service sends summaries
+(`Thread.abridged`, absent by default), then omits resolved threads before cutting
+live work. `FeedbackRead` returns the full JSON thread in a private Works answer
+only to the requesting owner window, scoped to the canvas and revision. The
+read bypasses the saved action receipts. Older clients ignore the summary flag;
+older services never send it and refuse the new operation.
+
 `FactoryPage.chat` is optional JSON. Only when the service advertises an
 approved agent does the client offer `TellKind::Chat`. Nameless connections
 get no chat history. The factory's `asks.json` keeps turns and the provider

@@ -1414,12 +1414,19 @@ the comment stays **New** for the lead to pick up later. A reaction is never a
 vote to start a step.
 
 **Factory → Feedback** lists open threads newest first. Filter by **New**,
-**Seen**, **Acted on** or **All**. Select a thread and press `I` to reply.
+**Seen**, **Acted on** or **All**. Click a title or use ↑/↓ to expand just that
+conversation. `F` searches the visible history by title, ID, passage, comment
+or attachment. Apply an empty search to clear it. `I` replies to the selected
+thread. Use **Open report**, **Open question**, **Open loop** or **View run**
+to return to the source while it is available. On very large pages,
+**Read full thread** retrieves the original messages
+behind a summary without starting the lead.
 The five most recent comments for an agent loop, including feedback on its
 reports, go to its next run.
 
 **Feedback for the lead.** `atelier factory feedback list --factory KEY` reads
-the factory's threads as JSON, newest first. Each carries its item, any selected
+the factory's threads as JSON, newest first. `atelier factory feedback show ID
+--factory KEY` reads one thread. Each carries its item, any selected
 passage and the conversation. The lead can acknowledge a thread with `atelier
 factory feedback seen ID REV --factory KEY`, answer with `reply ID REV TEXT`,
 or describe a completed change with `acted ID REV TEXT`. Use the current `rev`

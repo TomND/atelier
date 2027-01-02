@@ -15,6 +15,12 @@ const USAGE: &str = "usage: atelier factory status (--format json) · factory me
 pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String>, chat: (Option<String>, Option<String>), json: bool) -> Result<()> {
     let flag = |name: &str| flags.iter().any(|f| f == name);
     match words {
+        ["feedback", "show", id] => {
+            let key = key(home, &of(factory))?;
+            let thread = super::feedback::show(home, &key, id).map_err(anyhow::Error::msg)?;
+            println!("{}", serde_json::to_string_pretty(&thread)?);
+            Ok(())
+        }
         ["feedback", "list"] => {
             let key = key(home, &of(factory))?;
             let threads = super::feedback::read(home, &key).map_err(anyhow::Error::msg)?;

@@ -130,6 +130,8 @@ pub struct State {
     pub factory: String,
     pub screen: Screen,
     feedback_filter: String,
+    feedback_search: String,
+    feedback_full: Option<(String, canvas_model::works::feedback::Thread)>,
     /// What the queue shows.
     pub(crate) queue: queue::Filter,
     /// Which finished work shows.
@@ -310,6 +312,9 @@ pub enum Action {
     LoopFeedback(String),
     Feedback(Box<canvas_model::works::feedback::Submission>),
     FeedbackFilter(String),
+    FeedbackSearch,
+    FeedbackSelect(String),
+    FeedbackRead(String),
     AskItem(Box<canvas_model::works::feedback::Item>),
     ReaderFeedback { factory: String, item: Box<canvas_model::works::feedback::Item>, passage: Option<canvas_model::works::feedback::Passage>, ask: bool },
     NewGoal,
@@ -445,7 +450,10 @@ pub fn run(app: &mut App, action: Action) {
     let factory = data::current(app).map(|f| f.id.clone()).unwrap_or_default();
     match action {
         Action::Show { factory: other, screen, item } => {
-            if screen == Screen::Feedback { app.works.feedback_filter = if item.is_empty() { String::new() } else { "all".into() }; }
+            if screen == Screen::Feedback {
+                app.works.feedback_filter = if item.is_empty() { String::new() } else { "all".into() };
+                app.works.feedback_search.clear();
+            }
             let factory = if other.is_empty() { factory } else { other };
             app.navigate(Space::Works, NavTarget::Works { factory, screen, item });
         }
@@ -553,13 +561,26 @@ pub fn run(app: &mut App, action: Action) {
         }
         Action::NextNeed => needs::next(app),
         Action::Feedback(post) => {
-            if ready(app) && data::current(app).is_some_and(|p| p.feedback_enabled) { form(app, forms::Form::feedback(post)); }
+            if ready(app) && let Some(page) = data::current(app).filter(|p| p.feedback_enabled) {
+                let mut draft = forms::Form::feedback(post);
+                draft.describe_reply(page);
+                form(app, draft);
+            }
+        }
+        Action::FeedbackSearch => form(app, forms::Form::feedback_search(&app.works.feedback_search)),
+        Action::FeedbackRead(id) => {
+            if let Some(t) = data::current(app).filter(|p| p.feedback_enabled).and_then(|p| p.feedback.iter().find(|t| t.id == id && t.abridged)) {
+                data::send(app, Op::FeedbackRead { factory, id, rev: t.rev });
+            }
+        }
+        Action::FeedbackSelect(id) => {
+            app.works.selected.insert(Screen::Feedback, id);
+            app.works.reveal = true;
+            app.works.button = None;
         }
         Action::FeedbackFilter(filter) => {
             app.works.feedback_filter = filter;
-            app.works.scroll.remove(&Screen::Feedback);
-            app.works.selected.remove(&Screen::Feedback);
-            app.works.target = None;
+            feedback::reset(app);
         }
         Action::AskItem(item) => feedback::ask(app, &item),
         Action::ReaderFeedback { factory, item, passage, ask } => feedback::open(app, factory, *item, passage, ask),
@@ -1121,6 +1142,7 @@ fn page_key(app: &mut App, key: &KeyEvent) -> bool {
         KeyCode::Char('n' | 'N') => run(app, Action::NextNeed),
         KeyCode::Char('v' | 'V') => run(app, Action::View { working: !app.works.working }),
         KeyCode::Char('f' | 'F') if screen == Screen::Queue => run(app, Action::QueueFilter { clear: false }),
+        KeyCode::Char('f' | 'F') if screen == Screen::Feedback => run(app, Action::FeedbackSearch),
         KeyCode::Char('f' | 'F') if app.works.drawn.buttons.iter().any(|(a, _)| *a == Action::FinishedFilter { clear: false }) => run(app, Action::FinishedFilter { clear: false }),
         KeyCode::Char(c @ '1'..='4') if screen == Screen::Needs => needs::digit(app, c as u8 - b'1'),
         KeyCode::Char(c @ ('g' | 'G' | 'b' | 'B')) if judges => match round::ready_todo(app) {

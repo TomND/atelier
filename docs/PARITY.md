@@ -253,6 +253,10 @@ report selection and dashboard checks. Row 66b opens and cancels a feedback draf
 The feedback form accepts a service path in either client. GUI drop and Ctrl+V
 also upload a file or screenshot. The stand-in lead test checks the reply on
 the page and after service restart.
+The HTML and text lists share single-thread expansion, `F` search, `I` reply
+and navigation back to the source. The feedback snapshots cover the populated
+and narrow empty states. Golden runs capture `factory-feedback-html.look.png`
+with a quoted conversation and a second, collapsed thread for visual review.
 
 Factory lead: native providers use the canvas terminal tile in both full and
 side layouts. Row 66b covers the legacy page. Both clients share Ctrl+L, multiline editing, recall, the

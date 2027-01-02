@@ -447,7 +447,8 @@ fn steady(ui: &GuiDriver, dir: &Path, name: &str, masks: &[PxRect]) -> Result<Im
 /// of this document at the pane's actual size before comparing pixels.
 fn dashboard_capture(ui: &GuiDriver, dir: &Path, class: &str) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
-    let eval = format!("String(!!document.querySelector('main.{class}') && document.scripts.length === 0 && document.readyState === 'complete')");
+    let selector = if class == "feedback" { "main[data-screen=feedback]".to_owned() } else { format!("main.{class}") };
+    let eval = format!("String(!!document.querySelector('{selector}') && document.scripts.length === 0 && document.readyState === 'complete')");
     loop {
         let state = ui.request(json!({"cmd":"webview"}))?;
         if state["visible"] == true && state["report"].as_str().is_some_and(|id| id.starts_with("dashboard/"))
@@ -834,6 +835,22 @@ fn demo_shots(shots: &mut Shots) -> Result<()> {
     ui.send(b"\x05")?;
     ui.wait("the note in Source", Duration::from_secs(10), |t| t.contains("# Golden note") && t.contains("[[Plan]]"))?;
     shots.shot(&ui, "notebook-source", &|_: &GuiDriver| vec![status_figures()]);
+
+    // Exercise the live-capability layout without enabling writes on the demo.
+    ui.send(&crate::selftest::ctrl_digit(4))?;
+    ui.wait("Factory for feedback", Duration::from_secs(10), |t| t.contains("FACTORIES"))?;
+    let shown = tree(&ui)?;
+    let factory = shown["spaces"]["works"]["factory"].as_str().filter(|id| !id.is_empty()).unwrap_or("paint");
+    let page = json!({"factories":[{"id":factory,"name":"Paint app","source":"engine","fresh":{"from":"live"},"round_label":"Review","feedback_enabled":true,
+        "feedback":[{"id":"feedback-2","state":"seen","item":{"kind":"report","id":"weekly","title":"Weekly results"},"passage":{"quote":"The build is faster."},
+            "notes":[{"note":{"reaction":"comment","text":"How much faster?"}},{"lead":true,"note":{"text":"Two seconds. I will add the comparison."}}]},
+            {"id":"feedback-1","state":"new","item":{"kind":"loop","id":"daily","title":"Daily checks"},"notes":[{"note":{"reaction":"useful","text":"Keep the trend chart."}}]}]}]});
+    anyhow::ensure!(ui.request(json!({"cmd":"works","page":page}))?["ok"] == true, "feedback fixture rejected");
+    ui.wait("Feedback sidebar", Duration::from_secs(10), |t| t.contains("Feedback") && t.contains("Review") && !t.contains("Feedback round"))?;
+    let (x, y) = ui.find_in("Feedback", crate::selftest::SIDEBAR.0, crate::selftest::SIDEBAR.1).context("feedback sidebar row")?;
+    click(&ui, "left", (x as f64 + 0.5, y as f64 + 0.5))?;
+    ui.wait("feedback thread and summary", Duration::from_secs(10), |t| t.contains("How much faster?") && t.contains("Daily checks"))?;
+    dashboard_capture(&ui, &shots.goldens, "feedback")?;
 
     let _ = ui.request(json!({ "cmd": "quit" }));
     let _ = ui.wait_exit(Duration::from_secs(10));
