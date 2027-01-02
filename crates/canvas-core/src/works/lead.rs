@@ -231,6 +231,7 @@ pub(crate) fn started(app: &mut App, id: &str) {
 }
 
 fn finish(app: &mut App, id: &str, d: Delivery, note: &str) {
+    super::threads::first_title(app, id, &d.draft);
     app.works.pinned_context.remove(id);
     app.works.no_context.remove(id);
     let history = app.works.history.entry(id.into()).or_default();

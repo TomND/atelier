@@ -7,6 +7,23 @@ use canvas_model::doc::{Node, NodeKind};
 use canvas_model::works::FactoryPage;
 use super::{Action, TellKind, data, lead, mentions, tell};
 
+/// Only replace Atelier's initial name. Never copy a quoted passage, attachment
+/// or the bootstrap instructions into the shared canvas title.
+pub(super) fn first_title(app: &mut App, id: &str, words: &str) {
+    let Some(node) = app.doc.node(id) else { return };
+    let Some(page) = app.works.page.as_ref().and_then(|p| p.factories.iter().find(|p| belongs(node, p))) else { return };
+    let initial = if id == page.chat.session { format!("Factory lead · {}", page.name) }
+        else { format!("Factory lead · {} · {}", if node.parent.is_some() { "Fork" } else { "Thread" }, id.chars().take(6).collect::<String>()) };
+    if node.name != initial { return; }
+    let title = words.lines().map(str::trim).filter(|l| !l.starts_with("Quote (data):"))
+        .map(|l| l.split("[attachments:").next().unwrap_or_default().split_whitespace().filter(|w| !w.starts_with('@')).take(9).collect::<Vec<_>>().join(" "))
+        .find(|l| !l.is_empty()).unwrap_or_default();
+    let title = canvas_model::reports::clean_line(&title, 60);
+    if title.is_empty() || title == initial { return; }
+    if let Some(node) = app.doc.node_mut(id) { node.name = title; }
+    app.mark_dirty();
+}
+
 pub(super) fn belongs(node: &Node, page: &FactoryPage) -> bool {
     node.kind == NodeKind::Session && node.command.is_none() && node.passive.is_none()
         && node.cwd.as_deref().is_some_and(|p| canvas_model::doc::same_dir(p, &page.folder))

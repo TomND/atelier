@@ -1420,6 +1420,8 @@ Choose **Threads** to see saved and live sessions, times and recent actions.
 **+ New thread** starts a separate agent in the group folder; **Fork thread**
 uses the provider's fork or a copy of its history. When a native ID is not yet
 available the new thread gets a handover. Selecting a thread only views it.
+The first composer message replaces the default box name with a short title.
+Quoted passages and attachment paths stay out of it. Later messages keep your edits.
 **Thread activity** shows the latest service receipts across threads.
 On every Factory screen, Ctrl+L focuses the composer. Shift+Enter
 adds a line, Enter sends, Up recalls messages and Down restores your draft.

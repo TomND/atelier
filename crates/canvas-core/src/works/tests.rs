@@ -1083,6 +1083,27 @@ fn lead_terminal_context_stays_with_a_draft_when_the_page_changes() {
 }
 
 #[test]
+fn lead_thread_title_comes_from_the_first_message_and_respects_renames() {
+    let (mut app, _sent, id) = lead_window();
+    let original = app.doc.node(&id).unwrap().name.clone();
+    tell::text(&mut app, "Quote (data): “old line”\nCheck the print margins [attachments: secret.png]\nMore detail");
+    tell::submit(&mut app);
+    assert_eq!(app.doc.node(&id).unwrap().name, original);
+    app.on_service(ServiceMsg::Terminals(vec![crate::protocol::TermInfo { id: id.clone(), alive: true, started_ms: 9, ..Default::default() }]));
+    assert_eq!(app.doc.node(&id).unwrap().name, "Check the print margins");
+    app.doc = serde_json::from_str(&serde_json::to_string(&app.doc).unwrap()).unwrap();
+    threads::first_title(&mut app, &id, "Second message");
+    assert_eq!(app.doc.node(&id).unwrap().name, "Check the print margins");
+    app.doc.node_mut(&id).unwrap().name = "Agent rename".into();
+    threads::first_title(&mut app, &id, "Third message");
+    assert_eq!(app.doc.node(&id).unwrap().name, "Agent rename");
+    run(&mut app, Action::NewThread(false));
+    let child = lead::id(&app).unwrap().to_string();
+    threads::first_title(&mut app, &child, "@run:r3 Why did the check fail?");
+    assert_eq!(app.doc.node(&child).unwrap().name, "Why did the check fail?");
+}
+
+#[test]
 fn lead_header_keeps_two_rows_for_a_connected_side_panel() {
     let (mut app, sent, id) = lead_window();
     app.terms.insert(id.clone(), crate::protocol::TermInfo { id, alive: true, ..Default::default() });
