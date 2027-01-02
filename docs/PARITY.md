@@ -269,6 +269,10 @@ with a quoted conversation and a second, collapsed thread for visual review.
 **Show passage** uses the same formatted text in both clients. The report test
 selects the second of two identical passages and reopens it at a narrower width.
 
+Factory beside canvas: `factory_split_shares_selection_live_runs_and_one_terminal`
+checks both renderers; Windows golden capture writes `factory-beside-canvas.look.png`
+with the HTML child composited at its actual bounds. Picture review pending integration.
+
 Factory lead: native providers use the canvas terminal tile in both full and
 side layouts. Row 66b checks thread entry points and the legacy page; desktop
 rerun pending integration. Both clients share Ctrl+L, multiline editing, recall, the

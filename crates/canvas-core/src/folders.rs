@@ -97,6 +97,15 @@ impl App {
         }
         let mut chips = Vec::new();
         let chip = |label: &str, action: Action, lit: bool| Chip { label: label.to_owned(), action, lit, attention: false };
+        if let Some(factory) = self.factory_of(&group.id).filter(|p| p.chat.terminal) {
+            let label = if compact { " ◈ ".into() } else { " ◈ Factory beside canvas ".to_owned() };
+            chips.push(chip(&label, Action::Works(crate::works::Action::Split(factory.id.clone())), true));
+            if self.canvas_level() == crate::levels::Level::Near {
+                let needs = if compact { format!(" ◆{} ", factory.needs_total) } else { format!(" ◆ Needs you {} ", factory.needs_total) };
+                chips.push(chip(&needs, Action::Works(crate::works::Action::Show { factory: factory.id.clone(), screen: crate::works::Screen::Needs, item: String::new() }), true));
+                chips.push(chip(" Health ", Action::OpenWorks { factory: factory.id.clone(), target: canvas_model::works::PageTarget::Health }, true));
+            }
+        }
         // A title and one summary line leave no interior for individual runs.
         if self.group_screen(group).3 <= 3 && let Some(factory) = self.factory_of(&group.id) {
             let count = self.live_count(factory);

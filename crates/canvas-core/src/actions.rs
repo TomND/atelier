@@ -174,6 +174,7 @@ impl App {
             ],
         );
         if let Some(page) = self.factory_of(id) {
+            menu.1.insert(1, item("Factory beside canvas", "", Action::Works(crate::works::Action::Split(page.id.clone())), true));
             menu.1.insert(1, item("Live runs", "", Action::FactoryRuns { factory: page.id.clone(), offset: 0 }, true));
         }
         menu

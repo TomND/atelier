@@ -1506,6 +1506,27 @@ impl Win {
                 }
                 json!({ "ok": true })
             }
+            // The demo normally keeps the example pages separate from the shell group.
+            "factory_split" if self.app.demo => {
+                if command["close"] == true {
+                    self.app.works.split = false;
+                    self.app.doc.ui.tiled = true;
+                    self.app.needs_draw = true;
+                    return Some(json!({"ok":true}));
+                }
+                let mut page = canvas_core::works::demo::paint_app();
+                if let Some(group) = self.app.doc.groups.iter_mut().find(|g| g.id == "g-demo") {
+                    group.name.clone_from(&page.name);
+                    (group.w, group.h) = (144, 70);
+                    page.group.clone_from(&group.id);
+                }
+                self.app.works.factory.clone_from(&page.id);
+                self.app.works.page = Some(canvas_core::works::demo::of(vec![page]));
+                self.app.works.split = true;
+                self.app.doc.ui.tiled = false;
+                self.app.needs_draw = true;
+                json!({"ok":true})
+            }
             // A page of factories as the service would send it (invented, for tests).
             "works" => match serde_json::from_value(command["page"].clone()) {
                 Ok(page) => {
@@ -1801,7 +1822,7 @@ impl Win {
                 }
                 crate::os::webview::WebEvent::Key(key) => {
                     // F6 moves the keyboard on: out of the page, to where the core puts it.
-                    if key.code == canvas_core::input::KeyCode::F(6) {
+                    if key.code == canvas_core::input::KeyCode::F(6) || key.code == canvas_core::input::KeyCode::Char('l') && self.app.space == canvas_core::spaces::Space::Works {
                         self.web.blur();
                     }
                     self.key_input(key);

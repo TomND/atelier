@@ -149,7 +149,7 @@ impl App {
             return if pinch { Latched::Nothing } else { Latched::Dialog };
         }
         // The Notebook and Tasks: their areas, never the session canvas behind them.
-        if self.space != Space::Canvas {
+        if self.space != Space::Canvas && !(self.layout.factory_page.is_some() && rect_contains(self.layout.canvas, cx, cy)) {
             return if self.in_space_area(cx, cy) { Latched::Space(cx, cy) } else { Latched::Nothing };
         }
         if rect_contains(self.layout.sidebar, cx, cy) {

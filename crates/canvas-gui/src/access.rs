@@ -203,9 +203,14 @@ pub fn items(app: &App, view: &View, chrome: &Buffer, overlay: &Buffer, grid: &G
             let s = model.rect_to_screen(bx.rect);
             b.items[i].click = Some((s.x + (s.w / 2.0).min(3.0), s.y + s.h / 2.0));
         }
-    } else if app.space != canvas_core::spaces::Space::Canvas {
+        for row in &model.live_runs {
+            let i = b.add(canvas_id, &format!("run/{:?}", row.action), Role::Button, row.text.clone(), b.cells(row.rect));
+            b.clickable(i, row.rect);
+        }
+    }
+    if app.space != canvas_core::spaces::Space::Canvas {
         // The Notebook's or Tasks' main area: its lines (it is drawn from cells).
-        let area = layout.canvas;
+        let area = layout.factory_page.unwrap_or(layout.canvas);
         let main = b.add(ROOT, "space", Role::Group, app.space.name().to_owned(), b.cells(area));
         let main_id = b.items[main].id;
         for y in area.y..area.bottom() {

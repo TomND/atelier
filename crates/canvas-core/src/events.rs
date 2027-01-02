@@ -1055,11 +1055,11 @@ impl App {
                 // clickable UI); drags stay a canvas text selection.
                 self.send(ClientMsg::Click { id, col: anchor.0, row: anchor.1, button: 0, mods: 0 });
             }
-            Drag::Nodes { moved: false, click: Some(id), .. } => self.view_node(&id),
+            Drag::Nodes { moved: false, click: Some(id), .. } => if !crate::works::split::select_node(self, &id) { self.view_node(&id); },
             Drag::Group { moved: false, id, .. } => self.open_group(&id),
             Drag::Pan { moved: false, group: Some(group), .. } => match self.card_row_at(x, y) {
                 // The view stays where it is: the row is under the pointer.
-                Some(Action::Open(id)) => self.view_node(&id),
+                Some(Action::Open(id)) => if !crate::works::split::select_node(self, &id) { self.view_node(&id); },
                 Some(action) => self.run(action),
                 None => self.select_group(&group),
             },

@@ -13,6 +13,8 @@ pub(super) struct Delivery {
     draft: String,
     waiting: Option<String>,
     since: Instant,
+    sent_ms: u64,
+    echoed: bool,
     paste: Option<(Instant, u64)>,
 }
 
@@ -21,6 +23,17 @@ pub(super) struct Receipt {
     pub note: String,
     pub error: bool,
     recover: Option<String>,
+    answer: Option<AnswerWatch>,
+}
+
+#[derive(Clone, Debug)]
+struct AnswerWatch {
+    sent: Instant,
+    sent_ms: u64,
+    words: String,
+    checked: u64,
+    reading: bool,
+    next: Instant,
 }
 
 pub(super) fn pin(app: &mut App) {
@@ -44,7 +57,7 @@ pub(super) fn plain(app: &App) -> String {
 }
 
 fn receipt(app: &mut App, id: &str, note: String, error: bool, recover: Option<String>) {
-    app.works.receipts.insert(id.into(), Receipt { note, error, recover });
+    app.works.receipts.insert(id.into(), Receipt { note, error, recover, answer: None });
     app.needs_draw = true;
 }
 
@@ -84,8 +97,12 @@ fn header(app: &App, width: u16) -> super::rows::Rows {
     let status = if !app.connected { "! Offline" } else if app.owned_alive(id) { "● Connected" } else if app.launching.contains_key(id) { "⋯ Starting" } else { "○ Not connected" };
     head.title(&format!(">_ Factory lead · {status}"), buttons(app, id));
     let updated = data::current(app).map_or(0, |p| p.chat.context_ms);
-    let age = if updated == 0 { "Context age unknown".into() } else { format!("Context updated {} ago", crate::paths::format_age(updated, data::now(app))) };
-    head.title(&format!("{} · Private · {age}", id.chars().take(8).collect::<String>()), vec![super::rows::Button::new("■ Stop turn", Action::LeadStop)]);
+    let age = if updated == 0 { "Context age unknown".into() } else { format!("Context {} ago", crate::paths::format_age(updated, data::now(app))) };
+    use super::rows::Button;
+    let mut controls = vec![Button::new("Find", Action::LeadFind)];
+    if !app.owned_alive(id) && !app.launching.contains_key(id) { controls.push(Button::new("Start / Resume", Action::LeadStart)); }
+    controls.push(Button::new("■ Stop turn", Action::LeadStop).off_when(!app.owned_alive(id), "The terminal is not running."));
+    head.title(&format!("Private · {age}"), controls);
     head
 }
 
@@ -113,12 +130,11 @@ pub(crate) fn draw_full(app: &mut App, buf: &mut ratatui::buffer::Buffer, canvas
     tell::draw(app, buf, Rect { y: canvas.bottom() - height, height, ..canvas })
 }
 
-pub(super) fn buttons(app: &App, id: &str) -> Vec<super::rows::Button> {
+pub(super) fn buttons(app: &App, _id: &str) -> Vec<super::rows::Button> {
     use super::rows::Button;
-    vec![Button::new(if app.owned_alive(id) { "Focus" } else { "Start / Resume" }, Action::LeadStart),
-        Button::new("Find", Action::LeadFind), Button::new("Threads", Action::Threads), Button::new("+ New thread", Action::NewThread(false)),
+    vec![Button::new("Threads", Action::Threads),
         if full(app) { Button::new("Side panel", Action::LeadPanel(true)) } else { Button::new("Full screen ↗", Action::Chat(true)) },
-        Button::new("Show box", Action::ViewNode(id.into())), Button::new("Close", Action::LeadPanel(false))]
+        Button::new("Close", Action::LeadPanel(false))]
 }
 
 pub(super) fn focus(app: &mut App) {
@@ -167,7 +183,7 @@ fn send(app: &mut App, factory: String, id: String, text: Option<String>, feedba
     let starting = app.launching.contains_key(&id) || app.preparing.contains(&id) || app.bus.restore.as_ref().is_some_and(|r| r.is_resuming(&id));
     let busy = app.owned_alive(&id) && matches!(app.node_status(node), crate::status::Status::Working | crate::status::Status::Waiting);
     if !feedback && panel(app).is_none() { super::run(app, Action::LeadPanel(true)); }
-    let mut delivery = Delivery { factory, feedback, draft: if feedback { String::new() } else { app.works.tell.input.text.clone() }, paste: None, waiting: None, since: Instant::now() };
+    let mut delivery = Delivery { factory, feedback, draft: if feedback { String::new() } else { app.works.tell.input.text.clone() }, paste: None, waiting: None, since: Instant::now(), sent_ms: data::now(app), echoed: false };
     if starting || busy && text.is_some() {
         if text.is_some() {
             delivery.waiting = text;
@@ -198,6 +214,7 @@ fn send(app: &mut App, factory: String, id: String, text: Option<String>, feedba
 }
 
 fn paste(app: &mut App, id: &str, mut delivery: Delivery, text: String) {
+    delivery.sent_ms = data::now(app);
     let started = app.terms[id].started_ms;
     if !app.queue(ClientMsg::Input { id: id.into(), input: Input::Paste(text) }) { return refuse(app, id, "Terminal input unavailable"); }
     delivery.paste = Some((Instant::now(), started));
@@ -246,6 +263,7 @@ pub(crate) fn started(app: &mut App, id: &str) {
 
 fn finish(app: &mut App, id: &str, d: Delivery, note: &str) {
     if d.feedback { return receipt(app, id, note.into(), false, None); }
+    super::threads::first_title(app, id, &d.draft);
     app.works.pinned_context.remove(id);
     app.works.no_context.remove(id);
     let history = app.works.history.entry(id.into()).or_default();
@@ -257,23 +275,76 @@ fn finish(app: &mut App, id: &str, d: Delivery, note: &str) {
         let key = (id.into(), tell::kind_name(TellKind::Chat));
         if app.works.drafts.get(&key).is_some_and(|s| s.text == d.draft) { app.works.drafts.remove(&key); }
     }
-    receipt(app, id, note.into(), false, Some(d.draft));
+    let note = if d.echoed { "✓ In terminal · Waiting for agent" } else { note };
+    receipt(app, id, note.into(), false, Some(d.draft.clone()));
+    if let Some(r) = app.works.receipts.get_mut(id) {
+        r.answer = Some(AnswerWatch { sent: d.since, sent_ms: d.sent_ms, words: d.draft, checked: 0, reading: false, next: Instant::now() });
+    }
 }
 
 pub(crate) fn frame(app: &mut App, id: &str) {
     if app.works.delivery.get(id).is_some_and(|d| d.waiting.is_some()) { advance(app, id, Instant::now()); }
-    if let Some(r) = app.works.receipts.get_mut(id) && let Some(words) = &r.recover && let Some(view) = app.views.get(id) {
+    let words = app.works.delivery.get(id).filter(|d| d.paste.is_some() && !d.echoed).map(|d| &d.draft)
+        .or_else(|| app.works.receipts.get(id)?.recover.as_ref());
+    if let Some(words) = words && let Some(view) = app.views.get(id) {
         let probe = words.split_whitespace().collect::<String>();
         let visible: String = view.lines.iter().flatten().flat_map(|run| run.text.split_whitespace()).collect();
         if !probe.is_empty() && visible.contains(&probe) {
-            r.note = "✓ In terminal · Check the reply here".into();
-            r.recover = None;
+            if let Some(d) = app.works.delivery.get_mut(id) { d.echoed = true; }
+            else if let Some(r) = app.works.receipts.get_mut(id) {
+                r.note = "✓ In terminal · Waiting for agent".into();
+                r.recover = None;
+            }
         }
     }
 }
 
+/// Working can mean only a tool call or a user event. Require assistant text
+/// after the current prompt, never a changed screen, spinner or progress flag.
+pub(super) fn answered(entries: &[canvas_model::transcript::Entry], words: &str, since: u64) -> bool {
+    use canvas_model::transcript::EntryKind;
+    let Some(at) = entries.iter().rposition(|e| e.kind == EntryKind::User) else { return false };
+    let user = &entries[at];
+    let text = user.text.replace("\r\n", "\n");
+    let text = text.split_once("\n\nOwner message: ").map_or(text.as_str(), |(_, body)| body);
+    let prompt = text.split_once("\n\nThe owner looks at: ").map_or(text, |(prompt, _)| prompt);
+    user.ms >= since && user.ms != 0 && prompt.trim() == words.trim() && entries[at + 1..].iter().any(|e| {
+        e.kind == EntryKind::Assistant && !e.failed && !e.text.trim().is_empty() && (e.ms == 0 || e.ms >= user.ms)
+    })
+}
+
+fn check_answer(app: &mut App, now: Instant) {
+    use canvas_model::agent::{agent_of, native_id};
+    let Some(id) = panel(app) else { return };
+    let Some(watch) = app.works.receipts.get(id).and_then(|r| r.answer.as_ref()) else { return };
+    if watch.reading || now < watch.next || !app.connected || !app.owned_alive(id) { return; }
+    let Some(node) = app.doc.node(id) else { return };
+    let Some(summary) = app.summary(node) else { return };
+    let event = summary.last_event_ms.max(summary.finished_ms.unwrap_or_default());
+    if event < watch.sent_ms || event <= watch.checked { return; }
+    let request = crate::rpc::Request::Transcript { agent: agent_of(node), session: native_id(node).into(), cwd: node.cwd.clone(), parent: None, agent_key: None, limit: 32 };
+    let id = id.to_owned();
+    let (sent, since, words) = (watch.sent, watch.sent_ms, watch.words.clone());
+    let watch = app.works.receipts.get_mut(&id).unwrap().answer.as_mut().unwrap();
+    watch.reading = true;
+    watch.checked = event;
+    watch.next = now + Duration::from_millis(500);
+    app.in_background(move |backend| backend.transcript(request).map(|t| answered(&t.entries, &words, since)).ok(), move |result| crate::app::AppEvent::Run(Box::new(move |app| {
+        let Some(r) = app.works.receipts.get_mut(&id) else { return };
+        let Some(watch) = r.answer.as_mut().filter(|w| w.sent == sent) else { return };
+        watch.reading = false;
+        if result == Some(true) {
+            r.note = "✓ Agent started its answer".into();
+            r.answer = None;
+            r.recover = None;
+            app.needs_draw = true;
+        }
+    })));
+}
+
 pub(super) fn tick(app: &mut App, now: Instant) {
     for id in app.works.delivery.keys().cloned().collect::<Vec<_>>() { advance(app, &id, now); }
+    check_answer(app, now);
 }
 
 fn advance(app: &mut App, id: &str, now: Instant) {

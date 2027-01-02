@@ -618,7 +618,7 @@ pub fn draw_canvas(app: &mut App, buf: &mut Buffer, area: Rect) {
     app.layout.hits.extend(badge_hits);
     for row in app.live_rows(&cards, area) {
         row.draw(buf, clip);
-        app.layout.hits.push(row.hit());
+        app.layout.hits.extend(row.hits());
     }
 
     if let Some(Drag::Rubber { start, now, .. }) = &app.drag {
@@ -1086,7 +1086,7 @@ pub fn canvas_model(app: &mut App, area: Rect) -> CanvasModel {
     }
     model.effects = effects;
     app.layout.hits.extend(chip_hits);
-    app.layout.hits.extend(model.live_runs.iter().map(crate::group_cards::LiveRow::hit));
+    app.layout.hits.extend(model.live_runs.iter().flat_map(crate::group_cards::LiveRow::hits));
     app.levels.places = None;
     model
 }
