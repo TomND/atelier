@@ -94,6 +94,26 @@ fn check_at(name: &str, app: &mut App, size: (u16, u16)) {
 }
 
 #[test]
+fn feedback_thread() {
+    use canvas_model::works::feedback::{Entry, Item, Kind, Note, Passage, Reaction, State, Thread};
+    let mut page = demo::paint_app();
+    page.feedback_enabled = true;
+    page.chat.agent = "writer".into();
+    page.feedback.push(Thread {
+        id: "feedback-1".into(), state: State::Seen,
+        item: Item { kind: Kind::Report, id: "r1".into(), title: "Weekly results".into(), ..Default::default() },
+        passage: Some(Passage { start: 32, quote: "The build is faster.".into() }),
+        notes: vec![
+            Entry { note: Note { reaction: Reaction::Comment, text: "How much faster?".into(), ..Default::default() }, ..Default::default() },
+            Entry { lead: true, note: Note { text: "Two seconds. I will add the comparison.".into(), ..Default::default() }, ..Default::default() },
+        ], ..Default::default()
+    });
+    let mut app = on(page);
+    show(&mut app, Screen::Feedback, "feedback-1");
+    check_at("feedback", &mut app, SMALL);
+}
+
+#[test]
 fn a_normal_morning() {
     check("calm", &mut on(demo::paint_app()));
 }

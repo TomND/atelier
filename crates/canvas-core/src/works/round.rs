@@ -107,7 +107,8 @@ fn notes(app: &App, page: &FactoryPage, round: &RoundView, rows: &mut Rows) {
             }
         }
         for note in of {
-            let item = line(app, page, note, rows.width);
+            let mut item = line(app, page, note, rows.width);
+            if page.feedback_enabled { item.buttons.extend(super::feedback::buttons(page, super::feedback::round_item(note))); }
             rows.item(item);
         }
     }

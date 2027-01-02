@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use canvas_model::todos::{Level, NewTodo, TodoOp, VerdictKind};
+use canvas_model::works::feedback::{Note, Reaction, Submission};
 use canvas_model::works::{BudgetMode, ControlAct, Op, QueueAct, StandingAct, Unconnected};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -81,6 +82,7 @@ pub enum What {
     /// The note that goes with the answer to an ask.
     NeedNote(String),
     LoopFeedback(String),
+    Feedback(Box<Submission>),
     /// A note in a round: words, a picture, the build.
     Note(String),
     Round,
@@ -186,6 +188,21 @@ impl Form {
         Form::new(What::LoopFeedback(id.into()), "Tell this loop", &clean(name), vec![entry("Tell it", "For example: less of this", "")], "Send")
     }
 
+    pub fn feedback(post: Box<Submission>) -> Form {
+        let (about, note) = match &*post {
+            Submission::Start { item, passage, note } => {
+                let about = passage.as_ref().map_or_else(|| item.title.clone(), |p| format!("“{}” · {}", p.quote, item.title));
+                (about, note)
+            }
+            Submission::Reply { id, note } => (format!("Reply to {id}"), note),
+        };
+        let fields = vec![entry("Comment", "What should the lead know?", &note.text), entry("Attach file", "Screenshot or file path on the service", &note.attachment)];
+        let at = match note.reaction { Reaction::Useful => 1, Reaction::NotUseful => 2, _ => 0 };
+        let mut form = Form::new(What::Feedback(post), "Feedback", &about, fields, "Send feedback");
+        form.picks.push(Pick::new("Reaction", &["✎ Comment", "+ Useful", "− Not useful"], at));
+        form
+    }
+
     /// A note of a round; `build`: the one of the note before.
     pub fn note(round: &str, build: &str) -> Form {
         let fields = vec![entry("What you see", "One thing, in your words", ""), entry("Picture", "A path; or drop a file here", ""), entry("Build", "The version you try", build)];
@@ -252,7 +269,7 @@ impl Form {
 
     /// The field that a dropped picture goes to.
     fn picture(&mut self) -> Option<&mut TextInput> {
-        matches!(self.what, What::Note(_)).then_some(())?;
+        matches!(self.what, What::Note(_) | What::Feedback(_)).then_some(())?;
         self.fields.get_mut(1).map(|f| &mut f.input)
     }
 }
@@ -331,7 +348,7 @@ fn submit(app: &mut App, form: &mut Form) -> Outcome {
     let factory = page.id.clone();
     let group = page.group.clone();
     let first = form.value(0);
-    let words = !matches!(form.what, What::Round | What::NeedNote(_) | What::Budget(_) | What::Claim(_) | What::Hold(_) | What::Filter { .. });
+    let words = !matches!(form.what, What::Feedback(_) | What::Round | What::NeedNote(_) | What::Budget(_) | What::Claim(_) | What::Hold(_) | What::Filter { .. });
     if first.trim().is_empty() && words {
         form.focus = 0;
         form.error = Some(
@@ -360,6 +377,22 @@ fn submit(app: &mut App, form: &mut Form) -> Outcome {
     }
     let now = data::now(app);
     let sent = match &form.what {
+        What::Feedback(post) => {
+            if !page.feedback_enabled || data::condition(app) != data::Condition::Shown {
+                form.error = Some("Not connected to this factory. Your draft is here.".into());
+                return Outcome::Keep;
+            }
+            let reaction = match form.picked(0) { 1 => Reaction::Useful, 2 => Reaction::NotUseful, _ => Reaction::Comment };
+            let attachment = form.value(1).trim().to_owned();
+            if reaction == Reaction::Comment && first.trim().is_empty() && attachment.is_empty() {
+                form.error = Some("Write a comment, attach a file or choose a reaction.".into());
+                return Outcome::Keep;
+            }
+            let mut post = post.clone();
+            let (Submission::Start { note, .. } | Submission::Reply { note, .. }) = &mut *post;
+            *note = Note { reaction, text: first, attachment };
+            data::send(app, Op::Feedback { factory, post })
+        }
         What::TakeOver => false,
         What::Budget(agent) => {
             let (mode, end) = (MODES[form.picked(0).min(MODES.len() - 1)].0, form.picked(1));
@@ -458,6 +491,7 @@ fn handover(factory: &str, path: &str, now: u64) -> Result<Confirm, String> {
 pub(super) fn give_back(app: &mut App, pending: &super::send::Pending, why: &str) {
     use super::send::What as Sent;
     let mut form = match &pending.what {
+        Sent::Works(Op::Feedback { post, .. }) => Form::feedback(post.clone()),
         Sent::Works(Op::AskBack { need, text, .. }) => with(Form::ask_back(need, ""), &[text]),
         Sent::Works(Op::LoopFeedback { id, text, .. }) => with(Form::loop_feedback(id, ""), &[text]),
         Sent::Works(Op::RoundNote { round, words, picture, build, .. }) => with(Form::note(round, build), &[words, picture]),
@@ -508,7 +542,7 @@ fn with(mut form: Form, values: &[&String]) -> Form {
 
 /// A note of a round is being written: a dropped file is its picture.
 pub fn wants_picture(app: &App) -> bool {
-    matches!(app.modals.last(), Some(Modal::Works(dialog)) if matches!(&**dialog, Dialog::Form(form) if matches!(form.what, What::Note(_))))
+    matches!(app.modals.last(), Some(Modal::Works(dialog)) if matches!(&**dialog, Dialog::Form(form) if matches!(form.what, What::Note(_) | What::Feedback(_))))
 }
 
 /// Files dropped while a note is written: the first one is its picture.
@@ -590,7 +624,13 @@ pub(super) fn draw(app: &mut App, buf: &mut Buffer, screen: Rect, dialog: &Dialo
             }
             for (i, pick) in form.picks.iter().enumerate() {
                 let i = form.fields.len() + i;
-                draw_pick(buf, ctx, rect, y, pick, i, form.focus == i);
+                if matches!(form.what, What::Feedback(_)) && rect.width >= 63 {
+                    put(buf, rect.x as i32 + 3, y, "Reaction", base(fg(GRAY)), rect);
+                    let mut x = rect.x as i32 + 18;
+                    for (at, label) in pick.options.iter().enumerate() {
+                        x = button(buf, ctx, x, y, label, pick.at == at, form.focus == i, 2 + at, rect);
+                    }
+                } else { draw_pick(buf, ctx, rect, y, pick, i, form.focus == i); }
                 y += 2;
             }
             if let Some(error) = &form.error {
@@ -773,6 +813,11 @@ pub(super) fn mouse(app: &mut App, dialog: &mut Dialog, mouse: MouseEvent, hit: 
             }
         }
         Dialog::Form(form) => match pressed {
+            Some(AppHit::Button(i @ 2..=4)) if matches!(form.what, What::Feedback(_)) => {
+                form.picks[0].at = i - 2;
+                form.focus = 0;
+                form.error = None;
+            }
             Some(AppHit::Button(0)) => return submit(app, form),
             Some(AppHit::Button(_)) => return Outcome::Close,
             Some(AppHit::ListRow(i)) => {

@@ -785,6 +785,9 @@ loops read the newest five owner notes across this store and **Tell it**;
 the service derives these at prompt time so saving feedback takes one write.
 
 `FactoryPage.feedback` is optional JSON and excluded from look-only pages.
+`feedback_enabled` advertises the operation to owner windows on connected
+factories. It defaults to false. The report reader counts Unicode characters
+in the formatted text with CRLF between rows and keeps the exact quote.
 Old windows ignore it; old services refuse `Feedback` and `FeedbackAnswer`.
 Only a window can post owner feedback. A terminal answer requires the configured
 lead session of that factory and the current revision. Scripted leads receive a

@@ -535,6 +535,7 @@ behaviour, shortcuts, and agent-specific details.
 | Todo canvas: pan, zoom, every board | drag the background, wheel; Alt+wheel; corner **− + Fit** | Ctrl+arrows; `+` `-`; `F` |
 | Factory: next question · answer · Good / Not right · calm or working view · tell the factory | the buttons on the page | `N` · `1`-`4` · `G` / `B` · `V` · `/` |
 | Factory: filter the queue or the finished results | **Filter** | `F` |
+| Factory or report: comment, react, ask the lead | **Feedback** · **Ask about this** | `I` · `A` (opens a draft); in a report `P` selects a passage, ↑↓ moves, Shift+↑↓ extends |
 | GUI: zoom the whole window, including HTML, or reset to 100%. Saved per window. With terminal focus Ctrl stays with the program; Command still zooms on macOS. | Canvas wheel zoom and plain `+` / `-` remain separate | `Ctrl+=` or `Ctrl++` · `Ctrl+-` · `Ctrl+0` (Command on macOS) |
 | Factory: switch the GUI between the HTML dashboard and text | The working view includes stage details, decision buttons, request progress, unread threads and goal evidence. Arrows and paging in the app use the text grid. | `H` |
 | Help | toolbar `?` | `?` |
@@ -1393,6 +1394,20 @@ is taken over. The state of a chat says when the last message came, not whether 
 program that reads it runs.
 
 ## Factories
+
+**Feedback.** Select an item on a connected Factory page or open a report.
+Press `I` for **Feedback**. Write a comment, attach a screenshot or file by
+dropping it into the form or entering its service path, or Tab to **Reaction** and press ←/→ for
+**Useful** or **Not useful**. Enter sends. In a report, press `P` to select
+lines in the formatted text first. The thread keeps the passage, its position
+and that edition of the report. `A` opens a draft about the item when the
+factory has a lead. A report without a group or factory uses the sole connected
+factory when there is one.
+
+**Factory → Feedback** lists open threads newest first. Filter by **New**,
+**Seen**, **Acted on** or **All**. Select a thread and press `I` to reply.
+The five most recent comments for an agent loop, including feedback on its
+reports, go to its next run.
 
 **Feedback for the lead.** `atelier factory feedback list --factory KEY` reads
 the factory's threads as JSON, newest first. Each carries its item, any selected

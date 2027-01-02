@@ -32,6 +32,7 @@ use crate::ui_modals::Ctx;
 pub mod data;
 pub mod demo;
 mod examples;
+pub(crate) mod feedback;
 mod finished;
 mod forms;
 mod goals;
@@ -72,11 +73,12 @@ pub enum Screen {
     Rules,
     Outbox,
     Health,
+    Feedback,
 }
 
 impl Screen {
     /// In the sidebar's order.
-    pub const ALL: [Screen; 9] = [Screen::Overview, Screen::Round, Screen::Needs, Screen::Goals, Screen::Queue, Screen::Loops, Screen::Rules, Screen::Outbox, Screen::Health];
+    pub const ALL: [Screen; 10] = [Screen::Overview, Screen::Round, Screen::Needs, Screen::Goals, Screen::Queue, Screen::Loops, Screen::Rules, Screen::Outbox, Screen::Health, Screen::Feedback];
 
     /// Its name in the sidebar (a factory has its own word for a round).
     pub fn name(self, page: &FactoryPage) -> String {
@@ -90,6 +92,7 @@ impl Screen {
             Screen::Rules => "Rules & skills".into(),
             Screen::Outbox => "Outbox".into(),
             Screen::Health => "Health".into(),
+            Screen::Feedback => "Feedback".into(),
         }
     }
 
@@ -104,6 +107,7 @@ impl Screen {
             Screen::Rules => "rules",
             Screen::Outbox => "outbox",
             Screen::Health => "health",
+            Screen::Feedback => "feedback",
         }
     }
 
@@ -122,6 +126,7 @@ pub struct State {
     /// The factory shown (its key; empty or gone: the first).
     pub factory: String,
     pub screen: Screen,
+    feedback_filter: String,
     /// What the queue shows.
     pub(crate) queue: queue::Filter,
     /// Which finished work shows.
@@ -293,6 +298,10 @@ pub enum Action {
     Undo(String),
     Loop { id: String, act: LoopAct },
     LoopFeedback(String),
+    Feedback(Box<canvas_model::works::feedback::Submission>),
+    FeedbackFilter(String),
+    AskItem(Box<canvas_model::works::feedback::Item>),
+    ReaderFeedback { factory: String, item: Box<canvas_model::works::feedback::Item>, ask: bool },
     NewGoal,
     PinTile { tile: String, on: bool },
     Control(ControlAct),
@@ -332,6 +341,7 @@ impl Action {
         use Action::*;
         matches!(
             self,
+            Feedback(_) |
             Answer { .. } | AnswerLines { .. } | AskBack(_) | NeedNote(_) | Reopen(_) | Propose { .. } | Good(_) | NotRight(_) | GoodAsk(_) | GoodMany { .. } | EndRound(_) | Undo(_) | Loop { .. } | LoopFeedback(_) | PinTile { .. } | Control(_) | StopNow(_) | Send(_) | Grant { .. } | TakeOver | EndStanding(_) | QueueAsk { .. } | QueueMany { .. } | BudgetAsk(_) | ClaimAsk(_) | DisconnectAsk
         )
     }
@@ -353,6 +363,7 @@ fn refused(app: &App, action: &Action) -> bool {
         return false;
     }
     match action {
+        Action::Feedback(_) | Action::AskItem(_) => true,
         Action::Answer { .. } | Action::AnswerLines { .. } | Action::GoodAsk(_) | Action::GoodMany { .. } | Action::Grant { .. } | Action::TakeOver | Action::Connect(_) | Action::Example { .. } | Action::Loop { act: LoopAct::Up, .. } | Action::Control(ControlAct::EndEmergency) => true,
         // A pause can end from here, a stop cannot.
         Action::Control(ControlAct::Resume) => data::current(app).is_some_and(|page| page.emergency || page.state == RunState::Stopped),
@@ -424,6 +435,7 @@ pub fn run(app: &mut App, action: Action) {
     let factory = data::current(app).map(|f| f.id.clone()).unwrap_or_default();
     match action {
         Action::Show { factory: other, screen, item } => {
+            if screen == Screen::Feedback { app.works.feedback_filter = if item.is_empty() { String::new() } else { "all".into() }; }
             let factory = if other.is_empty() { factory } else { other };
             app.navigate(Space::Works, NavTarget::Works { factory, screen, item });
         }
@@ -504,6 +516,17 @@ pub fn run(app: &mut App, action: Action) {
             if open { app.set_focus(Focus::Canvas); }
         }
         Action::NextNeed => needs::next(app),
+        Action::Feedback(post) => {
+            if ready(app) && data::current(app).is_some_and(|p| p.feedback_enabled) { form(app, forms::Form::feedback(post)); }
+        }
+        Action::FeedbackFilter(filter) => {
+            app.works.feedback_filter = filter;
+            app.works.scroll.remove(&Screen::Feedback);
+            app.works.selected.remove(&Screen::Feedback);
+            app.works.target = None;
+        }
+        Action::AskItem(item) => feedback::ask(app, &item),
+        Action::ReaderFeedback { factory, item, ask } => feedback::open(app, factory, *item, None, ask),
         Action::TellStart(kind) => {
             if data::current(app).is_none() {
                 return app.notify("Choose a factory first.", false);
@@ -897,7 +920,11 @@ fn page_rows(app: &App, width: u16) -> rows::Rows {
         Screen::Rules => (rules::head(app, page, width), rules::rows(app, page, width)),
         Screen::Outbox => (outbox::head(app, page, width), outbox::rows(app, page, width)),
         Screen::Health => (health::head(app, page, width), health::rows(app, page, width)),
+        Screen::Feedback => feedback::rows(app, page, width),
     };
+    if page.feedback_enabled && !app.works.chat_open && matches!(app.works.screen, Screen::Needs | Screen::Loops | Screen::Queue | Screen::Overview) && let Some(item) = feedback::selected(app, page) {
+        head.buttons(feedback::buttons(page, item));
+    }
     let off = data::off(app, page);
     if app.works.screen == Screen::Overview && !app.works.chat_open && !page.chat.agent.is_empty() {
         head.buttons(vec![rows::Button::new("Factory chat", Action::Chat(true))]);
@@ -1010,6 +1037,7 @@ fn page_key(app: &mut App, key: &KeyEvent) -> bool {
     let page = app.works.drawn.height.saturating_sub(1) as i32;
     let judges = matches!(screen, Screen::Round | Screen::Needs);
     match key.code {
+        KeyCode::Char(c @ ('i' | 'I' | 'a' | 'A')) => feedback::key(app, c.eq_ignore_ascii_case(&'a')),
         KeyCode::Char('h' | 'H') => app.works.native = !app.works.native,
         KeyCode::Char('c' | 'C') if screen == Screen::Overview => run(app, Action::Chat(true)),
         KeyCode::Esc if app.works.chat_open => run(app, Action::Chat(false)),

@@ -248,6 +248,10 @@ fixed-size chips) have these checks, on a separate canvas of the sandbox
 
 ## Last run
 
+Factory feedback: Windows 53240477398 passed the service and scripted lead
+tests. The shared composer, thread list, report selection and dashboard checks
+are pending Windows verification. Row 66b opens and cancels a feedback draft.
+
 The shared Factory working view and canvas use the same live state and
 transcript viewer. `working_view_uses_the_canvas_state_and_transcript_for_a_boxless_worker`
 checks a held worker, the factory key and run id, and that viewing starts nothing.

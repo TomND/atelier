@@ -1020,6 +1020,111 @@ fn asks_show_once_in_the_inbox() {
 // ---------- the working view and tiles ----------
 
 #[test]
+fn feedback_from_a_transcript_keeps_its_factory_and_run() {
+    let mut page = demo::paint_app();
+    page.feedback_enabled = true;
+    let factory = page.id.clone();
+    let (mut app, sent) = shown(vec![page]);
+    app.factory_output(factory.clone(), Some("r42".into()), 0);
+    let Some(Modal::Viewer(v)) = app.modals.last_mut() else { panic!("transcript") };
+    v.set_text("Build failed", false);
+    key(&mut app, KeyCode::Char('i'));
+    type_(&mut app, "Explain this");
+    key(&mut app, KeyCode::Enter);
+    let posts = ops(&sent);
+    assert_eq!(posts[0].0["factory"], factory);
+    assert_eq!(posts[0].0["post"]["item"]["id"], "r42");
+    assert_eq!(posts[0].0["post"]["item"]["context"], "Build failed");
+    assert!(matches!(app.modals.last(), Some(Modal::Viewer(_))));
+}
+
+#[test]
+fn report_feedback_anchors_the_selected_edition_even_outside_the_factory_space() {
+    let mut page = demo::paint_app();
+    page.feedback_enabled = true;
+    let factory = page.id.clone();
+    let (mut app, sent) = shown(vec![page]);
+    app.switch_space(Space::Canvas);
+    app.on_reports(&serde_json::json!({"version":1,"reports":[{"id":"a","title":"Trend","format":"markdown","kind":"report","created_ms":demo::NOW,"stored_ms":demo::NOW,"group":"g-paint"}],"total":1,"unread":1}).to_string());
+    app.side_view = crate::side::SideView::Reports;
+    app.set_focus(Focus::Sidebar);
+    app.list_sel = app.build_list().iter().position(|row| matches!(row.item, crate::side::ItemRef::Report(_))).unwrap();
+    key(&mut app, KeyCode::Char('i'));
+    assert!(screen(&mut app, 120, 40).contains("Send feedback"));
+    key(&mut app, KeyCode::Esc);
+    app.open_report("a");
+    let Some(Modal::Report(v)) = app.modals.last_mut() else { panic!("report") };
+    v.content = Some(Arc::new(crate::reports_model::Content { id: "a".into(), format: crate::reports_model::Format::Markdown, body: "Costs fell.\n\nCosts fell.".into() }));
+    screen(&mut app, 120, 40);
+    ops(&sent);
+    key(&mut app, KeyCode::Char('p'));
+    key(&mut app, KeyCode::End);
+    key(&mut app, KeyCode::Char('i'));
+    type_(&mut app, "By how much?");
+    key(&mut app, KeyCode::Enter);
+    let posts = ops(&sent);
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].0["factory"], factory);
+    let post = &posts[0].0["post"];
+    assert_eq!(post["item"]["id"], "a");
+    assert_eq!(post["passage"]["quote"], "Costs fell.");
+    assert!(post["passage"]["start"].as_u64().unwrap() > 0);
+    assert!(matches!(app.modals.last(), Some(Modal::Report(_))));
+}
+
+#[test]
+fn feedback_keeps_the_loop_and_attachment_when_a_send_is_refused() {
+    let mut page = demo::paint_app();
+    page.feedback_enabled = true;
+    page.chat.agent = "writer".into();
+    let (mut app, sent) = shown(vec![page]);
+    go(&mut app, Screen::Loops, "nightly");
+    assert!(preview_html(&app).contains("Ask about this"));
+    key(&mut app, KeyCode::Char('i'));
+    assert!(screen(&mut app, 120, 40).contains("Feedback"));
+    type_(&mut app, "Show the trend");
+    assert!(drop_picture(&mut app, "chart.png"));
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Right);
+    assert!(ops(&sent).is_empty());
+    key(&mut app, KeyCode::Enter);
+    let sent = ops(&sent);
+    assert_eq!(sent.len(), 1);
+    let post = &sent[0].0["post"];
+    assert_eq!(post["item"]["loop_id"], "nightly");
+    assert_eq!(post["note"]["reaction"], "useful");
+    assert_eq!(post["note"]["attachment"], "chart.png");
+    answer(&mut app, &sent[0].1, false, "Unavailable");
+    let draft = screen(&mut app, 120, 40);
+    assert!(draft.contains("Show the trend") && draft.contains("chart.png"), "{draft}");
+}
+
+#[test]
+fn feedback_list_filters_resolved_threads_and_replies_to_the_selected_one() {
+    use canvas_model::works::feedback::{Entry, Item, Kind, Note, State, Thread};
+    let mut page = demo::paint_app();
+    page.feedback_enabled = true;
+    page.chat.agent = "writer".into();
+    let open = Thread { id: "f2".into(), state: State::Seen, item: Item { id: "q1".into(), kind: Kind::Need, title: "Review the chart".into(), ..Default::default() },
+        notes: vec![Entry { lead: true, note: Note { text: "Which month?".into(), ..Default::default() }, ..Default::default() }], ..Default::default() };
+    page.feedback = vec![open, Thread { id: "f1".into(), state: State::Acted, item: Item { title: "Old chart".into(), ..Default::default() }, ..Default::default() }];
+    let (mut app, sent) = shown(vec![page]);
+    go(&mut app, Screen::Feedback, "");
+    let html = preview_html(&app);
+    assert!(html.contains("Which month?") && !html.contains("Old chart"));
+    key(&mut app, KeyCode::Char('i'));
+    type_(&mut app, "July");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(ops(&sent)[0].0["post"]["id"], "f2");
+    run(&mut app, Action::FeedbackFilter("all".into()));
+    assert!(preview_html(&app).contains("Old chart"));
+    let item = data::current(&app).unwrap().feedback[0].item.clone();
+    run(&mut app, Action::AskItem(Box::new(item)));
+    assert!(app.works.chat_open && app.works.tell.input.text.contains("Review the chart"));
+    assert!(ops(&sent).is_empty());
+}
+
+#[test]
 fn chat_and_queued_requests_are_separate_explicit_sends() {
     let mut page = demo::paint_app();
     page.chat.agent = "writer".into();

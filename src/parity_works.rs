@@ -384,6 +384,13 @@ fn html_tile(sb: &Sandbox, gui: &mut Gui) -> Result<String> {
     let calm = gui.req(json!({"cmd":"webview", "eval":"String(!!document.querySelector('main.brief') && document.body.innerText.includes('WENT WRONG') && !document.body.innerText.includes('Parity tile') && !document.scripts.length)"}))?;
     anyhow::ensure!(calm["result"] == "true", "the brief must not expose the working tile: {calm}");
     let mut chat = page.clone();
+    chat["factories"][0]["feedback_enabled"] = json!(true);
+    until(gui, &chat, "Feedback (I)")?;
+    let before = launches(sb);
+    gui.chord('i', &[])?;
+    gui.wait("feedback composer", 10, |t| t.contains("Send feedback") && t.contains("Reaction"))?;
+    gui.key("Esc", &[])?;
+    anyhow::ensure!(launches(sb) == before, "opening feedback started a session");
     chat["factories"][0]["chat"] = json!({"agent":"writer", "state":"▶ Answering", "turns":[{"id":"chat:1","text":"What is ready?"}],"partial":"The draft is ready"});
     until(gui, &chat, "Factory chat")?;
     gui.chord('c', &[])?;

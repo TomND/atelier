@@ -52,6 +52,7 @@ fn count(app: &App, page: &FactoryPage, screen: Screen) -> String {
     match screen {
         Screen::Round => mark("▷", page.rounds.iter().flat_map(|r| &r.notes).filter(|n| n.state == NoteState::Ready).count()),
         Screen::Needs => mark("◆", (page.needs_total as usize).max(page.needs.len())),
+        Screen::Feedback => mark("●", page.feedback.iter().filter(|t| t.state != canvas_model::works::feedback::State::Acted).count()),
         Screen::Loops => mark("✗", page.loops.iter().filter(|l| matches!(l.state, LoopState::Missed | LoopState::Failed)).count()),
         // In words: with a number behind it the sign looks like one more digit.
         Screen::Queue if page.held_total > 0 => format!("{} on hold", page.held_total),
@@ -84,6 +85,7 @@ pub(crate) fn rows(app: &App) -> Vec<Row> {
     rows.push(Row::Head("THIS FACTORY"));
     // Only a factory that runs here has a queue that a person can change.
     for screen in Screen::ALL.into_iter().filter(|s| *s != Screen::Queue || page.source == PageSource::Engine) {
+        if screen == Screen::Feedback && !page.feedback_enabled { continue; }
         rows.push(Row::Screen { screen, name: screen.name(page), right: count(app, page, screen), shown: screen == app.works.screen });
     }
     rows.push(Row::Gap);

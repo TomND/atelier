@@ -362,6 +362,7 @@ pub(crate) fn run_line(app: &App, run: &canvas_model::works::RunView, narrow: bo
         right: format!("{stage} · {age}"),
         link: if narrow { "" } else { "view" },
         open: Some(Action::ViewRun(run.id.clone())),
+        buttons: data::current(app).filter(|p| p.feedback_enabled).map(|p| super::feedback::buttons(p, super::feedback::run_item(run))).unwrap_or_default(),
         ..Item::default()
     }
 }

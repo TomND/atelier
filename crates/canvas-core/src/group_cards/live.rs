@@ -106,6 +106,10 @@ impl App {
             None => format!("Live runs · {} · {}", clean(&factory), offset.saturating_add(1)),
         };
         let mut viewer = crate::viewer::Viewer::new(title, false, None, None);
+        if let Some(page) = self.works.factory(&factory).filter(|p| p.feedback_enabled && run.is_some()) {
+            viewer.feedback = true;
+            viewer.ask_lead = !page.chat.agent.is_empty();
+        }
         let token = std::sync::Arc::new(crate::viewer::FactoryRequest { factory: factory.clone(), run: run.clone(), offset });
         viewer.factory_request = Some(token.clone());
         self.modals.push(Modal::Viewer(Box::new(viewer)));

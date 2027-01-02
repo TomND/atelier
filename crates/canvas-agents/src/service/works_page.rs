@@ -93,7 +93,10 @@ impl Sent {
     /// `look_only`: for a window that cannot approve or answer.
     fn message(&self, look_only: bool) -> ServiceMsg {
         let mut page = WorksPage { sent_ms: now_ms(), look_only, ..self.page.clone() };
-        if look_only { for f in &mut page.factories { f.chat = Default::default(); f.feedback.clear(); } }
+        for f in &mut page.factories {
+            if look_only { f.chat = Default::default(); f.feedback.clear(); }
+            f.feedback_enabled = !look_only && matches!(f.source, PageSource::Engine | PageSource::Watched);
+        }
         ServiceMsg::Works { json: serde_json::to_string(&Msg::Page(page)).unwrap_or_default() }
     }
 }
@@ -868,6 +871,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         layout: input.layout.clone(),
         chat: input.chat.clone(),
         feedback: input.feedback.clone(),
+        feedback_enabled: false,
         controls: input.controls.clone(),
         health,
         findings: input.findings.clone(),
@@ -1352,6 +1356,7 @@ mod tests {
         for look_only in [false, true, false] {
             let ServiceMsg::Works { json } = sent.message(look_only) else { panic!("expected a page") };
             assert_eq!(json.contains("private-feedback"), !look_only);
+            assert_eq!(json.contains("feedback_enabled"), !look_only);
         }
     }
 
