@@ -114,6 +114,16 @@ html:has(.factory-ui) {scroll-padding-top:84px}
 .factory-ui #reading .thread.open {box-shadow:inset 3px 0 var(--link);background:var(--selected)}
 .factory-ui #reading .thread blockquote {border-color:var(--link)}
 .factory-ui #reading .stack {align-content:start}
+.factory-ui #reading .event {padding-block:10px;min-width:0;overflow-wrap:anywhere}
+.factory-ui #reading .event > span {min-width:0}
+.factory-ui #reading .event :is(time,small) {font-variant-numeric:tabular-nums}
+.factory-ui #reading .event.quiet {padding-block:7px}
+.factory-ui #reading .event:is(:focus-visible,.selected) {box-shadow:inset 3px 0 var(--link);background:var(--selected)}
+.factory-ui #reading .event:focus-visible {outline-offset:-3px}
+.factory-ui #reading .record .sub {overflow-wrap:anywhere}
+.factory-ui #reading article.panel dl > div {border-color:var(--edge);padding-block:14px}
+.factory-ui #reading article.panel dd {min-width:0;max-width:72ch}
+.factory-ui #reading .attempts {scrollbar-gutter:stable;overscroll-behavior:contain}
 @media(min-width:951px) and (min-height:600px) {
     .factory-ui #reading .grid > .stack:has(#selection) {position:sticky;top:var(--bar-height,88px);max-height:calc(100dvh - var(--bar-height,88px) - 20px);overflow:auto}
     .factory-ui #reading .stack > .panel:has(#selection) {position:sticky;top:0;z-index:1}
