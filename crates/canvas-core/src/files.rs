@@ -22,7 +22,6 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        if crate::works::lead_target(self).is_some() { return self.lead_upload(paths); }
         if crate::works::wants_picture(self) {
             return self.drop_note_picture(&paths[0]);
         }
@@ -43,6 +42,7 @@ impl App {
             return;
         }
         let canvas = self.layout.canvas;
+        if inside(&canvas) && crate::works::lead_target(self).is_some() { return self.lead_upload(paths); }
         let remote = self.target.as_ref().is_some_and(|t| t.is_remote());
         if inside(&canvas) && !remote && self.modals.is_empty() && paths.len() == 1 && Path::new(&paths[0]).is_dir() {
             self.open_new_session(None, None);

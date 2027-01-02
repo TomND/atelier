@@ -687,6 +687,7 @@ impl World {
         }
         let file = self.look_at_file()?;
         let agent = file.base.agents.get(&file.base.chat).ok_or("There is no approved chat agent.")?;
+        if canvas_model::agent::AgentKind::parse(&agent.program).is_some() { return Err("Open the factory lead terminal in an updated Atelier window.".into()); }
         let asks = self.asks.get()?;
         if !asks.chat_program.is_empty() && asks.chat_program != agent.program {
             return Err("The chat's original agent program is no longer selected.".into());
@@ -1550,7 +1551,8 @@ impl Hands for World {
                 let text = if send.is_empty() { Some(String::new()) } else { self.outside.brief_words(words) };
                 let Some(text) = text else { return Applied::Waits };
                 let sent = self.outside.brief(day, words);
-                if matches!(sent, Ok(true)) && lock(&self.file).more.lead_brief && self.stop() == Stop::No {
+                let scripted = { let f = lock(&self.file); f.more.lead_brief && f.base.agents.get(&f.base.chat).is_some_and(|a| canvas_model::agent::AgentKind::parse(&a.program).is_none()) };
+                if matches!(sent, Ok(true)) && scripted && self.stop() == Stop::No {
                     let request = format!("lead-brief:{day}");
                     let prompt = format!("/read Review the daily brief for {day}. In at most 100 words, explain what matters and why. Do not act.");
                     if let Err(why) = self.asks.change(None, |asks| {

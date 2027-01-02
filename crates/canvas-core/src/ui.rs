@@ -64,10 +64,11 @@ pub fn render(app: &mut App, buf: &mut Buffer, screen: Rect, overlay: Option<&mu
         Space::Works => !app.visible_terminals().is_empty() || app.right_detail.is_some(),
         Space::Canvas => !app.visible_terminals().is_empty() || app.selection.last().is_some() || app.selected_group.is_some() || app.right_detail.is_some(),
     };
-    let term_w = if want_terms { (rest_w as u32 * app.doc.ui.terminal_percent as u32 / 100) as u16 } else { 0 }.min(rest_w.saturating_sub(20));
+    let lead_full = crate::works::lead::full(app);
+    let term_w = if want_terms && !lead_full { (rest_w as u32 * app.doc.ui.terminal_percent as u32 / 100) as u16 } else { 0 }.min(rest_w.saturating_sub(20));
     let canvas_w = rest_w - term_w - if term_w > 0 { 1 } else { 0 };
     let canvas = Rect::new(rest_x, body.y, canvas_w, body.height);
-    let terms = Rect::new(rest_x + canvas_w + if term_w > 0 { 1 } else { 0 }, body.y, term_w, body.height);
+    let terms = if lead_full { crate::works::lead::terminal_area(app, canvas) } else { Rect::new(rest_x + canvas_w + if term_w > 0 { 1 } else { 0 }, body.y, term_w, body.height) };
     app.layout.toolbar = toolbar;
     app.layout.status = status;
     app.layout.sidebar = sidebar;
@@ -126,9 +127,12 @@ pub fn render(app: &mut App, buf: &mut Buffer, screen: Rect, overlay: Option<&mu
         Space::Canvas => crate::ui_canvas::draw_canvas(app, buf, canvas),
         // Drawn from cells in both front ends (the GPU client has no canvas model there).
         Space::Notebook | Space::Tasks | Space::Works => {
-            app.layout.space_areas.push(canvas);
+            if lead_full {
+                app.layout.space_areas.push(Rect::new(canvas.x, terms.bottom(), canvas.width, canvas.bottom() - terms.bottom()));
+            } else { app.layout.space_areas.push(canvas); }
             let cursor = match space {
                 Space::Notebook => crate::notebook::draw_main(app, buf, canvas),
+                Space::Works if lead_full => crate::works::lead::draw_full(app, buf, canvas),
                 Space::Works => crate::works::draw_main(app, buf, canvas),
                 _ => crate::tasks::draw_main(app, buf, canvas),
             };

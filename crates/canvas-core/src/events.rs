@@ -729,6 +729,7 @@ impl App {
         if button == MouseButton::Left {
             match hit {
                 Some(Hit::Toolbar(action)) => return self.run(action),
+                Some(Hit::TileClose(id)) if crate::works::lead::panel(self) == Some(id.as_str()) => return crate::works::lead::close(self),
                 Some(Hit::TileClose(id)) => return self.run(Action::CloseTile(id)),
                 Some(Hit::TileHeader(id)) => {
                     self.focused_term = Some(id.clone());

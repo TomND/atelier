@@ -186,7 +186,7 @@ fn text(folder: &Path, name: &str) -> Result<String, NotMade> {
     Ok(String::from_utf8_lossy(&std::fs::read(&real).map_err(cannot)?).trim_start_matches('\u{feff}').to_owned())
 }
 
-fn lead_paths(approved: &canvas_model::works::keeper::spec::EngineFile) -> BTreeSet<&str> {
+pub(super) fn lead_paths(approved: &canvas_model::works::keeper::spec::EngineFile) -> BTreeSet<&str> {
     let mut paths = BTreeSet::from([".canvas/factory.yaml"]);
     paths.extend(approved.more.planner.prompt.as_deref());
     paths.extend(approved.more.stages.values().filter_map(|s| s.prompt.as_deref()));
@@ -204,7 +204,7 @@ pub(super) fn lead_hashes(folder: &Path, paths: &BTreeSet<&str>) -> BTreeMap<Str
     }).collect()
 }
 
-fn lead_files(folder: &Path, paths: BTreeSet<&str>) -> BTreeMap<String, String> {
+pub(super) fn lead_files(folder: &Path, paths: BTreeSet<&str>) -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
     let mut left = MAX_LIST;
     let notes = ".canvas/lead";
@@ -214,7 +214,7 @@ fn lead_files(folder: &Path, paths: BTreeSet<&str>) -> BTreeMap<String, String> 
     if let (Ok(group), Ok(real)) = (folder.canonicalize(), dir.canonicalize()) && real.starts_with(group)
         && let Ok(entries) = std::fs::read_dir(real) {
         let mut topics: Vec<_> = entries.flatten().filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| n.ends_with(".md") && n != "MEMORY.md").take(32).collect();
+            .filter(|n| n.ends_with(".md") && n != "MEMORY.md" && n != "CONTEXT.md").take(32).collect();
         topics.sort();
         names.extend(topics.into_iter().map(|n| format!("{notes}/{n}")));
     }
@@ -245,7 +245,7 @@ fn plan(rec: &RunRec, state: &KeeperState, facts: &Facts) -> WorkItem {
 /// What is open: first the goals and requests that need a plan, with their
 /// steps, then the rest that can go on. What is on hold or waits only for the
 /// owner is a number for each goal. It says what is not in it.
-fn open(rec: &RunRec, state: &KeeperState, facts: &Facts) -> String {
+pub(super) fn open(rec: &RunRec, state: &KeeperState, facts: &Facts) -> String {
     let named: BTreeSet<&str> = rec.whys.iter().filter_map(PlanWhy::item).collect();
     let on_hold = |item: &WorkItem| state.items.get(&item.id).is_some_and(|known| known.hold.is_some() || known.aside.is_some());
     let for_owner = |item: &WorkItem| item.review != ReviewBy::Merge && (item.in_review || state.items.get(&item.id).is_some_and(|known| known.asked.is_some() || known.finished.is_some()));

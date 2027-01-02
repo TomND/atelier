@@ -294,6 +294,39 @@ pub(super) fn factories(shared: &Shared) -> Arc<Factories> {
     lock(&shared.works.now).clone()
 }
 
+fn refresh_lead(shared: &Shared, view: &crate::works::host::View) -> anyhow::Result<()> {
+    let now = now_ms();
+    let snapshot = todos::read_book(shared, &view.reg.canvas).ok().and_then(|book| {
+        works_page::for_brief(shared, &view.reg.canvas, &view.reg.key, &book.shared(), now)
+    }).map(|p| lead_snapshot(&p, now)).unwrap_or_else(|| "The live board is unavailable. Check factory status.".into());
+    crate::works::chat::refresh(&shared.instance.home, view, &snapshot)
+}
+
+pub(super) fn prepare_lead(shared: &Shared, id: &str, cwd: &str, launch: &mut crate::protocol::AgentLaunch) -> anyhow::Result<()> {
+    for view in &factories(shared).list {
+        let Some(lead) = crate::works::chat::terminal(view).filter(|l| l.session == id) else { continue };
+        anyhow::ensure!(lead.program == launch.agent && canvas_model::doc::same_dir(cwd, &view.reg.folder), "Lead agent or folder changed. Refresh Factory and retry.");
+        anyhow::ensure!(!view.keeper.as_ref().is_some_and(|s| s.emergency), "Emergency stop is active.");
+        refresh_lead(shared, view)?;
+        launch.env.extend(canvas_common::env::both(canvas_model::works::ENV_WORKS, &view.reg.key));
+        let intro = crate::works::chat::INTRO;
+        if let Some(words) = launch.prompt.take() {
+            launch.prompt = Some(format!("{intro}\n\nOwner message: {words}"));
+        } else if !launch.resume { launch.prompt = Some(intro.into()); }
+        break;
+    }
+    Ok(())
+}
+
+pub(super) fn refresh_terminals(shared: &Shared) {
+    for view in &factories(shared).list {
+        if let Some(lead) = crate::works::chat::terminal(view) && super::prs::running(shared, &lead.session)
+            && let Err(e) = refresh_lead(shared, view) {
+            log(&shared.instance, &format!("Factory lead {} context refresh: {e:#}", view.reg.key));
+        }
+    }
+}
+
 /// Only the service has the complete roster. The broadcast page is intentionally short.
 pub(super) fn run_view(shared: &Shared, factory: &str, run: Option<&str>, offset: u32) -> canvas_model::rpc::Response {
     use canvas_model::rpc::Response;
@@ -601,11 +634,15 @@ impl Outside for Desk {
     fn chat_context(&self) -> Option<String> {
         let now = now_ms();
         let page = self.page(now)?;
-        let brief = calm::brief_markdown(&page, now, 300);
-        Some(serde_json::json!({"state":page.state,"summary":page.summary,"stages":page.stages,"runs":page.runs,
-            "brief":brief,"health":page.health,"failed":page.failed,"needs_total":page.needs_total,"queue_total":page.queue_total,
-            "waits":page.waits,"loops":page.loops,"needs":page.needs,"goals":page.goals,"requests":page.requests}).to_string())
+        Some(lead_snapshot(&page, now))
     }
+}
+
+fn lead_snapshot(page: &FactoryPage, now: u64) -> String {
+    let brief = calm::brief_markdown(page, now, 300);
+    serde_json::json!({"state":page.state,"summary":page.summary,"stages":page.stages,"runs":page.runs,
+        "brief":brief,"health":page.health,"failed":page.failed,"needs_total":page.needs_total,"queue_total":page.queue_total,
+        "waits":page.waits,"loops":page.loops,"needs":page.needs,"goals":page.goals,"requests":page.requests}).to_string()
 }
 
 impl Desk {

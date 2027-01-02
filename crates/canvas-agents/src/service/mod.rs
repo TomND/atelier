@@ -644,9 +644,6 @@ impl Agents {
         let kind = AgentKind::parse(&launch.agent).with_context(|| format!("unknown agent {:?}", launch.agent))?;
         let provider = kind.provider();
         let session = launch.native_id.clone().unwrap_or_else(|| id.to_owned());
-        if works::factories(self).list.iter().any(|v| v.facts.as_ref().is_some_and(|f| f.asks.chat_session == session && f.asks.chat.last().is_some_and(|t| t.answer.is_empty()))) {
-            anyhow::bail!("The factory lead is answering. Resume after this turn ends.");
-        }
         // Skill folders travel in the environment; they never reach the agent.
         let group_skills = canvas_model::launch::take_group_skills(&mut launch);
         // Never become a second writer for a session running elsewhere (who has it is named).
@@ -674,6 +671,7 @@ impl Agents {
         if launch.resume && launch.fork_from.is_none() && kind != AgentKind::Copilot && !provider.has_history(&session) {
             launch.resume = false;
         }
+        if launch.headless_prompt.is_none() { works::prepare_lead(self, id, cwd, &mut launch)?; }
         let mut integration = self.integration(id);
         // Sessions and passive runs know their agent (`ATELIER_AGENT`).
         integration.env.extend(crate::agents::session_agent_env(kind));

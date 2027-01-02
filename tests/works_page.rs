@@ -153,6 +153,48 @@ impl Window {
 }
 
 #[test]
+fn factory_lead_terminal_runs_the_interactive_stand_in_with_live_context() {
+    use canvas_common::protocol::{AgentLaunch, Input, Key};
+    let sandbox = Sandbox::new();
+    let folder = sandbox.root.join("Paint app");
+    let program = sandbox.root.join("bin").join(format!("copilot{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(EXE, &program).unwrap();
+    let config = folder.join(".canvas/factory.yaml");
+    std::fs::write(&config, "name: Digest\nagents:\n  writer: {program: copilot}\nrules: [guide.md]\n").unwrap();
+    std::fs::write(folder.join("guide.md"), "Check the headings.").unwrap();
+    let home = sandbox.root.join("copilot");
+    let env = [("ATELIER_COPILOT", program.to_str().unwrap()), ("COPILOT_HOME", home.to_str().unwrap()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_FAKE_HISTORY", "1"), ("ATELIER_SELFTEST", "1")];
+    conn::spawn_service_exe(Path::new(EXE), &sandbox.instance, &env).unwrap();
+    let mut window = sandbox.window();
+    window.conn.tx.send(ClientMsg::Routing { json: routing(CANVAS, "g1", "Digest", &folder) }).unwrap();
+    let fingerprint = window.until("offer", |p| p.unconnected.first().map(|u| u.fingerprint.clone()));
+    window.does(json!({"op":"connect","group":"g1","fingerprint":fingerprint}));
+    let id = window.factory("terminal lead", |p| p.chat.terminal.then(|| p.chat.session.clone()));
+    let launch = AgentLaunch { agent: "copilot".into(), prompt: Some("Review the draft".into()), ..Default::default() };
+    window.conn.tx.send(ClientMsg::Launch { id: id.clone(), kind: LaunchKind::Agent(Box::new(launch)), cwd: folder.display().to_string(), cols: 100, rows: 30 }).unwrap();
+    let context = folder.join(".canvas/lead/CONTEXT.md");
+    let events = home.join("session-state").join(&id).join("events.jsonl");
+    let wait = |what: &str, check: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !check() {
+            assert!(Instant::now() < end, "{what}: {}", std::fs::read_to_string(sandbox.instance.log_path()).unwrap_or_default());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    wait("interactive fake session", &|| events.exists() && std::fs::read_to_string(&context).is_ok_and(|s| s.contains("Check the headings.")));
+    let initial = std::fs::read_to_string(&events).unwrap();
+    std::fs::write(folder.join("guide.md"), "Check the introduction.").unwrap();
+    wait("refresh without input", &|| std::fs::read_to_string(&context).is_ok_and(|s| s.contains("Check the introduction.")));
+    assert_eq!(std::fs::read_to_string(&events).unwrap(), initial);
+    for input in [Input::Paste("Second message".into()), Input::Key { key: Key::Enter, mods: 0 }] {
+        window.conn.tx.send(ClientMsg::Input { id: id.clone(), input }).unwrap();
+        std::thread::sleep(Duration::from_millis(canvas_common::protocol::SUBMIT_AFTER_PASTE_MS));
+    }
+    wait("real terminal took Enter", &|| std::fs::read_to_string(&events).is_ok_and(|s| s.len() > initial.len()));
+    assert!(folder.join(".canvas/lead/MEMORY.md").is_file());
+}
+
+#[test]
 fn factory_chat_streams_and_resumes_without_creating_board_work() {
     let sandbox = Sandbox::new();
     let program = sandbox.root.join("bin").join(format!("claude{}", std::env::consts::EXE_SUFFIX));

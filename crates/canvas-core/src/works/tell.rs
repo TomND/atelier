@@ -172,7 +172,11 @@ fn quick(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
     let page = data::current(app)?;
     let chat = &page.chat;
     let busy = !data::busy(app, SUBJECT).is_empty();
-    let status = if app.works.uploads.contains_key(&page.id) { "⋯ Attaching" } else if busy { "⋯ Sending" } else if page.emergency { "■ Emergency stop" } else if chat.state.is_empty() { "○ Ready" } else { chat.state.as_str() };
+    let status = if app.works.uploads.contains_key(&page.id) { "⋯ Attaching" } else if busy { "⋯ Sending" } else if page.emergency { "■ Emergency stop" }
+        else if chat.terminal && app.launching.contains_key(&chat.session) { "⋯ Starting" }
+        else if chat.terminal && app.owned_alive(&chat.session) { "▶ Terminal" }
+        else if chat.terminal { "○ Send to start or resume" }
+        else if chat.state.is_empty() { "○ Ready" } else { chat.state.as_str() };
     let latest = if chat.partial.is_empty() { chat.turns.iter().rev().find(|t| !t.answer.is_empty()).map_or("", |t| t.answer.as_str()) } else { &chat.partial };
     let fold = if app.works.chat_side { "▾" } else { "▸" };
     let preview = super::mentions::suggestion(app).map_or_else(|| super::rows::clean(latest), |(_, id, label)| format!("Tab: {id}  {label}"));
@@ -294,8 +298,9 @@ fn history(app: &mut App, older: bool) {
     let index = if older { tell.history + 1 } else { tell.history.saturating_sub(1) };
     if index == tell.history { return; }
     let value = if index == 0 { tell.saved.clone() } else {
-        let Some(t) = data::current(app).and_then(|p| p.chat.turns.iter().rev().nth(index - 1)) else { return };
-        t.text.clone()
+        let Some(value) = app.works.history.get(&app.works.factory).and_then(|items| items.iter().rev().nth(index - 1)).cloned()
+            .or_else(|| data::current(app)?.chat.turns.iter().rev().nth(index - 1).map(|t| t.text.clone())) else { return };
+        value
     };
     let tell = &mut app.works.tell;
     if tell.history == 0 { tell.saved.clone_from(&tell.input.text); }
@@ -337,6 +342,10 @@ pub fn text(app: &mut App, text: &str) {
 fn limit(app: &mut App, before: TextInput) {
     let input = &mut app.works.tell.input;
     if input.text.chars().count() > LONGEST {
+        if app.works.tell.kind == TellKind::Chat {
+            app.notify("Over 2000 characters. Shorten the draft or paste directly into the terminal.", true);
+            return;
+        }
         // What fits stays, also of one long paste.
         if before.text.chars().count() >= LONGEST {
             *input = before;
@@ -360,6 +369,8 @@ pub fn submit(app: &mut App) {
     let mut text = text;
     if kind == TellKind::Chat {
         if app.works.uploads.contains_key(&factory) { return app.notify("Wait for the attachment before sending.", false); }
+        if text.chars().count() > LONGEST { return app.notify("Over 2000 characters. Draft kept. Shorten and retry or paste in the terminal.", true); }
+        if page.chat.terminal && !text.starts_with("/request ") { return super::lead::start(app, Some(&text)); }
         if text == "/search" || text.starts_with("/search ") {
             app.works.chat_search = text[7..].trim().to_lowercase();
             app.works.tell.input = Default::default();

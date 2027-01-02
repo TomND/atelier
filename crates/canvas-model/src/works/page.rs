@@ -314,6 +314,8 @@ data! {
     }
 
     pub struct OverviewChat {
+        pub terminal: bool,
+        pub model: String,
         pub agent: String,
         pub program: String,
         pub session: String,

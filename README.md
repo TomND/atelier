@@ -1398,30 +1398,30 @@ program that reads it runs.
 managed factory. **Side panel** keeps the lead beside other Factory screens.
 Opening either view costs nothing. The first agent declared in `factory.yaml`
 is the lead unless you name another with `chat: writer`. Copilot, Claude and
-OpenCode conversations also have a session box in the group. Use **Show box**
-and double-click to resume in a terminal. Close it before sending from Factory.
+OpenCode leads use the group's real terminal. **Start / Resume** opens it;
+**Show box** finds that same session on the canvas. Switching between the full
+view, side panel and box keeps the same process and scrollback. Click inside to
+type normally. Ctrl+] leaves terminal focus. Closing the panel hides the terminal.
 
-The lead can act for you through Atelier. It receives current factory files,
-rules, work, recent results, health, brief and notes in `.canvas/lead/` each
-turn. It is instructed to keep `MEMORY.md` current and file ideas and problems
-with `atelier factory request @owner` (the service supplies your words).
+The lead can act for you through Atelier. The service refreshes
+`.canvas/lead/CONTEXT.md` with factory files, rules, work, recent results,
+health, brief and notes without typing into the terminal. The start prompt asks
+the lead to read it, maintain `MEMORY.md` and file ideas in your words.
 `atelier factory transcript RUN` reads the latest 128 KiB of a worker log.
-Use `/read Why is this waiting?` for discussion or `/request Check the draft`
+Use `/request Check the draft`
 to queue work directly. On every screen, Ctrl+L focuses the lead. Shift+Enter
 adds a line, Enter sends, Up recalls messages and Down restores your draft.
-The input grows to eight rows. Click the state and last reply to expand the
+The input grows to eight rows. Click the state to expand the
 side panel. Type `@` and part of a title or ID, then Tab to insert the match.
 Use `@todo:`, `@need:`, `@run:` or `@report:` to narrow it. The lead gets
 the screen, selected item and referenced summaries separately from your words.
 Tab on an empty input switches destinations. Drafts stay with their factory
 and destination. While **Attaching** is shown, Send waits for another press
 after the upload finishes. Esc leaves input, then
-chat. Drop files or paste a screenshot or copied Windows files with Ctrl+V. **New topic**
-starts `/topic Title: message` in the same session. `/search words` filters
-recent turns, newest first; `/search` clears it. **Stop** targets only that turn.
-Turns share Keeper limits, budget and emergency stop. An approved
-`brief: { lead: true }` requests a short read-only review with the daily brief
-when the lead is idle. Otherwise it waits for you.
+chat. Drop files or paste a screenshot or copied Windows files with Ctrl+V.
+The composer sends a first prompt or pastes into the running session and presses
+Enter after the terminal's paste delay. Check the prompt before retrying an
+interrupted paste. Use the provider's own commands for history and topics.
 
 To adapt the working view, add `page` to `.canvas/factory.yaml`. Both clients
 and `atelier factory preview DIR --working --format html` use the same order.

@@ -1020,6 +1020,72 @@ fn asks_show_once_in_the_inbox() {
 // ---------- the working view and tiles ----------
 
 #[test]
+fn lead_terminal_uses_one_real_tile_and_submits_only_once() {
+    use crate::protocol::{Input, Key, LaunchKind, TermInfo};
+    let mut page = demo::paint_app();
+    page.chat.agent = "writer".into();
+    page.chat.program = "claude".into();
+    page.chat.session = uuid::Uuid::new_v4().to_string();
+    page.chat.terminal = true;
+    let id = page.chat.session.clone();
+    let (mut app, sent) = shown(vec![page]);
+    run(&mut app, Action::Chat(true));
+    screen(&mut app, 150, 40);
+    assert!(app.launching.is_empty());
+    tell::text(&mut app, "Review this");
+    tell::submit(&mut app);
+    tell::submit(&mut app);
+    assert!(told(&app).contains("starting"));
+    let launches: Vec<_> = sent.try_iter().filter_map(|m| match m { ClientMsg::Launch { id, kind: LaunchKind::Agent(a), .. } => Some((id, a)), _ => None }).collect();
+    assert_eq!(launches.len(), 1);
+    assert_eq!(launches[0].0, id);
+    assert!(launches[0].1.headless_prompt.is_none() && launches[0].1.prompt.as_deref().unwrap().contains("Review this"));
+    app.on_service(ServiceMsg::Terminals(vec![TermInfo { id: id.clone(), alive: true, started_ms: 9, ..Default::default() }]));
+    assert!(app.works.tell.input.text.is_empty());
+    screen(&mut app, 150, 40);
+    let full = app.layout.tiles[0].2;
+    assert_eq!(app.layout.tiles[0].0, id);
+    run(&mut app, Action::LeadPanel(true));
+    screen(&mut app, 150, 40);
+    assert!(app.layout.tiles[0].2.width < full.width);
+    assert_eq!(app.layout.tiles[0].0, id);
+    tell::text(&mut app, "Check again");
+    tell::submit(&mut app);
+    tell::submit(&mut app);
+    let now = std::time::Instant::now();
+    lead::tick(&mut app, now + Duration::from_secs(1));
+    lead::tick(&mut app, now + Duration::from_secs(2));
+    let inputs: Vec<_> = sent.try_iter().filter_map(|m| match m { ClientMsg::Input { id: t, input } if t == id && !matches!(input, Input::Focus(_)) => Some(input), _ => None }).collect();
+    assert!(matches!(inputs.as_slice(), [Input::Paste(text), Input::Key { key: Key::Enter, .. }] if text.contains("Check again") && text.contains("owner looks at:")), "{inputs:?}");
+}
+
+#[test]
+fn lead_terminal_keeps_a_draft_on_lock_restart_exit_and_overflow() {
+    let mut page = demo::paint_app();
+    page.chat.agent = "writer".into();
+    page.chat.program = "opencode".into();
+    page.chat.session = uuid::Uuid::new_v4().to_string();
+    page.chat.terminal = true;
+    let id = page.chat.session.clone();
+    let (mut app, sent) = shown(vec![page]);
+    tell::text(&mut app, "Do this once");
+    app.resync_terms = true;
+    tell::submit(&mut app);
+    assert!(told(&app).contains("reconnect") && app.launching.is_empty());
+    app.resync_terms = false;
+    tell::submit(&mut app);
+    app.on_launch_error(&id, "locked by another session");
+    assert!(told(&app).contains("locked") && app.works.tell.input.text == "Do this once");
+    tell::submit(&mut app);
+    app.on_service(ServiceMsg::Terminals(vec![crate::protocol::TermInfo { id, exit_code: Some(1), ..Default::default() }]));
+    assert!(told(&app).contains("exited") && app.works.tell.input.text == "Do this once");
+    tell::text(&mut app, &"x".repeat(tell::LONGEST));
+    tell::submit(&mut app);
+    assert!(told(&app).contains("2000") && app.works.tell.input.text.len() > tell::LONGEST);
+    assert_eq!(sent.try_iter().filter(|m| matches!(m, ClientMsg::Launch { .. })).count(), 2);
+}
+
+#[test]
 fn quick_lead_never_relabels_a_rule_or_sends_before_an_upload_finishes() {
     let mut page = demo::paint_app();
     page.chat.agent = "writer".into();

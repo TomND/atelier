@@ -36,6 +36,7 @@ mod finished;
 mod forms;
 mod goals;
 mod health;
+pub(crate) mod lead;
 mod loops;
 mod mentions;
 mod needs;
@@ -133,6 +134,8 @@ pub struct State {
     pub working: bool,
     custom_view: String,
     chat_open: bool,
+    delivery: Option<lead::Delivery>,
+    history: HashMap<String, Vec<String>>,
     chat_side: bool,
     chat_search: String,
     uploads: HashMap<String, usize>,
@@ -237,6 +240,7 @@ pub enum Action {
     CustomView(String),
     Chat(bool),
     LeadPanel(bool),
+    LeadStart,
     LeadInput(String),
     /// Views a place that a line leads to.
     Link(PageTarget),
@@ -497,11 +501,13 @@ pub fn run(app: &mut App, action: Action) {
             app.works.selected.remove(&Screen::Overview);
             app.works.button = None;
         }
+        Action::LeadStart => lead::start(app, None),
         Action::LeadPanel(open) => {
             app.works.chat_side = open;
             tell::chat_mode(app, open);
             app.works.tell.active = open;
             if open { app.set_focus(Focus::Canvas); }
+            lead::focus(app);
             app.works.button = None;
         }
         Action::LeadInput(prefix) => {
@@ -517,6 +523,13 @@ pub fn run(app: &mut App, action: Action) {
             app.works.chat_side = false;
             if open && data::current(app).is_none_or(|f| f.chat.agent.is_empty()) { return; }
             tell::chat_mode(app, open);
+            if lead::id(app).is_some() {
+                app.works.button = None;
+                app.works.tell.active = open;
+                app.set_focus(Focus::Canvas);
+                lead::focus(app);
+                return;
+            }
             app.works.screen = Screen::Overview;
             app.works.native = false;
             app.works.button = None;
@@ -899,7 +912,7 @@ pub fn text(app: &App, width: u16) -> Vec<String> {
 /// The screen shown: its first lines, then the rest, dimmed under "what it
 /// said" while that is not of now.
 fn page_rows(app: &App, width: u16) -> rows::Rows {
-    if app.works.chat_side && let Some(page) = data::current(app) {
+    if app.works.chat_side && lead::id(app).is_none() && let Some(page) = data::current(app) {
         let side = (width / 3).max(38).min(width);
         let (mut head, body) = tell::conversation(app, page, side);
         head.append(body);
@@ -928,6 +941,8 @@ fn main_rows(app: &App, width: u16) -> rows::Rows {
     let off = data::off(app, page);
     if !app.works.chat_open && !page.chat.agent.is_empty() {
         head.buttons(vec![rows::Button::new("Talk to the lead", Action::Chat(true)), rows::Button::new("Factory chat · side panel", Action::LeadPanel(true))]);
+    } else if let Some(id) = lead::panel(app) {
+        head.buttons(lead::buttons(app, id));
     }
     if off.is_some() && app.works.screen != Screen::Overview {
         // The other screens say it too: none of them is of now.
@@ -1201,6 +1216,7 @@ pub fn on_text(app: &mut App, text: &str) -> bool {
 /// Every UI pass, in every space: follows the connection.
 pub fn tick(app: &mut App) {
     data::tick(app);
+    lead::tick(app, Instant::now());
 }
 
 /// Go to's factories.
