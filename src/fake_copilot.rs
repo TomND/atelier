@@ -208,6 +208,17 @@ fn session(args: &[String]) -> Result<()> {
     write!(out, "\x1b[?1000h\x1b[?1006h\x1b[?2004h")?;
     let history = FakeHistory::start(args);
     write!(out, "Fake Copilot (canvas parity)\r\n")?;
+    // In the first-factory sandbox the terminal agent records an actual work
+    // request. Never infer a task from arbitrary terminal input.
+    if let Some(sandbox) = std::env::var_os("ATELIER_FAKE_REQUEST_HOME")
+        && let Some(words) = args.iter().find_map(|s| s.split_once("\n\nOwner message: ").map(|(_, w)| w))
+    {
+        let home = canvas_common::env::var_os("ATELIER_HOME").map(std::path::PathBuf::from).context("missing sandbox")?;
+        anyhow::ensure!(home == std::path::Path::new(&sandbox), "wrong test home");
+        let order = words.lines().next().unwrap_or_default();
+        anyhow::ensure!(order == "List the birthdays", "unexpected first task");
+        canvas_agents::works::cli::run(&home, &["request", order], &[], None, (None, None), false)?;
+    }
     // A resumed conversation says what it found (a resume on a new VM brings it along).
     if let Some(earlier) = history.as_ref().map(|h| h.earlier).filter(|n| *n > 0) {
         write!(out, "Resumed with {earlier} earlier events of history\r\n")?;

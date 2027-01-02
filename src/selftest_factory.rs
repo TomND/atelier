@@ -63,6 +63,7 @@ pub(super) fn first_factory_steps<U: Ui>(instance: &Instance, work: &Path, args:
     let mut env: Vec<(&str, &Path)> = env.iter().copied().filter(|(name, _)| *name != "COPILOT_HOME").collect();
     env.push(("COPILOT_HOME", &empty));
     env.push((crate::fake_worker::ENV, Path::new(&worker)));
+    env.push(("ATELIER_FAKE_REQUEST_HOME", &home));
     let result = run(&own, &folder, &canvas, &words, &remote, &env, start);
     let stopped = super::stop_test_service(&own);
     result.and(stopped)
@@ -162,6 +163,8 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, canvas: &Path, words: &[String
 
     ui.send(b"/")?;
     enter(&mut ui, "List the birthdays", "List the birthdays")?;
+    ui.wait("the terminal agent filed the work", WORK, |t| t.contains("The request is "))?;
+    press(&mut ui, "[Close]", (CANVAS.0, 170), "return to the full page", |t| !t.contains("Stop turn"))?;
     // The loop's proposal can stand there too. The request has one step, so the
     // person judges the request alone.
     let (x, y) = ui.locate("Needs you", SIDEBAR)?;
