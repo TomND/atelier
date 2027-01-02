@@ -170,6 +170,12 @@ fn ops_round_trip() {
         Op::RoundEnd { factory: f(), round: t("r1") },
         Op::Undo { factory: f(), handled: t("h1") },
         Op::LoopFeedback { factory: f(), id: t("links"), text: t("less") },
+        Op::Feedback { factory: f(), post: Box::new(feedback::Submission::Start {
+            item: feedback::Item { kind: feedback::Kind::Report, id: t("edition-1"), ..Default::default() },
+            passage: Some(feedback::Passage { start: 0, quote: t("Headline") }),
+            note: feedback::Note { reaction: feedback::Reaction::Useful, ..Default::default() },
+        }) },
+        Op::FeedbackAnswer { factory: f(), id: t("feedback-1"), rev: 1, acted: false, text: t("Thanks") },
         Op::PinTile { factory: f(), tile: t("t1"), on: true },
         Op::Connect { group: t("g1"), fingerprint: t("ff") },
         Op::Disconnect { factory: f() },

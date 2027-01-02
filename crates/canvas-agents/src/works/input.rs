@@ -202,6 +202,7 @@ impl PageInput {
             asks,
             questions: view.facts.as_deref().map(|facts| questions(facts, view.keeper.as_deref(), &view.clock)).unwrap_or_default(),
             chat: canvas_model::works::OverviewChat { agent: base.chat.clone(), ..Default::default() },
+            feedback: Vec::new(),
             // The service adds them: a source keeps its own.
             source_asks: Vec::new(),
             wrong: wrong(view, &loops),
@@ -1061,6 +1062,7 @@ mod tests {
             asks,
             questions,
             chat,
+            feedback,
             source_asks,
             wrong,
             gaps,
@@ -1110,6 +1112,7 @@ mod tests {
             ("asks", !asks.is_empty()),
             ("questions", !questions.is_empty()),
             ("chat", !chat.agent.is_empty()),
+            ("feedback", !feedback.is_empty()),
             ("source_asks", !source_asks.is_empty()),
             ("wrong", !wrong.is_empty()),
             ("gaps", !gaps.is_empty()),
@@ -1250,10 +1253,10 @@ mod tests {
         let no_book = page(&view, None, Person::default(), &offer, NOW);
         let all = [filled(&engine), filled(&watched), filled(&no_book)];
         let empty: Vec<&str> = all[0].keys().filter(|name| !all.iter().any(|one| one[*name])).copied().collect();
-        // The service adds the questions of sources; no program writes messages.
-        assert_eq!(empty, ["messages", "source_asks"]);
+        // The service adds private feedback and source questions; no program writes messages.
+        assert_eq!(empty, ["feedback", "messages", "source_asks"]);
         let only_watched: Vec<&str> = all[0].iter().filter(|(_, there)| !**there).map(|(name, _)| *name).collect();
-        assert_eq!(only_watched, ["controls", "messages", "needs_unknown", "source_asks", "todos_unknown"]);
+        assert_eq!(only_watched, ["controls", "feedback", "messages", "needs_unknown", "source_asks", "todos_unknown"]);
 
         assert_eq!((engine.name.as_str(), engine.round_label.as_str(), engine.goals_limit), ("Paint app", "Review", 7));
         assert_eq!((engine.runs[0].title.as_str(), engine.runs[0].stage.as_str(), engine.runs[0].tries), ("Todo PNT-1", "Build", 1));

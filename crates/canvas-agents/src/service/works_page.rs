@@ -1346,7 +1346,9 @@ mod tests {
     fn feedback_is_in_the_owner_page_only() {
         let mut sent = Sent::default();
         let thread = canvas_model::works::feedback::Thread { id: "private-feedback".into(), ..Default::default() };
-        sent.page.factories.push(FactoryPage { feedback: vec![thread], ..Default::default() });
+        let mut source = input();
+        source.feedback.push(thread);
+        assert!(sent.take(whole(source), 1_000));
         for look_only in [false, true, false] {
             let ServiceMsg::Works { json } = sent.message(look_only) else { panic!("expected a page") };
             assert_eq!(json.contains("private-feedback"), !look_only);
