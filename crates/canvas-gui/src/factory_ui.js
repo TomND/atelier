@@ -8,6 +8,17 @@ function factoryUI(root, css) {
 
     function decorate(part) {
         if (!part.matches('.part')) return;
+        const current = part.querySelector('.grid > section:first-child .item.chosen');
+        if (current) {
+            current.setAttribute('aria-current','true');
+            // The part can still be detached. Measure on the host's patch turn.
+            part.revealCurrent = () => {
+                const list = current.parentElement;
+                if (list.scrollHeight <= list.clientHeight) return;
+                const top = current.getBoundingClientRect().top - list.getBoundingClientRect().top;
+                if (top < 0 || top + current.offsetHeight > list.clientHeight) list.scrollTop += top - list.clientHeight / 3;
+            };
+        }
         for (const label of part.querySelectorAll('h2.label > span:first-child')) {
             const count = /^(.*\S) (\d+)$/.exec(label.textContent);
             if (!count || label.children.length) continue;

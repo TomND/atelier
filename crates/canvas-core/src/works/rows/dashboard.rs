@@ -271,8 +271,10 @@ impl Writer<'_> {
         let heading = line.labels.iter().any(|x| range.contains(x));
         let place = rows.places.iter().find(|p| p.top == y && range.contains(&p.x));
         let selected = self.app.works.selected.get(&self.frame.screen);
+        let current = place.is_some_and(|p| Some(&p.id) == selected || (selected.is_none() && self.frame.screen == Screen::Needs
+            && self.page.is_some_and(|page| crate::works::needs::selected(self.app, page) == p.id)));
         let class = if y == 0 { "top" } else if heading { "label" }
-            else if place.is_some_and(|p| Some(&p.id) == selected) { "item chosen" }
+            else if current { "item chosen" }
             else if place.is_some() { "item" }
             else if y == 2 && self.frame.screen == Screen::Overview && !self.app.works.working && !self.app.works.chat_open { "headline" }
             else { "row" };

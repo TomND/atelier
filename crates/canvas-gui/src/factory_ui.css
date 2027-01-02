@@ -48,3 +48,14 @@ html:has(.factory-ui) {scroll-padding-top:84px}
     .factory-ui .part .ask-lead::before {display:none}
 }
 @media(max-height:460px) {.factory-ui .part .lead-entry {position:static}}
+
+/* Keep the decision and its evidence beside the list, even after a refresh. */
+.factory-ui[data-screen=needs] .part .grid {grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
+.factory-ui[data-screen=needs] .grid > section:first-child {max-height:calc(100dvh - 200px);min-height:180px;overflow:auto;scrollbar-gutter:stable}
+.factory-ui[data-screen=needs] .grid > section:last-child > .row:nth-child(2) {font-size:21px;line-height:1.3;margin:4px 0 12px}
+.factory-ui[data-screen=needs] .grid > section:last-child .row:has(.choice) {margin:12px 0;gap:6px}
+.factory-ui[data-screen=needs] .grid > section:last-child .row:has(.choice)::before {content:'Choices';color:var(--subtle);font-weight:600}
+@media(max-width:740px) {
+    .factory-ui[data-screen=needs] .part .grid {grid-template-columns:1fr}
+    .factory-ui[data-screen=needs] .grid > section:first-child {max-height:30dvh;min-height:120px}
+}

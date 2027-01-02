@@ -9,12 +9,14 @@ function applyFactoryPatch(change) {
     const block = document.createElement('template');
     block.innerHTML = change.insert.join('');
     if (block.content.childElementCount !== change.insert.length) return 'resync';
-    for (const part of block.content.children) root.decorateFactoryPart?.(part);
+    const added = Array.from(block.content.children);
+    for (const part of added) root.decorateFactoryPart?.(part);
     const active = document.activeElement;
     const open = new Set(Array.from(root.querySelectorAll('details[open] summary'), s => s.querySelector('b')?.textContent));
     root.setAttribute('aria-busy', 'true');
     root.insertBefore(block.content, rows[change.at] || null);
     for (let i = 0; i < change.remove; ++i) rows[change.at + i].remove();
+    for (const part of change.base === change.next ? rows : added) part.revealCurrent?.();
     const prefix = 'https://factory.canvas.invalid/';
     for (const link of root.querySelectorAll('a[href]')) {
         const url = link.getAttribute('href');

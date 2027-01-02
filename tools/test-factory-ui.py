@@ -31,6 +31,11 @@ with sync_playwright() as pw:
           <div class="part"><div class="grid"><section><h2 class="label"><span>{left} 51</span></h2>{rows}</section>
           <section><h2 class="label"><span>{right}</span></h2><div class="row"><span class="muted">Nothing yet</span></div></section></div></div></main>''')
         page.evaluate('css=>('+mount+')(document.querySelector("main"),css)', css)
+        if screen == 'needs':
+            page.evaluate('document.querySelectorAll(".item")[45].classList.add("chosen")')
+            page.evaluate('document.querySelector("main").decorateFactoryPart(document.querySelector(".part:last-child"))')
+            page.evaluate('('+patch+')', dict(base='a', next='a', at=0, remove=0, insert=[]))
+            assert page.locator('[aria-current=true]').bounding_box()['y'] < 720
         for word in (title, left, right, 'Talk about this', 'Threads', 'New thread'):
             assert word in page.inner_text('body'), (screen, word)
         assert page.inner_text('.count') == '51' and page.inner_text('.empty') == 'Nothing yet'
