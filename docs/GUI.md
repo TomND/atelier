@@ -451,6 +451,9 @@ The reading pages use the Factory thread picker. A discussion pins the
 subject or passage to the selected draft; **+ New thread** passes the same
 context to a new terminal. Activity links a receipt only to a saved session
 belonging to this factory. Opening that link does not resume the session.
+The four short lines above each reading page keep Now, Latest input,
+Output and Health visible when the side terminal hides the wide sidebar.
+Each speech bubble points the selected thread at that specific record.
 
 **Factory dashboard.** The GUI lays a script-free document over the Factory
 rows, inside the native sidebar and above the composer. `H` toggles the text

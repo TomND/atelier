@@ -47,6 +47,15 @@ function factoryReading(root, css) {
     };
     const icon = id => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${({pulse:'M1 12h5l4-9 4 18 4-9h5',chat:'M3 4h18v14H9l-6 4zM7 9h10M7 13h6',doc:'M5 2h9l5 5v15H5zM14 2v6h5M9 12h6m-6 4h6'})[id]}"/></svg>`;
     const tag = (s,cls='blue') => `<span class="tag ${cls}">${text(s)}</span>`;
+    function glance() {
+        const cells = [['Now',d.nowWork,'Live state unknown'],['Latest input',d.latestInput,'No input yet'],
+            ['Output',d.latestOutput,'No output yet'],['Health',d.healthLine,'Health unknown']];
+        return `<section class="glance" aria-label="Factory at a glance">${cells.map(([label,row,empty])=>{
+            const title = text(row?.title) || empty;
+            return `<div><div class="label">${label}</div><div class="glance-value" title="${title}">${link(row?.link,title) || title}</div>
+                ${href(row?.lead)?`<a class="discuss" aria-label="Discuss ${label}: ${title}" title="Discuss ${label}"${href(row.lead)}>${icon('chat')}</a>`:''}</div>`;
+        }).join('')}</section>`;
+    }
     const sidebar = () => `<aside><div class="label">Goal</div><h2>${text(d.goal || d.parent || 'No goal')}</h2><hr>
         <h2 class="row">Priorities <small class="end">${d.planTotal ?? d.plan.length} items</small></h2>
         ${d.plan.map((p,i)=>link(p.link,`<i>${i+1}</i><span><b>${text(p.title)}</b><small>${origins[p.source]}</small><small class="blue">${text(p.status)}</small></span>`, `rank ${p.key===d.key?'selected':''}`)).join('')}
@@ -193,7 +202,7 @@ function factoryReading(root, css) {
         const open = old===state && view.querySelector('details')?.open;
         const focus = view.querySelector('input:focus')?.getAttribute('aria-label');
         const selectedRange = old===state && view.selectionKey;
-        view.innerHTML = `<div class="row bar">${link(d.home,'← Back')}<b>${text(d.name)}</b>${link(d.activity,icon('pulse')+' Activity')}${discuss(d)}${link(d.threadMenu,'Threads')}${d.currentThread?tag(d.currentThread):''}<span class="end">${d.emergency?'■ Emergency stop · ':''}${d.needs??0} decisions · ${d.failures??0} failures</span>${link(d.health,'Health and stop','warn')}</div><div class="shell">${sidebar()}<div class="reading-body">${d.kind==='Activity'?feed():d.kind==='Report'?report():detail()}</div></div>`;
+        view.innerHTML = `<div class="row bar">${link(d.home,'← Back')}<b>${text(d.name)}</b>${link(d.activity,icon('pulse')+' Activity')}${discuss(d)}${link(d.threadMenu,'Threads')}${d.currentThread?tag(d.currentThread):''}<span class="end">${d.emergency?'■ Emergency stop · ':''}${d.needs??0} decisions · ${d.failures??0} failures</span>${link(d.health,'Health and stop','warn')}</div>${glance()}<div class="shell">${sidebar()}<div class="reading-body">${d.kind==='Activity'?feed():d.kind==='Report'?report():detail()}</div></div>`;
         if (open && view.querySelector('details')) view.querySelector('details').open = true;
         if (d.warning) view.querySelector('.reading-body').insertAdjacentHTML('afterbegin',`<p class="warn">Read only · ${text(d.warning)}</p>`);
         // Plain WebView2 can suppress all event listeners. Native checkbox

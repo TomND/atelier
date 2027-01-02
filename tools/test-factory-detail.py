@@ -38,6 +38,19 @@ with sync_playwright() as driver:
     assert 'private' not in page.inner_text('body') and 'secret' not in page.inner_text('body')
     assert 'Before After' in page.inner_text('body')
     assert not page.locator('script').count()
+    glance = dict(nowWork=dict(title='Editor · Checking links',lead=30,link=31),
+                  latestInput=dict(title='Fix Setup first',link=32,lead=33),
+                  latestOutput=dict(title='Link report',link=34,lead=35),
+                  healthLine=dict(title='! Check failed',link=36,lead=37))
+    for width in [1440, 760, 320]:
+        page.set_viewport_size({'width':width,'height':800})
+        paint(**glance)
+        for item in glance.values():
+            assert item['title'] in page.inner_text('.glance')
+            assert page.locator(f'.glance a[href$="/{item["lead"]}"]').is_visible()
+        assert page.locator('.glance').bounding_box()['height'] < 230
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    page.set_viewport_size({'width':1440,'height':950})
     events = [dict(at=data['now']-delta, title='Spell', loop='a', source=2, word=word, text='Check')
               for delta, word in [(90000,'Nothing'), (0,'Failed'), (1000,'Nothing'), (3000,'Unknown'), (86400000,'Nothing')]]
     paint(kind='Activity', events=events)

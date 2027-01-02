@@ -105,6 +105,49 @@ impl Writer<'_> {
         i
     }
 
+    fn glance(&mut self, p:&FactoryPage, d:&mut Value) {
+        use canvas_model::works::{LinkState,RunState};
+        let stale = data::off(self.app,p).is_some();
+        let count = p.runs_total.max(p.runs.len() as u32);
+        let live = p.runs.iter().max_by_key(|r|r.seen_ms);
+        let now = if stale || p.state == RunState::Unknown || count > 0 && live.is_none() {
+            "? Live state unknown".into()
+        } else if let Some(r) = live {
+            let more = if count>1 { format!(" + {}",count-1) } else { String::new() };
+            format!("{} {}{more} · {}",r.live_state().glyph(),r.agent,r.title)
+        } else { format!("{} {}",p.state.glyph(),p.state.word()) };
+        let subject = live.map_or_else(||"Factory now".into(),|r|format!("run:{} · step:{} · {}",r.id,r.todo,r.stage));
+        d["nowWork"] = json!({"title":now,"lead":self.discuss(format!("{subject} · {}",clean(&now))),
+            "link":live.map(|r|self.destination(Action::ViewRun(r.id.clone())))});
+
+        let chain = health::chain(p,data::now(self.app));
+        let health = if p.emergency { "■ Emergency stop".into() }
+            else if stale { "? Status is old".into() }
+            else if let Some(w) = p.wrong.iter().max_by_key(|w|w.at_ms) { format!("! {}",w.text) }
+            else if p.wrong_total>0 { format!("! {} failures",p.wrong_total) }
+            else if let Some(g) = p.health.guards.iter().find(|g|!g.ok) { format!("! {} · {}",g.name,g.text) }
+            else if let Some((name,state,_)) = chain.iter().find(|(_,s,_)|*s!=LinkState::Ok) {
+                let (mark,word) = health::mark(*state);
+                format!("{mark} {name} · {word}")
+            } else if let Some(gap) = p.gaps.first() { format!("? {gap}") }
+            else if chain.is_empty() || p.state == RunState::Unknown { "? Health unknown".into() }
+            else { format!("{} {}",p.state.glyph(),p.state.word()) };
+        d["healthLine"] = json!({"title":health,"link":d["health"],"lead":self.discuss(format!("Health · {} · {}",clean(&health),clean(&p.summary)))});
+        if let Some(r) = p.requests.iter().max_by_key(|r|r.at_ms) {
+            let title = if r.words.trim().is_empty() { &r.title } else { &r.words };
+            d["latestInput"] = json!({"title":clean(title),"link":self.destination(Action::Reading(format!("request:{}",r.id))),
+                "lead":self.discuss(format!("request:{} · {} · {}",r.id,clean(title),r.state.word()))});
+        } else if p.todos_unknown { d["latestInput"] = json!({"title":"? Inputs unknown"}); }
+        if let Some(r) = self.app.reports.inbox.iter().flat_map(|i|&i.reports)
+            .filter(|r|r.factory==p.id || r.factory.is_empty() && r.group==p.group).max_by_key(|r|r.stored_ms) {
+            d["latestOutput"] = json!({"title":clean(&r.title),"link":self.destination(Action::Reading(format!("report:{}",r.id))),
+                "lead":self.discuss(format!("report:{} · {}",r.id,clean(&r.title)))});
+        } else if let Some(r) = p.ready.first() {
+            d["latestOutput"] = json!({"title":clean(&r.title),"link":self.destination(Action::Reading(format!("request:{}",r.id))),
+                "lead":self.discuss(format!("Result for {} · {} · {}",r.id,clean(&r.title),clean(&r.said)))});
+        } else if self.app.reports.inbox.is_none() || p.todos_unknown { d["latestOutput"] = json!({"title":"? Outputs unknown"}); }
+    }
+
     pub(super) fn reading(&mut self, p: &FactoryPage, key: &str) {
         let book: Book = crate::tasks::book(self.app).into_iter().flat_map(|b| &b.todos).map(|t| (t.id.as_str(), t)).collect();
         let mut d = json!({"name":p.name,"factory":p.id,"now":self.app.works.page.as_ref().map(|page|page.sent_ms),
@@ -113,6 +156,7 @@ impl Writer<'_> {
             "key":key,"home":self.destination(Action::Reading(String::new())),"activity":self.destination(Action::Reading("activity".into())),
             "health":self.destination(overview::show(Screen::Health,"")),"emergency":p.emergency,"needs":p.needs_total,"failures":p.wrong_total,
             "threads":[],"steps":[],"runs":[],"history":[],"proof":[],"links":{},"planTotal":p.queue_total});
+        self.glance(p,&mut d);
         let mut asks: Vec<_> = p.requests.iter().collect();
         asks.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
         d["asks"] = Value::Array(asks.into_iter().filter(|r| source(&book, book.get(r.id.as_str()).copied()) == 1 || !book.contains_key(r.id.as_str())).take(3).map(|r| {
@@ -228,6 +272,10 @@ impl Writer<'_> {
         }
         for a in &p.answered { rows.push(json!({"at":a.at_ms,"word":"Decision","title":a.title,"text":a.answer,"source":4})); }
         for h in &p.handled { rows.push(json!({"at":h.at_ms,"word":"Handled","title":h.text,"text":h.proof,"source":4})); }
+        for repair in &p.health.repairs {
+            rows.push(json!({"at":repair.at_ms,"word":if repair.ok {"Recovered"} else {"Failed"},"title":repair.text,
+                "by":"Health","source":4,"link":self.destination(overview::show(Screen::Health,""))}));
+        }
         for w in &p.wrong { rows.push(json!({"at":w.at_ms,"word":"Failed","title":w.text,"text":w.right,"source":4,"link":self.destination(Action::Link(w.target.clone()))})); }
         for r in p.runs.iter().chain(&p.failed) {
             rows.push(json!({"at":r.seen_ms.max(r.since_ms),"word":if !r.error.is_empty() {"Failed"} else {"Run"},"title":r.title,"text":r.error,"by":r.agent,"subject":r.id,
@@ -372,6 +420,19 @@ mod tests {
         assert!(passage(&app,"18,5").is_none());
         app.works.reading = "report:another".into();
         assert!(passage(&app,"17,5").is_none());
+    }
+
+    #[test]
+    fn reading_glance_does_not_call_missing_live_state_idle_or_hide_a_failure() {
+        let mut page = crate::works::demo::paint_app();
+        page.runs.clear();
+        page.runs_total = 1;
+        page.wrong[0].text = "A check failed".into();
+        let (mut app,_) = crate::works::tests::shown(vec![page]);
+        app.works.reading = "activity".into();
+        let frame = render(&app,Some("test"));
+        assert!(frame.body.contains("Live state unknown"));
+        assert!(frame.actions.iter().any(|a| matches!(a,Action::Discuss { context,new:false } if context.contains("Health") && context.contains("A check failed"))));
     }
 
     #[test]
