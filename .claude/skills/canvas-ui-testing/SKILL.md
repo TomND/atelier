@@ -99,11 +99,12 @@ pseudoconsole, in the GUI and over `--remote loopback`; announce each with
   luminance delta 16; masked regions hatched).
 - A failure leaves `<name>.actual.png` and `<name>.diff.png` beside the
   golden: open them.
-- `--update` rewrites them all. Look at every changed PNG against its old
-  version (`git diff --stat -- tests/golden`), keep only intended changes
-  (`git checkout -- tests/golden/gui/<name>.png` for the rest), name them in
-  the commit. Goldens belong to the reference machine (RTX 3070, 125 % DPI);
-  elsewhere a mismatch may be the machine, not a regression.
+- After each UI change on the reference machine (RTX 3070, 125 % DPI), run
+  `python tools/windows_pictures.py` with the current release build. It runs
+  `--update` in a copy and checks it again. Review each new or changed shot
+  against its old version, copy only intended PNGs, then run the normal
+  comparison. Name them in the commit. Elsewhere, hand off the green CI run
+  for recording before merge (docs/DEVELOPMENT.md, Golden screenshots).
 
 ## Hardening (`src/hardening.rs`)
 
