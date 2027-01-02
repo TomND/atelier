@@ -173,6 +173,12 @@ pub fn ledger<'a>(p: &FactoryPage, todos: impl Iterator<Item=&'a Todo>, migratio
         a.next.clone_from(detail);
     }
     l.outputs = results.into_values().collect();
+    for (id,reason) in &p.build_waits {
+        if let Some(entry) = entries.get_mut(root(id)) && entry.state == "In review" {
+            entry.state = "Waiting".into();
+            entry.next.clone_from(reason);
+        }
+    }
     l.outputs.sort_by_key(|r| (r.review.is_empty(), std::cmp::Reverse(r.at_ms)));
     for (n,r) in l.outputs.iter().enumerate() {
         for id in &r.requests { if let Some(a) = entries.get_mut(id) { a.outputs.push(n); } }

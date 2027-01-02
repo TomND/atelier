@@ -55,7 +55,8 @@ pub(super) fn read(shared: &Shared, host: &Host, verb: &str, data: &Value, canva
             lines.push(format!("{} · {} inputs · {} runs · {} outputs", page.summary, l.requests.len(), page.runs_total, l.outputs.len()));
             json!({"ledger":l, "runs":page.runs, "needs":page.needs, "gaps":page.gaps, "emergency":page.emergency, "state":page.state,
                 "resources":page.resources, "held":page.held, "queue":page.queue, "loops":page.loops, "health":page.health, "goals":page.goals,
-                "eligible":page.eligible, "eligible_counts":page.eligible_counts, "queue_counts":page.queue_counts, "work_sources":page.work_sources})
+                "eligible":page.eligible, "eligible_counts":page.eligible_counts, "queue_counts":page.queue_counts, "work_sources":page.work_sources,
+                "build_waits":page.build_waits,"rounds":page.rounds,"ready":page.ready})
         }
     };
     Ok(Reply { ok:true, message:if lines.is_empty() { "No matches.".into() } else { lines.join("\n") }, data:Some(value) })

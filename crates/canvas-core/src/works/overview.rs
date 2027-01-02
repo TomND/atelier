@@ -390,7 +390,8 @@ pub(super) fn request_line(request: &canvas_model::works::RequestView, now: u64)
     if request.question {
         return question(request, now);
     }
-    let place = if request.state == NoteState::InWork && !request.stage.is_empty() { format!("in {}", clean(&request.stage)) } else { request.state.word().to_owned() };
+    let place = if request.state == NoteState::InWork && request.stage.starts_with("? ") { clean(&request.stage) }
+        else if request.state == NoteState::InWork && !request.stage.is_empty() { format!("in {}", clean(&request.stage)) } else { request.state.word().to_owned() };
     let steps = if request.of > 0 { format!(" · {} of {}", request.done, request.of) } else { String::new() };
     Item {
         id: format!("request:{}", request.id), glyph: request.state.glyph(), text: request.title.clone(), right: format!("{place}{steps}"),

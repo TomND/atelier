@@ -1398,6 +1398,15 @@ program that reads it runs.
 
 ## Factories
 
+**Build proof.** A round that names a build records where you found a problem.
+To mark a fix ready, the publisher writes `.canvas/current-build.json` with
+the edition you will open and the exact todo revisions it contains, for example
+`{"version":1,"build":"edition-5","items":{"R-12":4}}`. A matching revision
+and test instructions are required. A manifest opts all visible review results
+into this check. Without one, rounds with a named build wait for proof;
+workflows without builds keep their ordinary review state. This is a publisher
+record, not an independent inspection of an executable.
+
 **Queue.** Eligible now counts the steps the Keeper marks ready, by source,
 before the list is shortened. A step waiting for a resource, budget or resume
 can have a rank without being eligible. `atelier factory overview --format json`

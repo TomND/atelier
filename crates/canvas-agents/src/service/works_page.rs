@@ -605,7 +605,55 @@ pub(super) fn project_ledger(input: &PageInput, now: u64) -> FactoryPage {
     project_limit(input,now,MAX_LONG,input.queue.len())
 }
 
+/// The publisher lists the exact revisions included in the next edition. A
+/// build on a round is the original observation, never proof of a later fix.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Edition {
+    version: u32,
+    build: String,
+    items: BTreeMap<String,u64>,
+}
+
+fn edition(input: &PageInput) -> Result<Option<Edition>,String> {
+    use std::io::Read;
+    if input.source != PageSource::Engine || input.folder.is_empty() { return Ok(None); }
+    let root = Path::new(&input.folder);
+    let file = ".canvas/current-build.json";
+    if !root.join(file).try_exists().map_err(|e|e.to_string())? { return Ok(None); }
+    let path = inside(root,file)?;
+    if !path.is_file() { return Err("Expected a regular file.".into()); }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).and_then(|f| f.take(65537).read_to_end(&mut bytes)).map_err(|e|e.to_string())?;
+    if bytes.len() > 65536 { return Err("The build list exceeds 64 KiB.".into()); }
+    let edition:Edition = serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
+    if edition.version != 1 || edition.build.trim().is_empty() || clean_line(&edition.build,120) != edition.build { return Err("Expected version 1 and a build name.".into()); }
+    Ok(Some(edition))
+}
+
 fn project_limit(input: &PageInput, now: u64, max_needs: usize, queue_limit: usize) -> FactoryPage {
+    let edition = edition(input);
+    let build = edition.as_ref().ok().and_then(Option::as_ref);
+    let mut gaps = input.gaps.clone();
+    if let Err(why) = &edition { gaps.push(format!("Build membership unknown: {}",clean_line(why,160))); }
+    let mut pending = BTreeMap::new();
+    let mut included = HashMap::new();
+    let reviewed: HashSet<_> = input.rounds.iter().flat_map(|r| r.notes.iter().filter(|n| !r.build.trim().is_empty() || !n.build.trim().is_empty()).map(|n| n.todo.as_str())).collect();
+    for todo in input.todos.iter().filter(|t| t.archived_ms.is_none() && t.status == Status::InReview && (t.level == Level::Request || t.lane == Some(Lane::Show)) && (build.is_some() || edition.is_err() || reviewed.contains(t.id.as_str()))) {
+        let reason = match build {
+            None => "Build not confirmed".to_owned(),
+            Some(b) if b.items.get(&todo.id) != Some(&todo.rev) => format!("Revision {} not listed in {}",todo.rev,b.build),
+            Some(_) if todo.try_it.as_deref().is_none_or(|s| s.trim().is_empty()) => "Test instructions missing".into(),
+            Some(b) => { included.insert(todo.id.as_str(),b.build.as_str()); continue; }
+        };
+        pending.insert(todo.id.as_str(),reason);
+    }
+    if pending.len() > MAX_LONG { gaps.push(format!("Showing {MAX_LONG} of {} results waiting for build proof.",pending.len())); }
+    let state_of = |todo:&Todo, asked:bool| if !asked && pending.contains_key(todo.id.as_str()) { NoteState::InWork } else { request_state(todo,asked) };
+    let instructions = |todo:&Todo| {
+        let text = todo.try_it.as_deref().unwrap_or_default();
+        included.get(todo.id.as_str()).map_or_else(|| text.to_string(),|name|format!("Build {name} · {text}"))
+    };
     let by_id: HashMap<&str, &Todo> = input.todos.iter().map(|t| (t.id.as_str(), t)).collect();
     let up = |todo: &Todo, level: Level| -> Option<String> {
         let mut at = todo;
@@ -656,12 +704,10 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize, queue_limit: usi
         let Some(todo) = by_id.get(note.todo.as_str()) else { continue };
         let ask = open_ask(&todo.id);
         note.rev = todo.rev;
-        note.state = request_state(todo, ask.is_some());
+        note.state = state_of(todo, ask.is_some());
         note.need = ask.map(|a| a.id.clone()).unwrap_or_default();
-        note.stage = stage_of(input, &by_id, &todo.id);
-        if let Some(try_it) = &todo.try_it {
-            note.try_it = try_it.clone();
-        }
+        note.stage = pending.get(todo.id.as_str()).map(|s|format!("? {s}")).unwrap_or_else(||stage_of(input, &by_id, &todo.id));
+        if todo.try_it.is_some() { note.try_it = instructions(todo); }
     }
     // Only what a round of this page shows: the rest is ready beside it.
     let in_round = |id: &str| rounds.iter().any(|r| r.notes.iter().any(|n| n.todo == id));
@@ -691,7 +737,7 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize, queue_limit: usi
     };
     let result = |todo: &Todo, goal: &str| {
         let (said, proof) = result_of(todo, &input.todos);
-        ReadyView { id: todo.id.clone(), rev: todo.rev, title: todo.title.clone(), try_it: todo.try_it.clone().unwrap_or_default(), goal: goal.to_owned(), undo: false, said, proof, holds_up: holds_up(&input.todos, &todo.id) }
+        ReadyView { id: todo.id.clone(), rev: todo.rev, title: todo.title.clone(), try_it: instructions(todo), goal: goal.to_owned(), undo: false, said, proof, holds_up: holds_up(&input.todos, &todo.id) }
     };
     for (todo, _, goal) in &places {
         if asked(&todo.id) || todo.later_ms.is_some_and(|l| l > now) {
@@ -702,6 +748,7 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize, queue_limit: usi
         match todo.status {
             Status::Proposed => needs.push((3, todo_need(todo, NeedKind::Proposal, goal))),
             Status::InReview if judged => {}
+            Status::InReview if pending.contains_key(todo.id.as_str()) && (todo.level == Level::Request || todo.lane == Some(Lane::Show)) && !unseen(todo) => {}
             Status::InReview if todo.level == Level::Request => {
                 if !in_round(&todo.id) {
                     if unseen(todo) { &mut quiet } else { &mut ready }.push(result(todo, goal));
@@ -805,8 +852,8 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize, queue_limit: usi
                 goal: goal.clone(),
                 title: t.title.clone(),
                 words: t.requested_by.as_ref().map(|r| r.words.clone()).unwrap_or_default(),
-                state: request_state(t, asked(&t.id)),
-                stage: stage_of(input, &by_id, &t.id),
+                state: state_of(t, asked(&t.id)),
+                stage: pending.get(t.id.as_str()).map(|s|format!("? {s}")).unwrap_or_else(||stage_of(input, &by_id, &t.id)),
                 done: done.min(255) as u8,
                 of: of.min(255) as u8,
                 at_ms: t.updated_ms,
@@ -838,6 +885,7 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize, queue_limit: usi
                 match todo.level {
                     Level::Request => match todo.status {
                         Status::InProgress => view.in_work += 1,
+                        Status::InReview if pending.contains_key(todo.id.as_str()) => view.in_work += 1,
                         Status::InReview => view.ready += 1,
                         Status::Proposed => {}
                         _ => view.open += 1,
@@ -914,7 +962,8 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize, queue_limit: usi
         state: input.state,
         summary: input.summary.clone(),
         fresh: input.fresh,
-        gaps: input.gaps.clone(),
+        build_waits: pending.iter().take(MAX_LONG).map(|(id,reason)|(id.to_string(),reason.clone())).collect(),
+        gaps,
         todos_unknown: input.todos_unknown,
         needs_unknown: input.needs_unknown || input.todos_unknown,
         rounds,
@@ -1627,6 +1676,27 @@ mod tests {
     fn what_is_at_stake_comes_with_the_ask() {
         let ask = Ask { id: "a1".into(), new: NewAsk { stakes: vec![Stake::Money, Stake::Unknown], ..NewAsk::default() }, ..Ask::default() };
         assert_eq!(ask_need(&ask).1.stakes, [Stake::Money, Stake::Unknown]);
+    }
+
+    #[test]
+    fn build_membership_requires_the_current_revision_and_test_instructions() {
+        let temp = crate::works::testing::Temp::new("membership");
+        std::fs::create_dir(temp.join(".canvas")).unwrap();
+        let manifest = temp.join(".canvas/current-build.json");
+        let mut input = PageInput { folder:temp.display().to_string(),
+            rounds:vec![RoundView { build:"previous".into(), notes:vec![NoteView { todo:"R".into(), ..Default::default() }], ..Default::default() }],
+            todos:vec![Todo { rev:4, try_it:Some("Open the guide".into()), ..todo("R",Level::Request,Status::InReview) }], ..input() };
+        let read = |p:&PageInput| project(p,100).rounds[0].notes[0].clone();
+        assert_ne!(read(&input).state,NoteState::Ready);
+        std::fs::write(&manifest,r#"{"version":1,"build":"edition-5","items":{"R":3}}"#).unwrap();
+        assert_ne!(read(&input).state,NoteState::Ready);
+        std::fs::write(&manifest,r#"{"version":1,"build":"edition-5","items":{"R":4}}"#).unwrap();
+        assert_eq!(read(&input).state,NoteState::Ready);
+        assert!(read(&input).try_it.contains("edition-5"));
+        input.todos[0].try_it = None;
+        assert_ne!(read(&input).state,NoteState::Ready);
+        std::fs::write(&manifest,"invalid").unwrap();
+        assert!(!project(&input,100).gaps.is_empty());
     }
 
     #[test]

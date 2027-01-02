@@ -83,6 +83,7 @@ data! {
         /// Finished work outside a round (50).
         pub ready: Vec<ReadyView>,
         pub ready_total: u32,
+        pub build_waits: std::collections::BTreeMap<String,String>,
         /// What waits for the person (50).
         pub needs: Vec<NeedView>,
         pub needs_total: u32,

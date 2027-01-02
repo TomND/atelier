@@ -425,7 +425,7 @@ impl Writer<'_> {
             && let Some(round) = page.rounds.iter().max_by_key(|r| r.started_ms)
         {
             let build = clean(&round.build);
-            let _ = write!(self.frame.body, "<small>Build: {}</small>", if build.is_empty() { "not recorded".into() } else { escape(&build) });
+            let _ = write!(self.frame.body, "<small>Original build: {}</small>", if build.is_empty() { "not recorded".into() } else { escape(&build) });
         }
         if reading && self.frame.screen == Screen::Round && let (Some(p), Some(page)) = (place, self.page)
             && page.rounds.iter().flat_map(|round| &round.notes).any(|n| n.id == p.id && n.state == canvas_model::works::NoteState::Ready && n.try_it.trim().is_empty())
@@ -576,7 +576,7 @@ mod tests {
                 assert!(frame.actions.contains(&Action::StopNow(false)));
                 assert!(frame.body.find("WENT WRONG").unwrap() < frame.body.find("System watch").unwrap());
             }
-            if view == Screen::Round { assert!(frame.body.contains("Build: 1.9.4") && frame.body.contains("No test instructions yet")); }
+            if view == Screen::Round { assert!(frame.body.contains("Original build: 1.9.4") && frame.body.contains("No test instructions yet")); }
             if view == Screen::Outbox { assert!(frame.body.contains("Reports</h1>") && frame.body.contains("IN YOUR INBOX")); }
             if view == Screen::Needs { assert!(frame.body.contains("PNG only") && frame.body.contains("class='choice'")); }
             if view == Screen::Queue {

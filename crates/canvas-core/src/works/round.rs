@@ -64,6 +64,7 @@ fn line(app: &App, page: &FactoryPage, note: &NoteView, width: u16) -> Item {
             None => Item { tone: Tone::Needs, detail: "A question about it is open.".into(), ..item },
         },
         NoteState::Ready => Item { tone: Tone::Good, detail: if note.try_it.is_empty() { String::new() } else { format!("Try: {}", note.try_it) }, buttons: needs::verdict(&note.todo, true), ..item },
+        NoteState::InWork if note.stage.starts_with("? ") => Item { right:clean(&note.stage), tone:Tone::Needs, ..item },
         NoteState::InWork if !note.stage.is_empty() => Item { right: format!("in {}", clean(&note.stage)), ..item },
         NoteState::NotRight => Item { tone: Tone::Wrong, right: if wide { "it goes back to work".into() } else { String::new() }, ..item },
         NoteState::Accepted => Item { tone: Tone::Dim, ..item },
@@ -161,6 +162,12 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
                 rows.title(&title(page, round), round_buttons(round));
             }
             notes(app, page, round, &mut rows);
+        }
+        if !page.build_waits.is_empty() {
+            rows.heading("WAITING FOR BUILD PROOF", Some(page.build_waits.len() as u32), None);
+            for (id,why) in &page.build_waits {
+                rows.item(Item { id:format!("request:{id}"),glyph:"?",text:page.requests.iter().find(|r|r.id==*id).map_or_else(||id.clone(),|r|r.title.clone()),detail:why.clone(),open:Some(Action::GoTasks(id.clone())),..Item::default() });
+            }
         }
         if !page.ready.is_empty() {
             rows.gap();
