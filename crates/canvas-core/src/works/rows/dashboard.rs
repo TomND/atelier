@@ -16,6 +16,7 @@ use crate::works::{Screen, data, health, loops, main_rows, overview, pages, tell
 
 const URL: &str = "https://factory.canvas.invalid/";
 mod reading;
+pub(in crate::works) use reading::load_reading_report;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Frame {
@@ -82,7 +83,13 @@ pub fn dashboard_link(app: &mut App, url: &str) {
     let Some(d) = app.works.dashboard.as_ref() else { return };
     let Some((token, index)) = url.strip_prefix(URL).and_then(|s| s.split_once('/')) else { return };
     if token != d.token || render(app, Some(token)) != d.frame { return; }
-    let Some(action) = index.parse::<usize>().ok().and_then(|i| d.frame.actions.get(i)).cloned() else { return };
+    let (index, range) = index.split_once("?range=").map_or((index,None),|(i,r)|(i,Some(r)));
+    let Some(mut action) = index.parse::<usize>().ok().and_then(|i| d.frame.actions.get(i)).cloned() else { return };
+    if let Some(range) = range {
+        let Action::LeadInput(prefix) = &mut action else { return };
+        let Some(context) = reading::passage(app,range) else { return };
+        prefix.push_str(&context);
+    }
     app.works.dashboard = None;
     app.works.button = None;
     app.works.tell.active = false;
@@ -288,7 +295,10 @@ impl Writer<'_> {
         for s in spans {
             let target = line.targets.iter().find(|t| s.x >= t.x && s.x - t.x < t.w);
             let button = target.is_some_and(|t| t.button || matches!(t.action, Action::View { .. }));
-            let href = target.map(|t| self.link(&t.action)).unwrap_or_default();
+            let href = target.map(|t| match &t.action {
+                Action::OpenReport(id) => self.link(&Action::Reading(format!("report:{id}"))),
+                a => self.link(a),
+            }).unwrap_or_default();
             if button && !group {
                 self.frame.body.push_str("<span class='actions'>");
                 group = true;
@@ -301,8 +311,8 @@ impl Writer<'_> {
             end = s.x + super::text_width(&s.text) as u16;
         }
         if group { self.frame.body.push_str("</span>"); }
-        if let Some(p) = place && ["request:", "step:", "need:"].iter().any(|prefix| p.id.starts_with(prefix)) {
-            let href = self.link(&Action::Reading(p.id.clone()));
+        if let Some(p) = place && let Some(page) = self.page && let Some(key) = reading::key_for(page, &p.id) {
+            let href = self.link(&Action::Reading(key));
             let _ = write!(self.frame.body, "<a{href}>Details →</a>");
         }
         let _ = write!(self.frame.body, "</{tag}>");

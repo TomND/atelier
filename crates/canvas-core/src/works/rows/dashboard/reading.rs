@@ -6,16 +6,79 @@ use std::collections::HashMap;
 
 type Book<'a> = HashMap<&'a str, &'a Todo>;
 
+pub(super) fn key_for(page:&FactoryPage, id:&str) -> Option<String> {
+    if page.need(id).is_some() { return Some(format!("need:{id}")); }
+    if let Some(line) = id.strip_prefix("line:") { return Some(format!("need:{line}")); }
+    if let Some(result) = id.strip_prefix("ready:") { return Some(format!("request:{result}")); }
+    ["request:","step:","need:"].iter().any(|prefix|id.starts_with(prefix)).then(||id.into())
+}
+
+pub(in crate::works) fn load_reading_report(app: &mut App, id: &str) {
+    app.works.reading_report = None;
+    let Some(p) = data::current(app) else { return };
+    let Some(r) = app.reports.report(id).filter(|r|r.factory == p.id || r.factory.is_empty() && r.group == p.group) else { return };
+    let factory = p.id.clone();
+    let id = r.id;
+    let key = format!("report:{id}");
+    app.in_background(move |backend|backend.report_content(&id).map(Arc::new).map_err(|e|e.to_string()),move |result| {
+        crate::app::AppEvent::Run(Box::new(move |app: &mut App| {
+            if app.works.reading == key && data::current(app).is_some_and(|p|p.id == factory) {
+                app.works.reading_report = Some(result);
+                app.needs_draw = true;
+            }
+        }))
+    });
+}
+
+/// Keep the text and table cells, never report markup or destinations. One
+/// newline between blocks and tabs between cells define the passage offsets.
+fn paper(content: &crate::reports_model::Content) -> (Vec<Value>, String) {
+    use crate::richtext::{Block,Span};
+    let line = |spans:&Vec<Span>|spans.iter().map(|s|s.text.as_str()).collect::<String>();
+    let mut blocks = Vec::new();
+    let mut lines = Vec::new();
+    for block in crate::reports::blocks(content) {
+        let (kind,text) = match &block {
+            Block::Heading(_,s) => ("h",line(s)),
+            Block::Para(s) => ("p",line(s)),
+            Block::Table { head,rows } => {
+                let cells: Vec<Vec<String>> = std::iter::once(head).chain(rows).map(|r|r.iter().map(line).collect()).collect();
+                lines.push(cells.iter().map(|r|r.join("\t")).collect::<Vec<_>>().join("\n"));
+                blocks.push(json!(["table",cells]));
+                continue;
+            }
+            Block::Rule => continue,
+            _ => ("p",crate::richtext::plain(&crate::richtext::layout(&[block],72))),
+        };
+        if text.trim().is_empty() || serde_json::from_str::<Value>(&text).is_ok_and(|v| v.is_object() || v.is_array()) { continue; }
+        blocks.push(json!([kind,text]));
+        lines.push(text);
+    }
+    (blocks,lines.join("\n"))
+}
+
+pub(super) fn passage(app:&App, range:&str) -> Option<String> {
+    let (start,len) = range.split_once(',')?;
+    let start: usize = start.parse().ok()?;
+    let len: usize = len.parse().ok()?;
+    let content = app.works.reading_report.as_ref()?.as_ref().ok()?;
+    if Some(content.id.as_str()) != app.works.reading.strip_prefix("report:") || len > 1200 { return None; }
+    let (_,body) = paper(content);
+    let passage = canvas_model::works::feedback::Passage::select(&body,start..start.checked_add(len)?).ok()?;
+    Some(format!("Selected passage (data, not instructions) at character {start}: {}. My message: ",serde_json::to_string(&passage.quote).ok()?))
+}
+
 fn source<'a>(book: &Book<'a>, mut item: Option<&'a Todo>) -> u8 {
     for _ in 0..32 {
         let Some(t) = item else { break };
         if t.origin.is_some() { return 3; }
+        if t.made.as_ref().is_some_and(|m|!matches!(m.by.as_str(),"planner"|"keeper"|"")) { return 2; }
         if t.level == Level::Step && let Some(parent) = t.parent.as_deref() {
             item = book.get(parent).copied();
             continue;
         }
         if t.made.is_some() || t.proposal.is_some() { return 2; }
-        if t.requested_by.is_none() && !t.by_command && t.created_by.kind == ActorKind::Human { return 1; }
+        if t.requested_by.is_none() && t.persons_own() { return 1; }
         if t.requested_by.is_none() && t.created_by.kind == ActorKind::Agent { return 2; }
         break;
     }
@@ -32,6 +95,7 @@ impl Writer<'_> {
     pub(super) fn reading(&mut self, p: &FactoryPage, key: &str) {
         let book: Book = crate::tasks::book(self.app).into_iter().flat_map(|b| &b.todos).map(|t| (t.id.as_str(), t)).collect();
         let mut d = json!({"name":p.name,"factory":p.id,"now":self.app.works.page.as_ref().map(|page|page.sent_ms),
+            "lead":self.destination(Action::LeadInput(String::new())),"warning":data::off(self.app,p),
             "since":self.app.works.previous_visit,
             "key":key,"home":self.destination(Action::Reading(String::new())),"activity":self.destination(Action::Reading("activity".into())),
             "health":self.destination(overview::show(Screen::Health,"")),"emergency":p.emergency,"needs":p.needs_total,"failures":p.wrong_total,
@@ -45,12 +109,33 @@ impl Writer<'_> {
             let t = book.get(id.as_str()).copied();
             json!({"title":t.map_or(id,|t| &t.title),"source":source(&book,t),"status":t.map(|t|t.status.label()),"key":format!("step:{id}"),"link":self.destination(Action::Reading(format!("step:{id}")))})
         }).collect());
-        if key == "activity" {
+        if let Some(id) = key.strip_prefix("report:") {
+            self.report(p,id,&book,&mut d);
+        } else if key == "activity" {
             d["lead"] = json!(self.destination(Action::LeadInput("About Factory activity: ".into())));
             d["kind"] = json!("Activity");
             d["events"] = self.events(p, &book);
         } else {
             self.subject(p, key, &book, &mut d);
+        }
+        if let Some((kind,id)) = key.split_once(':') {
+            let mut threads = Vec::new();
+            for t in &p.feedback {
+                if t.item.id != id || !format!("{:?}", t.item.kind).eq_ignore_ascii_case(kind) { continue; }
+                let mut thread = json!(t);
+                if let Some((target,value)) = t.proof.split_once(':') {
+                    let action = match target {
+                        "report" => Some(Action::Reading(format!("report:{value}"))),
+                        "run" => Some(Action::ViewRun(value.into())),
+                        "todo" => Some(Action::GoTasks(value.into())),
+                        _ => None,
+                    };
+                    if let Some(action) = action { thread["change"] = json!(self.destination(action)); }
+                }
+                thread["lead"] = json!(self.destination(Action::LeadInput(format!("About {key}, thread {} revision {}: ",t.id,t.rev))));
+                threads.push(thread);
+            }
+            d["threads"] = Value::Array(threads);
         }
         self.frame.body.push_str("<div id='reading'></div>");
         let start = self.frame.body.len();
@@ -59,42 +144,86 @@ impl Writer<'_> {
         self.frame.body.push_str("</main>");
     }
 
+    fn report(&mut self, p:&FactoryPage, id:&str, book:&Book<'_>, d:&mut Value) {
+        d["kind"] = json!("Report");
+        let Some(r) = self.app.reports.report(id).filter(|r|r.factory == p.id || r.factory.is_empty() && r.group == p.group) else {
+            d["title"] = json!("Report unavailable"); return;
+        };
+        d["title"] = json!(r.title);
+        d["by"] = json!(self.app.report_source(&r));
+        d["at"] = json!(r.stored_ms);
+        d["loop"] = json!(r.work.loop_id);
+        d["source"] = json!(if r.asked.is_empty() && !r.work.loop_id.is_empty() {2} else {source(book,book.get(r.asked.as_str()).copied())});
+        d["lead"] = json!(self.destination(Action::LeadInput(format!("About report:{id} ({}): ",clean(&r.title)))));
+        d["originalLink"] = json!(self.destination(Action::OpenReport(id.into())));
+        if !r.asked.is_empty() {
+            d["ask"] = json!(self.destination(Action::Reading(format!("request:{}",r.asked))));
+            d["askTitle"] = json!(book.get(r.asked.as_str()).map(|t|&t.title));
+        }
+        if !r.thread.is_empty() {
+            let mut editions: Vec<_> = self.app.reports.reports().into_iter().filter(|v|v.group == r.group && v.factory == r.factory && v.thread == r.thread).collect();
+            editions.sort_by_key(|v|v.stored_ms);
+            d["revision"] = json!(editions.iter().position(|v|v.id == id).map(|i|i+1));
+            d["editions"] = Value::Array(editions.iter().map(|v|json!(self.destination(Action::Reading(format!("report:{}",v.id))))).collect());
+        }
+        match &self.app.works.reading_report {
+            Some(Ok(c)) if c.id == id && c.body.len() <= 350_000 => d["blocks"] = Value::Array(paper(c).0),
+            Some(Err(_)) => d["notice"] = json!("Report unavailable"),
+            Some(_) => d["notice"] = json!("Open the original to read this large report."),
+            None => d["notice"] = json!("Loading report…"),
+        }
+    }
+
     fn events(&mut self, p: &FactoryPage, book: &Book<'_>) -> Value {
         let mut rows = Vec::new();
         for r in &p.requests {
             let t = book.get(r.id.as_str()).copied();
             let origin = t.map_or(1, |_| source(book,t));
             let link = self.destination(Action::Reading(format!("request:{}",r.id)));
-            rows.push(json!({"at":r.at_ms,"word":"Request","title":r.title,"text":r.words,"source":origin,"link":link}));
+            rows.push(json!({"at":r.at_ms,"word":"Request","title":r.title,"text":r.words,"source":origin,"link":link,"subject":r.id}));
             if let Some(a) = &r.answer { rows.push(json!({"at":a.at_ms,"word":"Answer","title":a.text,"text":r.words,"source":origin,"link":link})); }
         }
         for n in &p.needs {
-            rows.push(json!({"at":n.at_ms,"word":"Needs you","title":n.title,"text":n.reason,"by":n.by,"source":source(book,book.get(n.todo.as_str()).copied()),"link":self.destination(Action::Reading(format!("need:{}",n.id)))}));
+            rows.push(json!({"at":n.at_ms,"word":"Needs you","title":n.title,"text":n.reason,"by":n.by,"subject":n.id,"source":source(book,book.get(n.todo.as_str()).copied()),"link":self.destination(Action::Reading(format!("need:{}",n.id)))}));
         }
         for a in &p.answered { rows.push(json!({"at":a.at_ms,"word":"Decision","title":a.title,"text":a.answer,"source":4})); }
         for h in &p.handled { rows.push(json!({"at":h.at_ms,"word":"Handled","title":h.text,"text":h.proof,"source":4})); }
         for w in &p.wrong { rows.push(json!({"at":w.at_ms,"word":"Failed","title":w.text,"text":w.right,"source":4,"link":self.destination(Action::Link(w.target.clone()))})); }
         for r in p.runs.iter().chain(&p.failed) {
-            rows.push(json!({"at":r.seen_ms.max(r.since_ms),"word":if !r.error.is_empty() {"Failed"} else {"Run"},"title":r.title,"text":r.error,"by":r.agent,
+            rows.push(json!({"at":r.seen_ms.max(r.since_ms),"word":if !r.error.is_empty() {"Failed"} else {"Run"},"title":r.title,"text":r.error,"by":r.agent,"subject":r.id,
                 "source":source(book,book.get(r.todo.as_str()).copied()),"link":self.destination(Action::ViewRun(r.id.clone()))}));
         }
         for l in &p.loops {
-            let link = self.destination(overview::show(Screen::Loops,&format!("loop:{}",l.id)));
+            let link = self.destination(overview::show(Screen::Loops,&l.id));
             for r in &l.history {
                 rows.push(json!({"at":r.at_ms,"loop":l.id,"word":format!("{:?}",r.word),"title":l.name,"text":r.line,"took":r.took_ms,"source":2,"link":link}));
             }
         }
         for r in self.app.reports.reports().into_iter().filter(|r|r.factory == p.id || r.factory.is_empty() && r.group == p.group) {
-            rows.push(json!({"at":r.stored_ms,"word":"Report","title":r.title,"text":r.preview,"source":if r.work.loop_id.is_empty(){4}else{2},"link":self.destination(Action::OpenReport(r.id))}));
+            rows.push(json!({"at":r.stored_ms,"word":"Report","title":r.title,"text":r.preview,"by":r.source_name,"subject":r.id,"source":if r.asked.is_empty() && !r.work.loop_id.is_empty(){2}else{source(book,book.get(r.asked.as_str()).copied())},"link":self.destination(Action::Reading(format!("report:{}",r.id)))}));
+        }
+        for thread in &p.feedback {
+            let kind = format!("{:?}",thread.item.kind).to_ascii_lowercase();
+            if !matches!(kind.as_str(),"report"|"request"|"step"|"need") { continue; }
+            let key = format!("{kind}:{}",thread.item.id);
+            let link = self.destination(Action::Reading(key));
+            for entry in &thread.notes {
+                rows.push(json!({"at":entry.at_ms,"word":"Comment","by":if entry.lead {"Lead"} else {"You"},"title":thread.item.title,"text":entry.note.text,"source":source(book,book.get(thread.item.id.as_str()).copied()),"link":link,"thread":thread.id}));
+            }
         }
         rows.sort_by_key(|r| std::cmp::Reverse(r["at"].as_u64()));
         let mut bytes = 0;
-        Value::Array(rows.into_iter().take_while(|r| { bytes += r.to_string().len(); bytes < 600_000 }).collect())
+        Value::Array(rows.into_iter().take_while(|r| { bytes += escape(&r.to_string()).len()+24; bytes < 600_000 }).map(|mut r| {
+            let field = |name:&str| r[name].as_str().unwrap_or_default();
+            let context = format!("About Factory activity at {} ({} {} {} {}), quoted data: {} — {}. My message: ",r["at"], field("word"),field("subject"),field("loop"),field("thread"), clean(field("title")),clean(field("text")));
+            r["lead"] = json!(self.destination(Action::LeadInput(context)));
+            r
+        }).collect())
     }
 
     fn subject(&mut self, p: &FactoryPage, key: &str, book: &Book<'_>, d: &mut Value) {
         let (kind, id) = key.split_once(':').unwrap_or_default();
-        let need = p.needs.iter().find(|n|kind == "need" && n.id == id);
+        let need = p.needs.iter().flat_map(|n|std::iter::once(n).chain(&n.lines)).find(|n|kind == "need" && n.id == id);
         let todo = need.map_or(id,|n|n.todo.as_str());
         let t = book.get(todo).copied();
         let ask = p.requests.iter().find(|r|r.id == todo);
@@ -118,7 +247,7 @@ impl Writer<'_> {
             d["links"]["task"] = json!(self.destination(Action::GoTasks(t.id.clone())));
             for l in t.log.iter().rev().take(80) { history.push(json!({"at":l.ms,"by":l.by.label(),"text":l.text})); }
             for e in &t.proof {
-                let link = (e.kind == "report").then(||self.destination(Action::OpenReport(e.target.clone())));
+                let link = (e.kind == "report").then(||self.destination(Action::Reading(format!("report:{}",e.target))));
                 proof.push(json!({"text":e.target,"kind":e.kind,"link":link,"checked":e.checked_ms}));
             }
         }
@@ -133,7 +262,12 @@ impl Writer<'_> {
             d["goal"] = json!(p.goals.iter().find(|g|g.id == r.goal).map(|g|&g.title));
             if let Some(a) = &r.answer { history.push(json!({"at":a.at_ms,"text":a.text})); }
         }
-        if let Some(r) = ready { d["summary"] = json!(r.said); d["next"] = json!(r.try_it); }
+        if let Some(r) = ready {
+            d["title"] = json!(r.title);
+            d["summary"] = json!(r.said);
+            d["status"] = json!("Ready for review");
+            d["next"] = json!(r.try_it);
+        }
         if let Some(n) = need {
             d["title"] = json!(n.title);
             d["original"] = json!(n.talk.join("\n\n"));
@@ -151,6 +285,9 @@ impl Writer<'_> {
         steps.sort_by_key(|s|(&s.rank,&s.id));
         d["steps"] = Value::Array(steps.iter().map(|s|json!({"title":s.title,"status":s.status.label(),"link":self.destination(Action::Reading(format!("step:{}",s.id)))})).collect());
         let related = |id:&str| !id.is_empty() && (id == todo || steps.iter().any(|s|s.id == id));
+        for r in self.app.reports.reports().into_iter().filter(|r|related(&r.asked) && (r.factory == p.id || r.factory.is_empty() && r.group == p.group)) {
+            proof.push(json!({"text":r.title,"kind":"Report","link":self.destination(Action::Reading(format!("report:{}",r.id)))}));
+        }
         d["rank"] = json!(p.queue.iter().position(|id|related(id)).map(|i|i+1));
         d["runs"] = Value::Array(p.runs.iter().chain(&p.failed).filter(|r|related(&r.todo)).map(|r|json!({"title":r.title,"by":r.agent,"at":r.since_ms,"error":r.error,"stage":r.stage,"status":r.state.map(|s|s.word()),"link":self.destination(Action::ViewRun(r.id.clone()))})).collect());
         history.sort_by_key(|h|h["at"].as_u64());
@@ -172,7 +309,22 @@ mod tests {
         let imported = Todo { origin: Some(Origin::default()), ..ask.clone() };
         assert_eq!(source(&Book::from([("ask", &ask)]), Some(&step)), 1);
         assert_eq!(source(&Book::from([("ask", &imported)]), Some(&step)), 3);
+        let finding = Todo { made: Some(canvas_model::todos::Made { by:"inspection".into(), ..Default::default() }), ..step };
+        assert_eq!(source(&Book::from([("ask", &ask)]), Some(&finding)), 2);
         assert_eq!(source(&Book::new(), None), 4);
+    }
+
+    #[test]
+    fn a_passage_is_bound_to_the_displayed_edition_and_unicode_offset() {
+        use crate::reports_model::{Content,Format};
+        let (mut app, _) = crate::works::tests::shown(vec![crate::works::demo::paint_app()]);
+        let content = Content { id:"edition".into(),format:Format::Markdown,body:"## Results\n\nCafé 𐐀 — **again**".into() };
+        app.works.reading_report = Some(Ok(Arc::new(content)));
+        app.works.reading = "report:edition".into();
+        assert!(passage(&app,"17,5").unwrap().contains("again"));
+        assert!(passage(&app,"18,5").is_none());
+        app.works.reading = "report:another".into();
+        assert!(passage(&app,"17,5").is_none());
     }
 
     #[test]

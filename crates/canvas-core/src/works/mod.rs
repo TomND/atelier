@@ -180,6 +180,7 @@ pub struct State {
     pub(crate) drawn: rows::Drawn,
     dashboard: Option<rows::dashboard::Dashboard>,
     reading: String,
+    reading_report: Option<Result<std::sync::Arc<crate::reports_model::Content>, String>>,
     visits: HashMap<String, u64>,
     previous_visit: Option<u64>,
     /// Keyboard navigation uses the native grid and its exact scroll positions.
@@ -432,6 +433,9 @@ pub fn run(app: &mut App, action: Action) {
     let factory = data::current(app).map(|f| f.id.clone()).unwrap_or_default();
     match action {
         Action::Reading(item) => {
+            if let Some(id) = item.strip_prefix("report:") {
+                rows::dashboard::load_reading_report(app, id);
+            }
             if item == "activity" && app.works.reading != item {
                 let now = data::now(app);
                 app.works.previous_visit = app.works.visits.insert(factory, now);
@@ -1059,6 +1063,7 @@ fn page_key(app: &mut App, key: &KeyEvent) -> bool {
         KeyCode::Char('c' | 'C') => run(app, Action::Chat(true)),
         KeyCode::Esc if app.works.chat_side => run(app, Action::LeadPanel(false)),
         KeyCode::Esc if app.works.chat_open => run(app, Action::Chat(false)),
+        KeyCode::Esc if !app.works.reading.is_empty() => app.works.reading.clear(),
         KeyCode::Up => step(app, -1),
         KeyCode::Down => step(app, 1),
         KeyCode::PageUp => scroll_by(app, -page),

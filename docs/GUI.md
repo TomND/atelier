@@ -441,6 +441,10 @@ publisher and a flashing button while the window is in the background
 the current page and todo book. Links index the current dashboard frame.
 `python tools/test-factory-detail.py` checks the DOM in headless Edge with
 Playwright. The visit marker lasts for the current window, per factory.
+The report reader uses the existing backend and formatted text model. A
+selection link carries only numeric offsets. The host checks the frame and
+extracts the quote again from that edition before opening the lead draft.
+The original document still opens separately in the isolated viewer.
 
 **Factory dashboard.** The GUI lays a script-free document over the Factory
 rows, inside the native sidebar and above the composer. `H` toggles the text

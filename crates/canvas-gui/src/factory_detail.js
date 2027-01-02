@@ -7,7 +7,7 @@ function factoryReading(root, css) {
         const sheet = document.createElement('style');
         sheet.id = 'reading-style'; sheet.textContent = css; document.head.append(sheet);
     }
-    const d = JSON.parse(root.querySelector('#reading-data')?.content.textContent ?? view.dataset.page);
+    const d = JSON.parse(root.querySelector('#reading-data').content.textContent);
     const old = view.state;
     const state = view.state = old && old.key === d.key && old.factory === d.factory ? old : {key:d.key, factory:d.factory, source:0};
     const origins = ['All','Asked by you','Found by the factory','Imported','Source unknown'];
@@ -19,7 +19,7 @@ function factoryReading(root, css) {
         }).join('\n').trim();
     const text = s => esc(clean(s));
     const markdown = s => text(s).replace(/^#{1,6} (.+)$/gm,'<b>$1</b>').replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>').replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\n/g,'<br>');
-    const time = at => at ? new Date(at).toISOString().slice(11,16) : 'Time unknown';
+    const time = at => at && Number.isFinite(new Date(at).valueOf()) ? new Date(at).toISOString().slice(11,16) : 'Time unknown';
     const day = at => Math.floor(at / 86400000);
     const date = at => !at ? 'Date unknown' : day(at) === day(d.now) ? 'Today' : (day(at) === day(d.now)-1 ? 'Yesterday · ' : '') + new Date(at).toLocaleDateString('en-GB',{timeZone:'UTC',day:'numeric',month:'long'});
     const href = i => Number.isSafeInteger(i) ? ` href="https://factory.canvas.invalid/${esc(root.dataset.frame)}/${i}"` : '';
@@ -55,11 +55,82 @@ function factoryReading(root, css) {
         <div class="stack">${(d.runs.length?d.runs:[{}]).map((r,i)=>`<section class="panel"><div class="row cap">${icon('pulse')}<h2>${text(r.by || 'History')}</h2><span class="end">${tag(r.error?'! Failed':r.status || (r.title?'▶ Working':'Idle'),r.error?'warn':'mint')}</span></div>
         <div class="pad"><b>${text(r.title)}</b>${r.at?`<small>Started at ${time(r.at)} · ${text(r.stage)}</small>`:''}${text(r.error)}${i?'':trail}</div>${link(r.link,'Open run transcript →','bottom')}</section>`).join('')}
         ${d.steps.length?`<section class="panel"><h2 class="cap">Steps</h2>${d.steps.map(s=>link(s.link,`${text(s.title)} · ${text(s.status)}`,'bottom')).join('')}</section>`:''}
-        <section class="panel"><div class="row cap">${icon('chat')}<h2>Report comments</h2></div><div class="pad">No comments yet</div></section></div></div>`;
+        ${comments('Report comments')}</div></div>`;
     }
 
+    function comments(title) {
+        const open = d.threads.filter(t=>!t.closed).length;
+        const selected = d.threads.find(t=>t.id===state.thread) || d.threads[0];
+        const rows = d.threads.map((t,i)=>{
+            const active = t===selected;
+            const status = t.closed?'✓ Resolved':t.state==='acted' && t.proof?'✓ Acted on':t.state==='new'?'＋ New':'◉ Seen';
+            const first = t.notes?.[0];
+            const quote = t.passage?.quote;
+            const messages = (t.notes||[]).map(n=>`<div class="message"><div class="row"><span class="avatar ${n.lead?'mint':'blue'}">${n.lead?'L':'Y'}</span><b>${n.lead?'Lead':'You'}</b><time>${time(n.at_ms)}</time></div><p>${markdown(n.note.text || n.note.reaction?.replace('_',' '))}</p>${n.note.attachment?`<small>${text(n.note.attachment)}</small>`:''}</div>`).join('');
+            return `<div class="thread ${active?'open':''}"><button data-thread="${i}" aria-expanded="${active}"><span class="pin">${i+1}</span>${text(t.item?.context || t.item?.title || 'Comment')}<span class="tag end ${t.closed?'':t.state==='new'?'warn':'mint'}">${status}</span></button>${active?`
+            ${quote?`<blockquote>“${text(quote)}”</blockquote>${!state.pinned?.has(i)?'<small>Passage unavailable in this revision</small>':''}`:''}
+            <div class="sub">${t.closed?'Resolved':t.state==='new'?'Saved · Waiting for the lead':t.proof?'New → Seen → Acted on':'The lead saw this. No change yet.'} · ${time(t.changed_ms || first?.at_ms)}</div>
+            ${messages}${link(t.change,'View the change →','file')}${link(t.lead,'Talk to the lead about this →','file')}`:`<p class="sub">${text(first?.note.text)}</p>`}</div>`;
+        }).join('');
+        return `<section class="panel" id="comments"><div class="cap row">${icon('chat')}<h2>${title}</h2><small class="end">${open} open</small></div>${rows || '<div class="pad">No comments yet</div>'}</section>`;
+    }
+
+    function report() {
+        let offset = 0;
+        state.pinned = new Set();
+        const selected = d.threads.find(t=>t.id===state.thread) || d.threads[0];
+        function passage(tagName,s) {
+            const chars = Array.from(s), start = offset;
+            offset += chars.length+1;
+            let at = 0, html = '';
+            const pins = d.threads.map((t,i)=>({i,t,pos:(t.passage?.start??0)-start})).filter(x=>x.t.passage?.quote && x.pos>=0 && x.pos<chars.length).sort((a,b)=>a.pos-b.pos);
+            for (const {i,t,pos} of pins) {
+                const end = pos+Array.from(t.passage.quote).length;
+                if (pos<at || chars.slice(pos,end).join('')!==t.passage.quote) continue;
+                state.pinned.add(i);
+                html += esc(chars.slice(at,pos).join(''))+`<button data-thread="${i}" class="passage ${t===selected?'active':''}" data-pin="${i+1}">${esc(t.passage.quote)}</button>`;
+                at=end;
+            }
+            return `<${tagName} data-start="${start}">${html}${esc(chars.slice(at).join(''))}</${tagName}>`;
+        }
+        const body = (d.blocks||[]).map(([kind,s])=>kind==='table'?`<table>${s.map((r,i)=>`<tr>${r.map(c=>passage(i?'td':'th',c)).join('')}</tr>`).join('')}</table>`:passage(kind==='h'?'h2':'p',s)).join('');
+        return `<div class="crumb">${text(d.name)} <span>/</span> Reports <span>/</span> ${text(d.loop || d.by)}</div>
+        <div class="row"><h1>${text(d.title)}</h1>${d.revision?tag('Revision '+d.revision):''}${link(d.ask,'Open your ask →','end btn')}</div>
+        <div class="intro">${text(d.by)} · ${date(d.at)}, ${time(d.at)} UTC · ${origins[d.source] || 'Source unknown'} ${(d.editions||[]).map((v,i)=>link(v,'Rev '+(i+1))).join(' ')}</div>
+        <div class="grid"><article class="panel"><div class="cap row"><span class="label">${text(d.loop || 'Report')}</span><small class="end">Select a numbered passage to read comments.</small></div>
+        <div class="paper">${body || text(d.notice || 'No text available')}</div>
+        <div class="bottom">${link(d.ask,text(d.askTitle || 'Open your ask')+' →')} ${link(d.originalLink,'Read original →')}</div></article>
+        <div class="stack"><div class="panel pad">Select text or a section to point the lead at it.<div id="selection"></div></div>${comments('Comments')}</div></div>`;
+    }
+
+    // Send only numeric offsets to the host. Rust extracts the quote from the
+    // same immutable report edition. Pin numbers are CSS, not text offsets.
+    function select(start,length) {
+        const box = view.querySelector('#selection');
+        if (!box || !Number.isSafeInteger(d.lead)) return;
+        if (length>1200) { box.textContent = 'Select up to 1,200 characters.'; return; }
+        const url = `https://factory.canvas.invalid/${esc(root.dataset.frame)}/${d.lead}?range=${start},${length}`;
+        box.innerHTML = `<a class="btn primary" href="${url}">Ask the lead about this</a>`;
+    }
+    function selection() {
+        const sel = window.getSelection();
+        if (!sel?.rangeCount || sel.isCollapsed) return;
+        const range = sel.getRangeAt(0);
+        const pos = (node,index) => {
+            const part = (node.parentElement?.closest('[data-start]') || node.closest?.('[data-start]'));
+            if (!part || !view.contains(part)) return null;
+            const before = document.createRange();
+            before.selectNodeContents(part); before.setEnd(node,index);
+            return Number(part.dataset.start)+Array.from(before.toString()).length;
+        };
+        const a=pos(range.startContainer,range.startOffset), b=pos(range.endContainer,range.endOffset);
+        if (a!=null && b!=null && b>a && view.selectionKey!==`${a}:${b}`) {
+            view.selectionKey = `${a}:${b}`; select(a,b-a);
+        }
+    };
+
     function feed() {
-        const id = e => JSON.stringify([e.at,e.loop,e.word,e.title,e.by,e.text]);
+        const id = e => JSON.stringify([e.at,e.loop,e.word,e.title,e.by,e.text,e.thread,e.subject]);
         const fresh = new Map(d.events.map(e=>[id(e),e]));
         if (!state.events) state.events = d.events;
         const known = new Set(state.events.map(id));
@@ -94,25 +165,66 @@ function factoryReading(root, css) {
         <div class="grid"><section class="panel" aria-label="Outcomes">${items || '<p class="pad">No updates here. Select All to clear the filter.</p>'}</section>
         ${e?`<section class="panel record"><div class="cap row">${icon(e.checks?'pulse':'doc')}<h2>${e.checks?'Loop history':'Activity detail'}</h2></div><div class="pad"><div class="sub">${date(e.at)} · ${e.checks?'Last check at ':''}${time(e.at)}</div><h2>${headline(e)}</h2>${tag(origins[e.source])}<p>${markdown(e.text || (e.word==='Unknown'?'Result unknown':''))}</p><div class="sub">${text(e.by || e.title)} · ${text(e.word)}</div>
         ${e.checks?`<hr><h3>All ${e.checks.length} checks</h3><div class="attempts">${e.checks.map(a=>`<div><time>${time(a.at)}</time> ✓ No findings · ${text(a.text)} ${a.took?`${a.took} ms`:''}</div>`).join('')}</div>`:''}</div>
-        ${link(fresh.get(id(e))?.link,({Report:'Read the report',Request:'Open your ask',Run:'Open run transcript'})[e.word] || 'Open record','bottom')}</section>`:''}</div>`;
+        ${link(fresh.get(id(e))?.link,({Report:'Read the report',Request:'Open your ask',Run:'Open run transcript'})[e.word] || 'Open record','bottom')}${link(fresh.get(id(e))?.lead,'Ask the lead about this →','bottom')}</section>`:''}</div>`;
     }
 
     function paint() {
         const open = view.querySelector('details')?.open;
-        view.innerHTML = `<div class="row bar">${link(d.home,'← Back')}<b>${text(d.name)}</b>${link(d.activity,icon('pulse')+' Activity')}${link(d.lead,icon('chat')+' Talk to the lead','btn primary')}<span class="end">${d.emergency?'■ Emergency stop · ':''}${d.needs??0} decisions · ${d.failures??0} failures</span>${link(d.health,'Health and stop','warn')}</div><div class="shell">${sidebar()}<div class="reading-body">${d.kind==='Activity'?feed():detail()}</div></div>`;
+        view.innerHTML = `<div class="row bar">${link(d.home,'← Back')}<b>${text(d.name)}</b>${link(d.activity,icon('pulse')+' Activity')}${link(d.lead,icon('chat')+' Talk to the lead','btn primary')}<span class="end">${d.emergency?'■ Emergency stop · ':''}${d.needs??0} decisions · ${d.failures??0} failures</span>${link(d.health,'Health and stop','warn')}</div><div class="shell">${sidebar()}<div class="reading-body">${d.kind==='Activity'?feed():d.kind==='Report'?report():detail()}</div></div>`;
         if (open && view.querySelector('details')) view.querySelector('details').open = true;
+        if (d.warning) view.querySelector('.reading-body').insertAdjacentHTML('afterbegin',`<p class="warn">Read only · ${text(d.warning)}</p>`);
+        // Plain WebView2 can suppress all event listeners. Native checkbox
+        // activation works with scripts disabled, including keyboard Space.
+        for (const heading of view.querySelectorAll('.paper h2')) {
+            const pick = document.createElement('button');
+            pick.dataset.section = heading.dataset.start;
+            pick.className = 'section-pick'; pick.textContent = 'Select section';
+            heading.after(pick);
+        }
+        for (const button of view.querySelectorAll('button')) {
+            const label = document.createElement('label');
+            label.className = button.className;
+            for (const [k,v] of Object.entries(button.dataset)) label.dataset[k]=v;
+            const input = document.createElement('input');
+            input.type = 'checkbox'; input.setAttribute('role','button');
+            input.setAttribute('aria-label',button.textContent);
+            for (const attr of ['aria-expanded','aria-pressed']) if (button.hasAttribute(attr)) input.setAttribute(attr,button.getAttribute(attr));
+            label.append(input,...button.childNodes); button.replaceWith(label);
+        }
+        view.selectionKey = '';
     }
-    view.onclick = event => {
-        const button = event.target.closest('button');
-        if (!button) return;
+    view.refreshWindow = () => {
+        selection();
+        const input = view.querySelector('input:checked');
+        if (!input) return;
+        input.checked = false;
+        const button = input.parentElement;
         const b = button.dataset;
+        if (b.section != null) {
+            const start = Number(b.section);
+            let end = start;
+            for (const el of view.querySelectorAll('.paper [data-start]')) {
+                if (Number(el.dataset.start)<start) continue;
+                if (Number(el.dataset.start)>start && el.tagName==='H2') break;
+                end = Number(el.dataset.start)+Array.from(el.textContent).length;
+            }
+            select(start,end-start); return;
+        }
+        if (b.thread != null) {
+            state.thread = d.threads[b.thread].id; paint();
+            view.querySelector('.thread.open input')?.focus({preventScroll:true});
+            view.querySelector(button.matches('.passage')?'.thread.open':'.passage.active')?.scrollIntoView({block:'nearest'});
+            return;
+        }
         if (b.new != null) state.events = d.events;
         else if (b.source != null) state.source = Number(b.source);
         else if (b.event != null) state.chosen = state.ids[b.event];
         else return;
         paint();
-        view.querySelector(b.source != null?'.filters .active':'.event.selected')?.focus({preventScroll:true});
+        view.querySelector(b.source != null?'.filters .active input':'.event.selected input')?.focus({preventScroll:true});
         if (b.event != null && innerWidth<=950) view.querySelector('.record')?.scrollIntoView();
     };
+    view.onchange = view.refreshWindow;
+    document.onselectionchange = selection;
     paint();
 }

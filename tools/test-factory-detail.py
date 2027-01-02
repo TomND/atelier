@@ -5,18 +5,31 @@ from playwright.sync_api import sync_playwright
 src = Path(__file__).resolve().parents[1] / 'crates' / 'canvas-gui' / 'src'
 with sync_playwright() as driver:
     browser = driver.chromium.launch(channel='msedge')
-    page = browser.new_page(viewport={'width': 1440, 'height': 950})
-    page.set_content('<main data-frame="frame"><div id="reading"></div></main>')
-    page.add_style_tag(path=src.parent.parent / 'canvas-core/src/works/rows/dashboard.css')
-    page.add_style_tag(path=src / 'factory_detail.css')
+    page = browser.new_page(viewport={'width': 1440, 'height': 950}, java_script_enabled=False)
+    page.on('pageerror', lambda e: print(e))
+    page.set_content('<main data-frame="frame"><div id="reading"></div><div class="part"><template id="reading-data"></template></div></main>')
+    page.evaluate('css => {const s=document.createElement("style");s.textContent=css;document.head.append(s)}',
+                  (src.parent.parent / 'canvas-core/src/works/rows/dashboard.css').read_text(encoding='utf8'))
     render = (src / 'factory_detail.js').read_text(encoding='utf8')
+    patch = (src / 'dashboard.js').read_text(encoding='utf8')
+    css = (src / 'factory_detail.css').read_text(encoding='utf8')
     data = dict(name='Guide', now=1800000000000, plan=[], asks=[], links={}, home=0, activity=1,
                 title='Fix the links', source=1, kind='Request', status='▶ Working', history=[], runs=[],
                 proof=[], original='Check **links** <!-- private -->\n{"secret":1}\n<script>bad</script>',
                 summary='Check the guide', done=2, total=4, threads=[], steps=[])
 
     def paint(**extra):
-        page.evaluate('d => {document.querySelector("#reading").dataset.page=JSON.stringify(d); (' + render + ')(document.querySelector("main"))}', data | extra)
+        page.evaluate('''([d,css]) => {
+            const block = document.createElement('template');
+            block.id = 'reading-data';
+            block.content.textContent = JSON.stringify(d);
+            const result = (''' + patch + ''')({base:'frame',next:'frame',at:0,remove:1,insert:['<div class="part">'+block.outerHTML+'</div>']});
+            if (result !== 'applied') throw Error(result);
+            (''' + render + ''')(document.querySelector('main'),css);
+        }''', [data | extra,css])
+
+    def poll():
+        page.evaluate("document.querySelector('#reading').refreshWindow()")
 
     paint()
     assert page.locator('dt').all_text_contents() == ['Summary', 'Status', 'Why', 'What was done', 'Evidence', 'Next']
@@ -29,12 +42,40 @@ with sync_playwright() as driver:
     paint(kind='Activity', events=events)
     assert page.locator('.event').count() == 4 and 'Failed' in page.locator('.event').first.inner_text()
     page.locator('.quiet').first.click()
-    assert 'All 2 checks' in page.inner_text('.record') and page.locator('.attempts div').count() == 2
+    poll()
+    assert 'All 2 checks' in page.inner_text('.record') and page.locator('.attempts div').count() == 2, ascii(page.inner_text('.record'))
     paint(kind='Activity', events=events + [dict(at=data['now']+1, source=1, title='A request', word='Request')])
     assert page.locator('.event').count() == 4
     page.get_by_text('Show new', exact=False).click()
-    page.get_by_role('button', name='Asked by you', exact=False).first.click()
+    poll()
+    page.get_by_role('button', name='Asked by you', exact=False).first.press('Space')
+    poll()
     assert page.locator('.event').count() == 1
     page.set_viewport_size({'width':320,'height':800})
     assert page.evaluate('document.documentElement.scrollWidth <= 320')
+    page.set_viewport_size({'width':1440,'height':900})
+    report = dict(kind='Report', key='report:edition', lead=7, revision=2, title='Broken links by chapter',
+                  blocks=[['h','Results'],['p','Six failed. Six failed.'],['table',[['Chapter','Count'],['Setup','6']]]],
+                  threads=[dict(id='feedback-1', state='acted', proof='report:new', change=9,
+                                passage=dict(start=20,quote='Six failed.'), item=dict(context='Results'),
+                                notes=[dict(note=dict(text='Which chapters?')),dict(lead=True,note=dict(text='Setup.'))])])
+    paint(**report)
+    assert page.get_by_role('heading',name='Comments').count() == 1
+    assert page.locator('.paper table').count() == 1 and 'Revision 2' in page.inner_text('body')
+    assert page.locator('.passage').count() == 1 and 'Acted on' in page.inner_text('.thread')
+    assert page.locator('.message').count() == 2 and 'View the change' in page.inner_text('.thread')
+    page.evaluate('''() => {const t=document.querySelector('.paper p').firstChild;
+        window.getSelection().setBaseAndExtent(t,0,t,3)}''')
+    poll()
+    page.wait_for_selector('a[href$="/7?range=8,3"]', timeout=2000)
+    page.locator('.section-pick').first.click()
+    poll()
+    assert '?range=0,' in page.locator('#selection a').get_attribute('href')
+    page.locator('.passage').click()
+    poll()
+    assert 'Which chapters?' in page.inner_text('.thread.open')
+    assert not page.locator('textarea').count()
+    report['threads'][0]['passage']['start'] = 2
+    paint(**report)
+    assert not page.locator('.passage').count() and 'Passage unavailable' in page.inner_text('.thread')
     browser.close()
