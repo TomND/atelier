@@ -415,7 +415,7 @@ impl Writer<'_> {
             let reports;
             let text = match (self.frame.screen, y, heading, text) {
                 (Screen::Outbox, 0, _, "Outbox") => "Reports",
-                (Screen::Overview, _, true, _) if text.starts_with("OUTBOX") => {
+                (Screen::Overview, _, true, _) if self.token.is_some() && text.starts_with("OUTBOX") => {
                     reports = text.replacen("OUTBOX", "REPORTS", 1);
                     &reports
                 }
