@@ -123,7 +123,10 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, (boards, goals): (&BTreeSet<St
         owner,
         owner_request: chain.iter().find(|t| t.level == Level::Request && t.status.open() && t.archived_ms.is_none() && boards.contains(&t.board)
             && !t.reworded && (own(t) || wrote(t, chats.owners))).map(|t| t.id.clone()),
-        discovery: todo.created_by.session.as_deref().is_some_and(|id| id.starts_with("worker-")),
+        discovery: todo.level == Level::Step && !todo.by_command && todo.origin.is_none() && (
+            todo.created_by.session.as_deref().is_some_and(|id| id.starts_with("worker-") || id.strip_prefix('r').is_some_and(|n| n.parse::<u64>().is_ok()))
+            || todo.made.as_ref().is_some_and(|m| !matches!(m.by.as_str(), "planner" | "keeper") && !m.key.starts_with("list:"))
+            || todo.created_by.is_agent() && todo.relations.iter().any(|r| r.kind == RelKind::DiscoveredFrom)),
         by_message: owner && !in_window && !by_rule,
         wanted,
         outside: chain.iter().any(|todo| outside(todo)),
@@ -297,6 +300,10 @@ pub fn add_steps(book: &mut TodoBook, group: &str, key: &str, steps: &[PlannedSt
             continue;
         }
         let parent = Some(step.parent.clone()).filter(|parent| !parent.is_empty());
+        // A loop's finding already has a scope when the owner accepted its goal.
+        // Keep unscoped proposals out of the active queue.
+        let scoped = parent.as_deref().and_then(|id| next.goal_of(id)).is_some_and(|g| g.status.open() && g.archived_ms.is_none() && next.group_board_ids(group).contains(&g.board));
+        let propose = propose && !scoped;
         let new = NewTodo {
             board: parent.as_deref().and_then(|id| next.todo(id)).map(|todo| todo.board.clone()).unwrap_or_default(),
             title: step.title.clone(),
@@ -710,6 +717,19 @@ mod tests {
         // Also when the keys are gone: the steps say who made them.
         book.applied.clear();
         assert_eq!(last_run(&book, "g1"), 7);
+    }
+
+    #[test]
+    fn findings_under_an_accepted_goal_go_to_planning_instead_of_proposals() {
+        let mut book = book();
+        let goal = add(&mut book, &Actor::human(), NewTodo { level: Some(Level::Goal), ..new("Better brushes") });
+        let found = PlannedStep { parent: goal.clone(), title: "Repair the brush preview".into(), ..Default::default() };
+        add_steps(&mut book, "g1", "r1:steps", &[found], true, "audit", NOW).unwrap();
+        let old = add(&mut book, &Actor::agent("r21", "Audit"), NewTodo { parent: Some(goal), ..new("Repair the toolbar") });
+        let open = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
+        assert_eq!(book.todos[1].status, Status::Todo);
+        assert!(of(&open, &book.todos[1].id).discovery);
+        assert!(of(&open, &old).discovery);
     }
 
     #[test]
