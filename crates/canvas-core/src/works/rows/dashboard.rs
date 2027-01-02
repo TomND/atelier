@@ -346,6 +346,17 @@ impl Writer<'_> {
             end = s.x + super::text_width(&s.text) as u16;
         }
         if group { self.frame.body.push_str("</span>"); }
+        if y == 0 && self.frame.screen == Screen::Round && let Some(page) = self.page
+            && let Some(round) = page.rounds.iter().max_by_key(|r| r.started_ms)
+        {
+            let build = clean(&round.build);
+            let _ = write!(self.frame.body, "<small>Build: {}</small>", if build.is_empty() { "not recorded".into() } else { escape(&build) });
+        }
+        if reading && self.frame.screen == Screen::Round && let (Some(p), Some(page)) = (place, self.page)
+            && page.rounds.iter().flat_map(|round| &round.notes).any(|n| n.id == p.id && n.state == canvas_model::works::NoteState::Ready && n.try_it.trim().is_empty())
+        {
+            self.frame.body.push_str("<span class='attention'>? No test instructions yet.</span>");
+        }
         let _ = write!(self.frame.body, "</{tag}>");
         if let (Some(id), Some(page)) = (place.and_then(|p| p.id.strip_prefix("request:")), self.page)
             && let Some(r) = page.requests.iter().find(|r| r.id == id && r.of > 0)
@@ -462,6 +473,7 @@ mod tests {
     fn factory_reading_keeps_choices_and_stop_but_has_no_order_links() {
         let mut page = demo::paint_app();
         page.chat.terminal = true;
+        page.rounds[0].notes[0].try_it.clear();
         let (mut app, _) = shown(vec![page]);
         for view in Screen::ALL {
             app.works.screen = view;
@@ -470,6 +482,7 @@ mod tests {
             assert!(frame.actions.contains(&Action::AskLead), "{view:?}");
             assert!(!frame.actions.iter().any(|a| matches!(a, Action::Answer { .. } | Action::Control(_) | Action::Good(_) | Action::Loop { .. } | Action::QueueAsk { .. } | Action::NewGoal)), "{view:?}");
             if view == Screen::Health { assert!(frame.actions.contains(&Action::StopNow(false))); }
+            if view == Screen::Round { assert!(frame.body.contains("Build: 1.9.4") && frame.body.contains("No test instructions yet")); }
             if view == Screen::Needs { assert!(frame.body.contains("PNG only") && frame.body.contains("class='choice'")); }
             if view == Screen::Queue {
                 assert!(frame.body.find("WAITING, IN THIS ORDER").unwrap() < frame.body.find("ON HOLD").unwrap());
