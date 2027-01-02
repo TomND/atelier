@@ -88,7 +88,7 @@ function factoryReading(root, css) {
             const status = t.closed?'✓ Resolved':t.state==='acted' && t.proof?'✓ Acted on':t.state==='new'?'＋ New':'◉ Seen';
             const first = t.notes?.[0];
             const quote = t.passage?.quote;
-            const messages = (t.notes||[]).map(n=>`<div class="message"><div class="row"><span class="avatar ${n.lead?'mint':'blue'}">${n.lead?'L':'Y'}</span><b>${n.lead?'Lead':'You'}</b><time>${time(n.at_ms)}</time></div><p>${markdown(n.note.text || n.note.reaction?.replace('_',' '))}</p>${n.note.attachment?`<small>${text(n.note.attachment)}</small>`:''}</div>`).join('');
+            const messages = (t.notes||[]).map(n=>`<div class="message"><div class="row"><span class="avatar ${n.lead?'mint':'blue'}">${n.lead?'L':'Y'}</span><b>${n.lead?actor(n)||'Lead':'You'+(n.by?' via '+actor(n):'')}</b><time>${time(n.at_ms)}</time></div><p>${markdown(n.note.text || n.note.reaction?.replace('_',' '))}</p>${n.note.attachment?`<small>${text(n.note.attachment)}</small>`:''}</div>`).join('');
             return `<div class="thread ${active?'open':''}"><button data-thread="${i}" aria-expanded="${active}"><span class="pin">${i+1}</span>${text(t.item?.context || t.item?.title || 'Comment')}<span class="tag end ${t.closed?'':t.state==='new'?'warn':'mint'}">${status}</span></button>${active?`
             ${quote?`<blockquote>“${text(quote)}”</blockquote>${!state.pinned?.has(i)?'<small>Passage unavailable in this revision</small>':''}`:''}
             <div class="sub">${t.closed?'Resolved':t.state==='new'?'Saved · Waiting for the lead':t.proof?'New → Seen → Acted on':'The lead saw this. No change yet.'} · ${time(t.changed_ms || first?.at_ms)}</div>

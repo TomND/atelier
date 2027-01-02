@@ -135,6 +135,9 @@ impl Writer<'_> {
             for t in &p.feedback {
                 if t.item.id != id || !format!("{:?}", t.item.kind).eq_ignore_ascii_case(kind) { continue; }
                 let mut thread = json!(t);
+                for (entry,note) in t.notes.iter().zip(thread["notes"].as_array_mut().into_iter().flatten()) {
+                    self.actor(p,&entry.session,note);
+                }
                 if let Some((target,value)) = t.proof.split_once(':') {
                     let action = match target {
                         "report" => Some(Action::Reading(format!("report:{value}"))),
@@ -243,7 +246,10 @@ impl Writer<'_> {
             let key = format!("{kind}:{}",thread.item.id);
             let link = self.destination(Action::Reading(key));
             for entry in &thread.notes {
-                rows.push(json!({"at":entry.at_ms,"word":"Comment","by":if entry.lead {"Lead"} else {"You"},"title":thread.item.title,"text":entry.note.text,"source":source(book,book.get(thread.item.id.as_str()).copied()),"link":link,"thread":thread.id}));
+                let mut row = json!({"at":entry.at_ms,"word":"Comment","by":if entry.lead {"Lead"} else {"You"},"title":thread.item.title,"text":entry.note.text,"source":source(book,book.get(thread.item.id.as_str()).copied()),"link":link,"thread":thread.id});
+                self.actor(p,&entry.session,&mut row);
+                if !entry.lead && let Some(name) = row["by"].as_str().filter(|_|row["actor"].is_number()) { row["by"] = json!(format!("You via {name}")); }
+                rows.push(row);
             }
         }
         rows.sort_by_key(|r| std::cmp::Reverse(r["at"].as_u64()));

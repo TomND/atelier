@@ -781,6 +781,8 @@ shows the same read state.
 `works.feedback` is a named-session command, serialized by the Factory host.
 It accepts a tagged post, or lists the threads when the post is absent.
 Reply, lead and resolution posts compare the thread revision. A lead reply
+stores the authenticated session as `Entry.session`, as does a comment
+recorded for the owner. Earlier entries have no session link. A claim of action
 needs a report, run or todo reference to claim a change. Recent threads are
 an optional `FactoryPage.feedback` field, omitted from look-only pages.
 Old pages lack comments and old services do not recognize the command.

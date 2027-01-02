@@ -186,8 +186,10 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
             if reply.ok && event.kind == "works.connect" {
                 board(shared, &canvas, data["group"].as_str().unwrap_or_default());
             }
-            if by.is_agent() && !matches!(verb, "list" | "show" | "metrics" | "status") {
+            let reading_feedback = verb == "feedback" && data.get("post").is_none();
+            if by.is_agent() && !reading_feedback && !matches!(verb, "list" | "show" | "metrics" | "status") {
                 let action = if verb == "answer" { format!("Answer {}", data["id"].as_str().unwrap_or_default()) }
+                    else if verb == "feedback" && reply.ok { format!("Feedback · {} · {}",data["post"]["do"].as_str().unwrap_or_default(),reply.message) }
                     else if verb == "decide" {
                         let mut op = data["decision"].clone();
                         if op.is_object() { op["factory"] = "".into(); }

@@ -721,7 +721,7 @@ impl Host {
                     Err(why) => no(why),
                 };
             }
-            return super::feedback::command(&self.home,&key,&reg.group,data["post"].clone(),now_ms()).into();
+            return super::feedback::command(&self.home,&key,&reg.group,by.session.as_deref().unwrap_or_default(),data["post"].clone(),now_ms()).into();
         }
         let op = match verb {
             "approve" => Op::Approve { factory: key.clone(), fingerprint: text("fingerprint") },
@@ -1887,7 +1887,14 @@ mod tests {
         assert!(!host.request("feedback",&post,&via,&by,"c1","g2").ok);
         assert!(host.request("feedback",&post,&via,&by,"c1","g1").ok);
         let list = host.request("feedback",&json!({"factory":key}),&via,&by,"c1","g1");
-        assert_eq!(list.data.unwrap()[0]["notes"][0]["note"]["text"],"Include captions");
+        let notes = list.data.unwrap();
+        assert_eq!(notes[0]["notes"][0]["note"]["text"],"Include captions");
+        assert_eq!(notes[0]["notes"][0]["session"],"s1");
+        let reply = json!({"factory":key,"post":{"do":"lead","id":"feedback-1","rev":1,"acted":false,"text":"Checking captions"}});
+        assert!(host.request("feedback",&reply,&Via::Agent("s2".into()),&Actor::agent("s2","Editor"),"c1","g1").ok);
+        let list = host.request("feedback",&json!({"factory":key}),&via,&by,"c1","g1").data.unwrap();
+        assert_eq!(list[0]["notes"][1]["session"],"s2");
+        assert_eq!(list[0]["notes"][0]["session"],"s1");
     }
 
     #[test]

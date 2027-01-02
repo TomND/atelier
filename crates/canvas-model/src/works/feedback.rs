@@ -26,6 +26,8 @@ data! {
         pub attachment: String,
     }
     pub struct Entry {
+        /// Session that recorded the owner's words or wrote the reply.
+        pub session: String,
         pub lead: bool,
         pub at_ms: u64,
         pub note: Note,

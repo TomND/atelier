@@ -64,12 +64,13 @@ with sync_playwright() as driver:
                   blocks=[['h','Results'],['p','Six failed. Six failed.'],['table',[['Chapter','Count'],['Setup','6']]]],
                   threads=[dict(id='feedback-1', state='acted', proof='report:new', change=9,
                                 passage=dict(start=20,quote='Six failed.'), item=dict(context='Results'),
-                                notes=[dict(note=dict(text='Which chapters?')),dict(lead=True,note=dict(text='Setup.'))])])
+                                notes=[dict(note=dict(text='Which chapters?')),dict(lead=True,actor=15,by='Editor thread',note=dict(text='Setup.'))])])
     paint(**report)
     assert page.get_by_role('heading',name='Comments').count() == 1
     assert page.locator('.paper table').count() == 1 and 'Revision 2' in page.inner_text('body')
     assert page.locator('.passage').count() == 1 and 'Acted on' in page.inner_text('.thread')
     assert page.locator('.message').count() == 2 and 'View the change' in page.inner_text('.thread')
+    assert 'Editor thread' in page.locator('.message a[href$="/15"]').inner_text()
     page.evaluate('''() => {const t=document.querySelector('.paper p').firstChild;
         window.getSelection().setBaseAndExtent(t,0,t,3)}''')
     poll()

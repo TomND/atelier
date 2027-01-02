@@ -30,7 +30,7 @@ pub(crate) fn recent(home: &Path, key: &str) -> Result<Vec<Thread>, String> {
     Ok(all)
 }
 
-pub(super) fn command(home: &Path, key: &str, group: &str, value: serde_json::Value, now: u64) -> Result<String,String> {
+pub(super) fn command(home: &Path, key: &str, group: &str, session:&str, value: serde_json::Value, now: u64) -> Result<String,String> {
     let mut post: Post = serde_json::from_value(value).map_err(|e| format!("Invalid feedback: {e}"))?;
     if let Post::Start { item, .. } = &mut post {
         if item.kind == Kind::Report {
@@ -41,7 +41,7 @@ pub(super) fn command(home: &Path, key: &str, group: &str, value: serde_json::Va
             item.loop_id.clone_from(&item.id);
         } else { item.loop_id.clear(); }
     }
-    write(home,key,post,now)
+    write_from(home,key,post,now,session)
 }
 
 pub(super) fn step_memory(home: &Path, key: &str, id: &str) -> String {
@@ -64,6 +64,10 @@ pub enum Post {
 
 /// Called on the factory thread, after the caller's role has been checked.
 pub fn write(home: &Path, key: &str, post: Post, at_ms: u64) -> Result<String, String> {
+    write_from(home,key,post,at_ms,"")
+}
+
+fn write_from(home: &Path, key: &str, post: Post, at_ms: u64, session:&str) -> Result<String, String> {
     let store = store(home, key);
     let mut all = store.get()?;
     let take = |all: &mut Threads, id: &str| {
@@ -108,7 +112,7 @@ pub fn write(home: &Path, key: &str, post: Post, at_ms: u64) -> Result<String, S
             thread.state = if acted { State::Acted } else { State::Seen };
             if !text.trim().is_empty() {
                 let note = Note { reaction: Reaction::Comment, text, ..Note::default() };
-                thread.notes.push(Entry { lead: true, at_ms, note });
+                thread.notes.push(Entry { lead: true, at_ms, note, session:session.into() });
             }
             (thread, None)
         }
@@ -118,7 +122,7 @@ pub fn write(home: &Path, key: &str, post: Post, at_ms: u64) -> Result<String, S
             (note.reaction == Reaction::Comment && note.text.trim().is_empty() && note.attachment.trim().is_empty()) {
             return Err("Choose a reaction, write a comment or attach a file within the size limits.".into());
         }
-        thread.notes.push(Entry { lead: false, at_ms, note });
+        thread.notes.push(Entry { lead: false, at_ms, note, session:session.into() });
         thread.state = State::New;
         thread.proof.clear();
     }
