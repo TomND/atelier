@@ -66,7 +66,7 @@ pub fn calm(app: &App, page: &FactoryPage, width: u16) -> Rows {
         rows.gap();
     }
     super::examples::rows(app, page, &mut rows);
-    super::queue::owner_waits(page, &mut rows, 1);
+    super::queue::owner_waits(page, &mut rows, None);
     for round in &calm.rounds {
         rows.heading(&round.title.to_uppercase(), None, Some((&format!("open all {}", round.total), show(Screen::Round, ""))));
         for note in &round.ready {

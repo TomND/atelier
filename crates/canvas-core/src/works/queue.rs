@@ -193,10 +193,14 @@ fn line(app: &App, page: &FactoryPage, book: &Book, id: &str, held: bool, place:
     Item { open: Some(show(Screen::Queue, &item)), id: item, glyph: if held { " " } else { "⋯" }, text, right, buttons, busy: data::busy(app, &subject(id)), ..Item::default() }
 }
 
-pub(super) fn owner_waits(page: &FactoryPage, rows: &mut Rows, limit: usize) {
-    let mut waits = page.waits.iter().filter(|w| page.work_sources.get(&w.id).is_some_and(|s| s == "owner") && w.why != "it is next").take(limit).peekable();
+pub(super) fn owner_waits(page: &FactoryPage, rows: &mut Rows, queue: Option<(&Book, &Filter)>) {
+    // The queue's selectable rows already show their reason. A duplicate
+    // title above them makes the first match a dead click target.
+    let mut waits = page.waits.iter().filter(|w| page.work_sources.get(&w.id).is_some_and(|s| s == "owner") && w.why != "it is next"
+        && queue.is_none_or(|(book, filter)| !page.queue.contains(&w.id) && !page.held.iter().any(|h| h.ids.contains(&w.id)) && book.fits(&w.id, &w.why, filter)))
+        .take(if queue.is_some() { FOUND } else { 1 }).peekable();
     if waits.peek().is_none() { return; }
-    rows.heading("YOUR WORK IS WAITING", None, Some(("queue", show(Screen::Queue, ""))));
+    rows.heading("YOUR WORK IS WAITING", None, queue.is_none().then(|| ("queue", show(Screen::Queue, ""))));
     for wait in waits {
         rows.whole(&format!("{}: {}", canvas_model::works::need_text(&wait.title), clean(&wait.why)), fg(TEXT));
     }
@@ -210,8 +214,8 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         return rows;
     }
     let now = data::now(app);
-    if app.works.work_source.is_empty() || app.works.work_source == "owner" { owner_waits(page, &mut rows, FOUND); }
     let book = Book::new(app, page);
+    if app.works.work_source.is_empty() || app.works.work_source == "owner" { owner_waits(page, &mut rows, Some((&book, &app.works.queue))); }
     let filtered = app.works.queue != Filter::default() || !app.works.work_source.is_empty();
     let most = if filtered { FOUND } else { LINES };
     let ask = |label: String, bulk: Bulk, group: Option<String>| Button::new(&label, Action::QueueAsk { bulk, group });

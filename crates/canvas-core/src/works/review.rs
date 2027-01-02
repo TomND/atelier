@@ -290,6 +290,23 @@ fn a_person_sees_what_shows_the_result() {
 }
 
 #[test]
+fn a_paused_owner_step_has_one_selectable_queue_row_and_one_reason() {
+    let mut page = demo::nothing_to_do();
+    page.queue = vec!["O".into()];
+    page.queue_total = 1;
+    page.waits = vec![canvas_model::works::WaitView { id: "O".into(), title: "Prepare playtest".into(), why: "the factory is paused by you".into(), ..Default::default() }];
+    page.work_sources.insert("O".into(), "owner".into());
+    let (mut app, sent) = shown(vec![page]);
+    go(&mut app, Screen::Queue, "");
+    let body = text(&app, 130).join("\n");
+    assert_eq!(body.matches("Prepare playtest").count(), 1, "{body}");
+    assert_eq!(body.matches("the factory is paused by you").count(), 1, "{body}");
+    open_line(&mut app, "step:O");
+    assert!(screen(&mut app, 130, 40).contains("To the front"));
+    assert!(ops(&sent).is_empty());
+}
+
+#[test]
 fn an_owner_wait_is_visible_without_opening_health() {
     let mut page = demo::nothing_to_do();
     page.waits = vec![canvas_model::works::WaitView { id: "O".into(), title: "Prepare playtest".into(), why: "Editor A is used by the background check".into(), ..Default::default() }];
