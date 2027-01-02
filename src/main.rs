@@ -342,6 +342,7 @@ FACTORIES (a group's work done by agents, from its .canvas/factory.yaml)
   atelier factory inspect GROUP · factory connect GROUP FINGERPRINT · factory approve FINGERPRINT
   atelier factory take-over FILE · factory pin|unpin TILE · factory loop-up|loop-down|loop-keep ID
   atelier factory decide JSON    a Factory page operation (--factory NAME selects the factory)
+  atelier factory feedback list | seen ID REV | reply ID REV TEXT | acted ID REV TEXT --factory KEY
   atelier factory hold TODO WHY  a step waits (no window can release it yet)
   atelier factory export FILE    gives the factory to another engine (this one starts nothing more)
   atelier factory replay FILE    decides again on a record of a factory and names each difference; it

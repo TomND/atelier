@@ -50,6 +50,7 @@ pub struct PageInput {
     /// What the person asked the factory, as rows of the requests.
     pub questions: Vec<RequestView>,
     pub chat: canvas_model::works::OverviewChat,
+    pub feedback: Vec<canvas_model::works::feedback::Thread>,
     /// Questions about tickets, which their source keeps (the service adds
     /// them; one that is in `asks` too, by its key, is not shown twice).
     pub source_asks: Vec<NeedView>,

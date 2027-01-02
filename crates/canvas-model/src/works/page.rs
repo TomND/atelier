@@ -58,6 +58,7 @@ data! {
         pub round_label: String,
         pub layout: super::layout::Layout,
         pub chat: OverviewChat,
+        pub feedback: Vec<super::feedback::Thread>,
         /// The group's folder on the service's machine.
         pub folder: String,
         pub state: RunState,

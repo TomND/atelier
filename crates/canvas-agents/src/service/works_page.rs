@@ -93,7 +93,7 @@ impl Sent {
     /// `look_only`: for a window that cannot approve or answer.
     fn message(&self, look_only: bool) -> ServiceMsg {
         let mut page = WorksPage { sent_ms: now_ms(), look_only, ..self.page.clone() };
-        if look_only { for f in &mut page.factories { f.chat = Default::default(); } }
+        if look_only { for f in &mut page.factories { f.chat = Default::default(); f.feedback.clear(); } }
         ServiceMsg::Works { json: serde_json::to_string(&Msg::Page(page)).unwrap_or_default() }
     }
 }
@@ -543,6 +543,7 @@ fn fit(page: &mut WorksPage) {
     let steps: [fn(&mut FactoryPage); 5] = [
         |f| {
             if f.chat.turns.len() > 1 { f.chat.turns.drain(..f.chat.turns.len() - 1); }
+            f.feedback.retain(|t| t.state != canvas_model::works::feedback::State::Acted);
             for panel in &mut f.layout.panels {
                 panel.content.clear();
                 panel.error = "Not shown: the page is too large.".into();
@@ -560,6 +561,10 @@ fn fit(page: &mut WorksPage) {
         |f| f.wrong.truncate(MAX_SHORT),
         |f| {
             f.queue.truncate(MAX_LONG);
+            if !f.feedback.is_empty() {
+                f.feedback.clear();
+                f.gaps.push("Feedback is too large for this page. Use atelier factory feedback list.".into());
+            }
             f.held.iter_mut().for_each(|one| one.ids.truncate(MAX_LONG));
         },
     ];
@@ -862,6 +867,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         tiles: Vec::new(),
         layout: input.layout.clone(),
         chat: input.chat.clone(),
+        feedback: input.feedback.clone(),
         controls: input.controls.clone(),
         health,
         findings: input.findings.clone(),
@@ -1334,6 +1340,17 @@ mod tests {
         let mut inputs = [PageInput { loops: vec![one("factory:paint/digest"), one("factory:paint/ideas"), one("passive:digest")], ..input() }];
         last_reports(&mut inputs, &[report("r3", "other", "digest"), report("r2", "paint", "digest"), report("r1", "paint", "digest")]);
         assert_eq!(inputs[0].loops.iter().map(|l| l.report.as_str()).collect::<Vec<_>>(), ["r2", "", ""]);
+    }
+
+    #[test]
+    fn feedback_is_in_the_owner_page_only() {
+        let mut sent = Sent::default();
+        let thread = canvas_model::works::feedback::Thread { id: "private-feedback".into(), ..Default::default() };
+        sent.page.factories.push(FactoryPage { feedback: vec![thread], ..Default::default() });
+        for look_only in [false, true, false] {
+            let ServiceMsg::Works { json } = sent.message(look_only) else { panic!("expected a page") };
+            assert_eq!(json.contains("private-feedback"), !look_only);
+        }
     }
 
     #[test]

@@ -6,6 +6,13 @@ words! {
     pub enum State { New, Seen, Acted, }
 }
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Submission {
+    Start { item: Item, passage: Option<Passage>, note: Note },
+    Reply { id: String, note: Note },
+}
+
 data! {
     pub struct Item {
         pub kind: Kind,

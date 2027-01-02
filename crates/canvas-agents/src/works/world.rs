@@ -691,6 +691,18 @@ impl World {
         Ok(())
     }
 
+    /// Scripted leads use the Keeper's serial, non-delegated discussion lane.
+    pub(super) fn feedback_turn(&self, request: &str, text: &str, now: u64) -> Result<Asks, String> {
+        let file = self.look_at_file()?;
+        let agent = file.base.agents.get(&file.base.chat).ok_or("No approved lead.")?;
+        let asks = self.asks.get()?;
+        if self.stop() != Stop::No || (!asks.chat_program.is_empty() && asks.chat_program != agent.program) {
+            return Err("The lead is stopped or changed.".into());
+        }
+        self.asks.change(None, |asks| asks.chat_turn(request, text, &Actor::human(), now))?.ok_or("Feedback was not sent.")??;
+        self.asks.get()
+    }
+
     /// A new request in the group's board; from a command or a session it is a
     /// proposal that a person accepts.
     pub fn tell(&self, text: &str, kind: TellKind, by: &Actor, via: Via, now_ms: u64) -> Result<String, String> {

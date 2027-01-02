@@ -15,6 +15,12 @@ const USAGE: &str = "usage: atelier factory status (--format json) · factory me
 pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String>, chat: (Option<String>, Option<String>), json: bool) -> Result<()> {
     let flag = |name: &str| flags.iter().any(|f| f == name);
     match words {
+        ["feedback", "list"] => {
+            let key = key(home, &of(factory))?;
+            let threads = super::feedback::read(home, &key).map_err(anyhow::Error::msg)?;
+            println!("{}", serde_json::to_string_pretty(&threads)?);
+            Ok(())
+        }
         ["stop", rest @ ..] if flag("emergency") && rest.len() < 2 => {
             let named = match (rest.first(), &factory) {
                 (Some(a), Some(b)) if a != b => bail!("two factories are named, {a:?} and {b:?}: name one, or none to stop all"),
@@ -127,6 +133,11 @@ fn of(factory: Option<String>) -> String {
 /// The request to the service: its kind and its data.
 fn request(words: &[&str], factory: Option<String>) -> Option<(String, Value)> {
     let mut data = match words {
+        ["feedback", mode @ ("seen" | "reply" | "acted"), id, rev, words @ ..] => {
+            let text = words.join(" ");
+            if (*mode == "seen") != text.trim().is_empty() { return None; }
+            json!({"decision": {"op": "feedback_answer", "id": id, "rev": rev.parse::<u64>().ok()?, "acted": *mode == "acted", "text": text}})
+        }
         ["list" | "status" | "metrics" | "pause" | "resume" | "stop" | "end-emergency"] => json!({}),
         ["approve", fingerprint] => json!({ "fingerprint": fingerprint }),
         ["inspect", group] => json!({ "group": group }),
@@ -139,7 +150,7 @@ fn request(words: &[&str], factory: Option<String>) -> Option<(String, Value)> {
         _ => return None,
     };
     data["factory"] = of(factory).into();
-    let verb = if words[0] == "list" { "status" } else { words[0] };
+    let verb = match words[0] { "list" => "status", "feedback" => "decide", verb => verb };
     Some((format!("works.{verb}"), data))
 }
 
@@ -165,6 +176,18 @@ mod tests {
     use super::*;
     use crate::works::testing::Temp;
     use crate::works::{Registration, set_connected};
+
+    #[test]
+    fn feedback_answers_require_an_exact_revision_and_words_for_an_action() {
+        let answer = |rev, text| request(&["feedback", "acted", "feedback-3", rev, text], Some("paint".into()));
+        assert!(answer("bad", "Done").is_none());
+        assert!(answer("1", "").is_none());
+        let (kind, body) = answer("4", "Updated the chart").unwrap();
+        assert_eq!(kind, "works.decide");
+        assert_eq!(body["decision"]["rev"], 4);
+        assert_eq!(body["decision"]["acted"], true);
+        assert_eq!(body["factory"], "paint");
+    }
 
     #[test]
     fn a_command_becomes_a_request() {

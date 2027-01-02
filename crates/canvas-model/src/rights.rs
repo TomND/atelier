@@ -87,6 +87,7 @@ pub fn factory(op: &Op) -> Right {
         | Op::Tell { kind: TellKind::Rule | TellKind::Question | TellKind::Chat, .. }
         | Op::Answer { .. } | Op::AnswerLines { .. } | Op::AskBack { .. } | Op::Reopen { .. } | Op::RoundStart { .. }
         | Op::RoundNote { .. } | Op::RoundEnd { .. } | Op::Undo { .. } | Op::LoopFeedback { .. } | Op::PinTile { .. }
+        | Op::Feedback { .. } | Op::FeedbackAnswer { .. }
         | Op::Connect { .. } | Op::Disconnect { .. } | Op::Approve { .. } | Op::ConnectTask { .. } | Op::Offer { .. }
         | Op::Standing { .. } | Op::TakeOver { .. } | Op::Example { .. } => Person,
     }

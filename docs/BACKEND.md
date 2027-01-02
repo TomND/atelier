@@ -784,6 +784,12 @@ must match the thread revision. A new owner reply reopens the thread. Agent
 loops read the newest five owner notes across this store and **Tell it**;
 the service derives these at prompt time so saving feedback takes one write.
 
+`FactoryPage.feedback` is optional JSON and excluded from look-only pages.
+Old windows ignore it; old services refuse `Feedback` and `FeedbackAnswer`.
+Only a window can post owner feedback. A terminal answer requires the configured
+lead session of that factory and the current revision. Scripted leads receive a
+discussion turn keyed by thread and revision under the normal stop checks.
+
 `FactoryPage.chat` is optional JSON. Only when the service advertises an
 approved agent does the client offer `TellKind::Chat`. Nameless connections
 get no chat history. The factory's `asks.json` keeps turns and the provider

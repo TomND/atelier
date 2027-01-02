@@ -39,6 +39,10 @@ fn input(home: &Path, view: &View, book: Option<&TodoBook>, watch: &LinkView, no
     let spec = view.facts.as_ref().map(|facts| &facts.file).or(view.file.as_deref());
     let mut input = PageInput::of_factory(view, &Around { book, person: &person::read(home, &view.reg.key), offer: &offer, there: &there(folder, spec), watch, handled_since_ms: None, now });
     input.chat = crate::works::chat::view(home, view);
+    match crate::works::feedback::read(home, &view.reg.key) {
+        Ok(threads) => input.feedback = threads,
+        Err(why) => input.gaps.push(format!("Feedback is unavailable: {why}")),
+    }
     input
 }
 

@@ -1394,6 +1394,13 @@ program that reads it runs.
 
 ## Factories
 
+**Feedback for the lead.** `atelier factory feedback list --factory KEY` reads
+the factory's threads as JSON, newest first. Each carries its item, any selected
+passage and the conversation. The lead can acknowledge a thread with `atelier
+factory feedback seen ID REV --factory KEY`, answer with `reply ID REV TEXT`,
+or describe a completed change with `acted ID REV TEXT`. Use the current `rev`
+from the list. A follow-up reopens the thread. Feedback never counts as approval.
+
 **Factory chat.** On an approved, managed factory's Overview, click **Chat**
 beside the input or press `C`. Opening it only reads. Send a message to discuss
 the current factory with its first declared agent, or select one with
