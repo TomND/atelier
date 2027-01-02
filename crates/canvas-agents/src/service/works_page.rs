@@ -93,7 +93,10 @@ impl Sent {
     /// `look_only`: for a window that cannot approve or answer.
     fn message(&self, look_only: bool) -> ServiceMsg {
         let mut page = WorksPage { sent_ms: now_ms(), look_only, ..self.page.clone() };
-        if look_only { for f in &mut page.factories { f.chat = Default::default(); f.feedback.clear(); } }
+        for f in &mut page.factories {
+            if look_only { f.chat = Default::default(); f.feedback.clear(); }
+            f.feedback_enabled = !look_only && matches!(f.source, PageSource::Engine | PageSource::Watched);
+        }
         ServiceMsg::Works { json: serde_json::to_string(&Msg::Page(page)).unwrap_or_default() }
     }
 }
@@ -226,14 +229,7 @@ fn make(shared: &Shared, routing: &Routing) {
     // Files are read without the lock: a slow disk does not hold a window that
     // connects now.
     let mut files = std::mem::take(&mut lock(&shared.works_pages).entry(routing.canvas.clone()).or_default().files);
-    let mut page = page(&routing.canvas, &inputs, &mut files, now);
-    for f in page.factories.iter_mut().filter(|f| f.source == PageSource::Engine) {
-        match crate::works::feedback::recent(&shared.instance.home, &f.id) {
-            Ok(threads) => f.feedback = threads,
-            Err(_) => f.gaps.push("Report comments unavailable.".into()),
-        }
-    }
-    if page.factories.iter().any(|f|!f.feedback.is_empty()) { fit(&mut page); }
+    let page = page(&routing.canvas, &inputs, &mut files, now);
     let mut pages = lock(&shared.works_pages);
     let sent = pages.entry(routing.canvas.clone()).or_default();
     sent.files = files;
@@ -552,9 +548,36 @@ fn page(canvas: &str, inputs: &[PageInput], files: &mut Files, now: u64) -> Work
     page
 }
 
-/// Cuts a page that is too large: first what tiles show, then what was
-/// handled, then the runs. The totals still count everything.
+/// Compact correspondence before cutting tiles, handled work and runs.
 fn fit(page: &mut WorksPage) {
+    if page.factories.iter().any(|f| !f.feedback.is_empty()) && json(page).len() > MAX_JSON {
+        for f in &mut page.factories {
+            for t in &mut f.feedback {
+                t.abridged = true;
+                t.item.context.clear();
+                t.passage = None;
+                t.notes.drain(..t.notes.len().saturating_sub(1));
+                if let Some(last) = t.notes.last_mut() {
+                    last.note.text = clean_line(&last.note.text, 160);
+                    last.note.attachment.clear();
+                }
+            }
+        }
+        if json(page).len() <= MAX_JSON { return; }
+        for f in &mut page.factories {
+            let before = f.feedback.len();
+            f.feedback.retain(|t| t.state != canvas_model::works::feedback::State::Acted);
+            if before != f.feedback.len() { f.gaps.push("Resolved threads are available with atelier factory feedback list.".into()); }
+        }
+        // A long history must not displace the live page. Keep the newest
+        // summaries, reducing the largest list first, not every factory's.
+        while json(page).len() > MAX_JSON {
+            let Some(f) = page.factories.iter_mut().filter(|f| f.feedback.len() > 1).max_by_key(|f| f.feedback.len()) else { break };
+            f.feedback.truncate(f.feedback.len() / 2);
+            const MORE: &str = "More feedback is available with atelier factory feedback list.";
+            if !f.gaps.iter().any(|s| s == MORE) { f.gaps.push(MORE.into()); }
+        }
+    }
     let steps: [fn(&mut FactoryPage); 5] = [
         |f| {
             f.feedback.clear();
@@ -938,7 +961,8 @@ fn project_limit(input: &PageInput, now: u64, max_needs: usize) -> FactoryPage {
         tiles: Vec::new(),
         layout: input.layout.clone(),
         chat: input.chat.clone(),
-        feedback: Vec::new(),
+        feedback: input.feedback.clone(),
+        feedback_enabled: false,
         controls: input.controls.clone(),
         health,
         findings: input.findings.clone(),
@@ -1416,6 +1440,58 @@ mod tests {
         let mut inputs = [PageInput { loops: vec![one("factory:paint/digest"), one("factory:paint/ideas"), one("passive:digest")], ..input() }];
         last_reports(&mut inputs, &[report("r3", "other", "digest"), report("r2", "paint", "digest"), report("r1", "paint", "digest")]);
         assert_eq!(inputs[0].loops.iter().map(|l| l.report.as_str()).collect::<Vec<_>>(), ["r2", "", ""]);
+    }
+
+    #[test]
+    fn feedback_does_not_displace_the_live_queue_or_another_factory() {
+        use canvas_model::works::feedback::{Item, State, Thread};
+        let mut large = input();
+        large.feedback = (0..2000).map(|i| Thread { id: format!("f{i}"), state: State::New,
+            item: Item { title: "x".repeat(400), ..Default::default() }, ..Default::default() }).collect();
+        large.runs.push(RunView { id: "live".into(), ..Default::default() });
+        let mut small = input();
+        small.key = "other".into();
+        small.feedback.push(Thread { id: "other-thread".into(), ..Default::default() });
+        let mut page = WorksPage { factories: vec![project(&large, 1000), project(&small, 1000)], ..Default::default() };
+        fit(&mut page);
+        assert!(json(&page).len() <= MAX_JSON);
+        assert_eq!(page.factories[0].feedback[0].id, "f0");
+        assert_eq!(page.factories[0].runs[0].id, "live");
+        assert_eq!(page.factories[1].feedback[0].id, "other-thread");
+    }
+
+    #[test]
+    fn large_feedback_preserves_open_threads_and_live_runs_before_old_messages() {
+        use canvas_model::works::feedback::{Entry, Item, Kind, Note, State, Thread};
+        let mut source = input();
+        source.runs.push(RunView { id: "r1".into(), ..Default::default() });
+        source.feedback = (0..200).map(|i| Thread {
+            id: format!("feedback-{i}"), rev: 3, state: State::New,
+            item: Item { kind: Kind::Report, id: format!("report-{i}"), context: "x".repeat(4000), ..Default::default() },
+            notes: vec![Entry { note: Note { text: "y".repeat(6000), ..Default::default() }, ..Default::default() }, Entry { note: Note { text: format!("Latest {i}"), ..Default::default() }, ..Default::default() }],
+            ..Default::default()
+        }).collect();
+        let page = whole(source);
+        assert!(json(&page).len() <= MAX_JSON);
+        let f = &page.factories[0];
+        assert_eq!(f.runs[0].id, "r1");
+        assert_eq!(f.feedback.len(), 200);
+        assert_eq!(f.feedback[199].notes.last().unwrap().note.text, "Latest 199");
+        assert!(f.feedback[199].abridged);
+    }
+
+    #[test]
+    fn feedback_is_in_the_owner_page_only() {
+        let mut sent = Sent::default();
+        let thread = canvas_model::works::feedback::Thread { id: "private-feedback".into(), ..Default::default() };
+        let mut source = input();
+        source.feedback.push(thread);
+        assert!(sent.take(whole(source), 1_000));
+        for look_only in [false, true, false] {
+            let ServiceMsg::Works { json } = sent.message(look_only) else { panic!("expected a page") };
+            assert_eq!(json.contains("private-feedback"), !look_only);
+            assert_eq!(json.contains("feedback_enabled"), !look_only);
+        }
     }
 
     #[test]

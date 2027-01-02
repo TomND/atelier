@@ -120,7 +120,8 @@ const WORKS_HELP: &[(&str, &str)] = &[
     ("V", "calm view or working view"),
     ("H", "HTML or text in the GUI"),
     ("C on Overview", "factory chat · /request queues a task"),
-    ("F", "filter (on Queue)"),
+    ("I / A", "feedback / ask the lead about this item"),
+    ("F", "filter Queue or search Feedback"),
     ("/", "tell the factory (Tab: what it is)"),
     ("Esc", "leave the input · back to Overview"),
     ("Factory: the signs", ""),
@@ -788,15 +789,38 @@ fn draw_report(app: &mut App, buf: &mut Buffer, screen: Rect, viewer: &crate::re
             piece(buf, ctx, &mut lx, &text, Style::default().fg(BLUE).bg(MODAL).add_modifier(Modifier::UNDERLINED), Some(Action::Report(ReportAction::OpenUrl(url.clone()))));
         }
     }
-    let content = Rect::new(rect.x + 2, rect.y + 4, rect.width.saturating_sub(4), rect.height.saturating_sub(7));
+    let lines = app.report_lines(viewer, rect.width.saturating_sub(4) as usize);
+    let restored;
+    let viewer = if ctx.top && viewer.anchor.is_some() && viewer.content.is_some() {
+        let mut v = viewer.clone();
+        if !v.reveal(&lines, rect.width.saturating_sub(4) as usize) {
+            app.notify("Cannot locate this passage reliably. The original quote is in Feedback.", false);
+        }
+        if let Some(Modal::Report(open)) = app.modals.last_mut() { **open = v.clone(); }
+        restored = v;
+        &restored
+    } else { viewer };
+    let buttons = app.report_buttons(viewer);
+    let wrap_buttons = buttons.iter().any(|(_, a)| matches!(a, Action::Report(ReportAction::SelectPassage)));
+    let mut positions = Vec::new();
+    let (mut col, mut row) = (0, 0u16);
+    for (label, _) in &buttons {
+        let size = crate::paint::text_width(label) as i32 + 4;
+        if wrap_buttons && col > 0 && col + size > width {
+            row += 1;
+            col = 0;
+        }
+        positions.push((col, row));
+        col += size;
+    }
+    let content = Rect::new(rect.x + 2, rect.y + 4, rect.width.saturating_sub(4), rect.height.saturating_sub(7 + row));
     let rows = content.height as usize;
-    let lines = app.report_lines(viewer, content.width as usize);
     let max_top = lines.len().saturating_sub(rows);
     let top = viewer.top.min(max_top);
     let html = viewer.content.as_ref().is_some_and(|c| c.format == crate::reports_model::Format::Html);
     let gpu = app.render_mode == crate::view::RenderMode::Gpu;
     let failed = matches!(app.reports.web, crate::reports::WebState::Failed(_));
-    let document = if gpu && !failed && (html || app.space == crate::spaces::Space::Works) { app.report_document(viewer) } else { None };
+    let document = if viewer.selection.is_none() && gpu && !failed && (html || app.space == crate::spaces::Space::Works) { app.report_document(viewer) } else { None };
     let too_large = document.as_ref().is_some_and(|d| d.len() > crate::reports::HTML_VIEW_MAX);
     let web = document.is_some() && !too_large;
     let note = match (&app.reports.web, gpu, html) {
@@ -809,6 +833,7 @@ fn draw_report(app: &mut App, buf: &mut Buffer, screen: Rect, viewer: &crate::re
     let status = match (&viewer.content, &viewer.error) {
         (_, Some(error)) => error.clone(),
         (None, None) => "Loading…".into(),
+        (Some(_), None) if viewer.selection.is_some() => "Drag over text · ↑↓ select a line · Shift+↑↓ extend · I comment · P clear".into(),
         (Some(_), None) if web => format!("scroll inside the page · Tab buttons · Esc close{note}"),
         (Some(_), None) => {
             let range = if lines.is_empty() { "empty".to_owned() } else { format!("lines {}–{} of {}", top + 1, (top + rows).min(lines.len()), lines.len()) };
@@ -820,8 +845,20 @@ fn draw_report(app: &mut App, buf: &mut Buffer, screen: Rect, viewer: &crate::re
     for (row, line) in lines.iter().enumerate().skip(top).take(rows) {
         let y = content.y as i32 + (row - top) as i32;
         let mut lx = content.x as i32;
+        let mut column = 0;
         for (text, style, link) in &line.spans {
             let style = if style.bg.is_none() { style.bg(MODAL) } else { *style };
+            if let Some(cols) = viewer.selected_columns(row) {
+                let start = cols.start().saturating_sub(column);
+                let stop = cols.end().saturating_add(1).saturating_sub(column);
+                let byte = |at| text.char_indices().nth(at).map_or(text.len(), |(i, _)| i);
+                let (from, to) = (byte(start), byte(stop));
+                lx = put(buf, lx, y, &text[..from], style, content);
+                lx = put(buf, lx, y, &text[from..to], bold(MODAL).bg(ACCENT), content);
+                lx = put(buf, lx, y, &text[to..], style, content);
+                column += text.chars().count();
+                continue;
+            }
             let end = put(buf, lx, y, text, style, content);
             if let Some(url) = link
                 && end > lx
@@ -838,15 +875,18 @@ fn draw_report(app: &mut App, buf: &mut Buffer, screen: Rect, viewer: &crate::re
     {
         app.layout.html_pane = Some(crate::view::HtmlPane { rect: content, id: viewer.id.clone(), source: crate::view::HtmlSource::Document(document), origin: crate::view::HtmlOrigin::Report });
     }
-    let mut bx = x;
-    let y = rect.bottom() as i32 - 2;
-    let buttons = app.report_buttons(viewer);
     for (i, (label, _)) in buttons.iter().enumerate() {
-        bx = button(buf, ctx, bx, y, label, i == viewer.sel, i == 0 && label.starts_with("View"), i, rect);
+        let (offset, line) = positions[i];
+        let y = rect.bottom() as i32 - 2 - i32::from(row - line);
+        button(buf, ctx, x + offset, y, label, i == viewer.sel, i == 0 && label.starts_with("View"), i, rect);
     }
     if ctx.top
         && let Some(Modal::Report(open)) = app.modals.last_mut()
     {
+        if open.total != 0 && open.total != lines.len() && open.selection.is_some() {
+            open.selection = None;
+            open.columns = None;
+        }
         open.rows = rows.max(1);
         open.total = lines.len();
         open.top = top;

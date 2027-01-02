@@ -198,6 +198,12 @@ impl App {
                 KeyCode::Home => return self.list_move(-100_000),
                 KeyCode::End => return self.list_move(100_000),
                 KeyCode::Enter => return self.list_activate(self.list_sel),
+                KeyCode::Char(c @ ('i' | 'a')) if key.modifiers.is_empty() && self.side_view == crate::side::SideView::Reports => {
+                    if let Some(crate::side::ItemRef::Report(id)) = self.build_list().get(self.list_sel).map(|row| &row.item) {
+                        crate::works::feedback::from_reader(self, id, None, c == 'a');
+                    }
+                    return;
+                }
                 KeyCode::Char(' ') => return self.list_toggle(self.list_sel),
                 KeyCode::Delete => return self.list_delete(self.list_sel),
                 KeyCode::Char('a' | 'A')

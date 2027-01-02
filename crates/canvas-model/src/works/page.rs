@@ -66,6 +66,7 @@ data! {
         pub layout: super::layout::Layout,
         pub chat: OverviewChat,
         pub feedback: Vec<super::feedback::Thread>,
+        pub feedback_enabled: bool,
         /// The group's folder on the service's machine.
         pub folder: String,
         pub state: RunState,
