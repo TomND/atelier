@@ -63,6 +63,8 @@ jobs:
           path: target/ghostty
       - name: names (the repository's old address)
         run: python tools/check-names.py
+      - name: macOS job recovery policy
+        run: python -m unittest discover -s tools -p test_retry_macos.py
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       # The release build and its ZIP come first, so a Windows build is

@@ -1,0 +1,25 @@
+name: Retry unassigned macOS jobs
+
+on:
+  workflow_run:
+    workflows: [ci, long]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  recover:
+    if: github.event.workflow_run.conclusion == 'cancelled' || github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      # Only run trusted default-branch code, never the triggering PR's code.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: python3 tools/retry_macos.py
+        env:
+          GH_TOKEN: ${{ github.token }}
